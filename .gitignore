@@ -49,3 +49,9 @@ skills-lock.json
 
 # native low-spec run
 logs/
+
+# faceless assets: large voice models + fetched stock, keep the dirs
+assets/piper_voices/*.onnx
+assets/stock_cache/
+assets/music/
+output/_interrupted/

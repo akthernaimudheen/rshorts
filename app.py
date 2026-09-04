@@ -6093,3 +6093,89 @@ async def saasshorts_voices(
         ],
         "source": "defaults",
     }
+
+
+# --------------------------------------------------------------------------- #
+# Faceless AI videos — topic -> script -> Piper VO -> stock/broll -> captions.
+# Fully local + free (no fal.ai / ElevenLabs). See faceless_local.py.
+# --------------------------------------------------------------------------- #
+
+import faceless_local
+
+faceless_jobs: Dict[str, Dict] = {}
+
+
+class FacelessRequest(BaseModel):
+    topic: str
+    beats: int = 5
+    voice: str = "amy"           # key in faceless_local.VOICES
+    music: bool = True
+
+
+@app.get("/api/faceless/voices")
+async def faceless_voices():
+    return {"voices": list(faceless_local.VOICES.keys())}
+
+
+@app.post("/api/faceless/generate")
+async def faceless_generate(req: FacelessRequest, request: Request):
+    """Kick off a faceless-video job. Returns job_id for polling."""
+    if not (llm_backend.active() and not BILLING_ENABLED) and not await resolve_gemini(request):
+        raise gemini_missing_error()
+
+    topic = (req.topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400, detail="topic is required")
+    beats = max(3, min(int(req.beats or 5), 8))
+
+    job_id = str(uuid.uuid4())
+    out_dir = os.path.join(OUTPUT_DIR, f"faceless_{job_id}")
+    os.makedirs(out_dir, exist_ok=True)
+    faceless_jobs[job_id] = {
+        "user_id": await _owner_id(request),
+        "status": "processing",
+        "logs": ["Faceless job started."],
+        "result": None,
+        "output_dir": out_dir,
+    }
+
+    async def run():
+        await concurrency_semaphore.acquire()
+        try:
+            loop = asyncio.get_running_loop()
+
+            def log_msg(msg):
+                print(f"[Faceless {job_id[:8]}] {msg}")
+                if job_id in faceless_jobs:
+                    faceless_jobs[job_id]["logs"].append(str(msg))
+
+            def work():
+                return faceless_local.generate_faceless_short(
+                    topic, out_dir, beats=beats, voice=req.voice,
+                    music=bool(req.music), log=log_msg)
+
+            result = await loop.run_in_executor(None, work)
+            if job_id in faceless_jobs:
+                # generate_faceless_short returns a /videos/<basename(out_dir)>/... url
+                faceless_jobs[job_id]["status"] = "completed"
+                faceless_jobs[job_id]["result"] = result
+                faceless_jobs[job_id]["logs"].append("Done.")
+        except Exception as e:  # noqa: BLE001 — surface any failure to the client
+            if job_id in faceless_jobs:
+                faceless_jobs[job_id]["status"] = "failed"
+                faceless_jobs[job_id]["logs"].append(f"Failed: {e}")
+            print(f"[Faceless {job_id[:8]}] FAILED: {e}")
+        finally:
+            concurrency_semaphore.release()
+
+    asyncio.create_task(run())
+    return {"job_id": job_id, "status": "processing"}
+
+
+@app.get("/api/faceless/status/{job_id}")
+async def faceless_status(job_id: str, request: Request):
+    job = faceless_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="job not found")
+    await _assert_job_owner(request, job)
+    return {"status": job["status"], "logs": job["logs"], "result": job.get("result")}
