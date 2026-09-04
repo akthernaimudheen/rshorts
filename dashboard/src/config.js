@@ -5,6 +5,7 @@
 export const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
 export const getApiUrl = (path) => {
+    if (!path) return API_BASE_URL || '/';
     if (path.startsWith('http')) return path;
     // Ensure path starts with / if not present
     const normalizedPath = path.startsWith('/') ? path : `/${path}`;

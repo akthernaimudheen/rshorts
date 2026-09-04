@@ -45,3 +45,6 @@ skills/*
 temp_*
 uploads/
 videos/
+
+# built dashboard (run-backend.sh builds it on first start)
+dashboard/dist/

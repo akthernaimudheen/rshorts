@@ -6256,3 +6256,27 @@ async def ranking_status(job_id: str, request: Request):
         raise HTTPException(status_code=404, detail="job not found")
     await _assert_job_owner(request, job)
     return {"status": job["status"], "logs": job["logs"], "result": job.get("result")}
+
+
+# --------------------------------------------------------------------------- #
+# Serve the built dashboard from the API itself, so http://localhost:8000 IS
+# the app — no separate dev-server port to remember. `npm run build` in
+# dashboard/ produces dashboard/dist/. Registered LAST so it never shadows an
+# API route. If dist/ is absent (pure dev, using the Vite server on :5175),
+# the root just explains where the UI is.
+# --------------------------------------------------------------------------- #
+
+_DASHBOARD_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "dashboard", "dist")
+
+if os.path.isdir(_DASHBOARD_DIST):
+    app.mount("/", StaticFiles(directory=_DASHBOARD_DIST, html=True), name="dashboard")
+else:
+    @app.get("/", response_class=JSONResponse)
+    async def _root_hint():
+        return {
+            "service": "shortsmith API",
+            "ui": "run `bash local/run-dashboard.sh` and open http://localhost:5175, "
+                  "or `cd dashboard && npm run build` to serve the UI from here",
+            "docs": "/docs",
+        }
