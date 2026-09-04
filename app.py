@@ -1671,6 +1671,19 @@ app = FastAPI(
     openapi_url="/openapi.json" if not IS_PRODUCTION else None,
 )
 
+# The beta product surface. Registered FIRST, before any legacy route below,
+# because Starlette matches in registration order: where a path exists in both
+# (e.g. /api/process, /api/uploads, /api/status/{id}), the beta router must be
+# the one that answers. The legacy definitions further down are unreachable —
+# they remain only so the upstream pipeline code they call stays intact, and
+# beta_gate 404s everything outside the allow-list regardless.
+import api_beta
+import api_deps  # noqa: F401 - imported for its side-effect-free dependency graph
+import api_security
+
+app.include_router(api_beta.router)
+api_security.install_error_handlers(app)
+
 # CORS. A cookie-authenticated app must never pair credentials with a wildcard
 # origin: FastAPI reflects the caller's Origin back, so "*" here means any site
 # can make authenticated requests as a signed-in user. Origins are explicit and
@@ -1693,6 +1706,10 @@ app.add_middleware(
     # they only become readable to JS once they are named here.
     expose_headers=["Content-Length", "Content-Range", "Accept-Ranges"],
 )
+
+# Security headers + CSP on every response, including errors. Added before the
+# scope gate so it still wraps the gate's own 404s.
+app.add_middleware(api_security.SecurityHeadersMiddleware)
 
 # Refuse anything outside the documented beta surface (product_config
 # .BETA_ALLOWED_ROUTES). Added last so it wraps CORS and runs first.

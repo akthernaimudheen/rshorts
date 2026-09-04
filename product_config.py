@@ -105,6 +105,7 @@ BETA_ALLOWED_ROUTES = frozenset({
     "GET /api/status/{job_id}",
     "POST /api/jobs/{job_id}/cancel",
     "GET /api/jobs",
+    "GET /api/clips",
     "GET /api/clips/{clip_id}/download",
     "GET /api/clips/{clip_id}/preview",
     "DELETE /api/jobs/{job_id}",

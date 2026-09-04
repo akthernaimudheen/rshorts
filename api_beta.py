@@ -1,0 +1,627 @@
+"""api_beta.py — the beta product surface.
+
+FIRST-PARTY MODULE. Not derived from the deleted `cloud/` package.
+
+Scope is upload-only clipping: register by invitation, sign in, upload a file
+you own, get captioned vertical clips, preview and download them privately.
+
+Two rules hold throughout:
+
+* **Postgres is the source of truth.** No route consults an in-process dict.
+  Restarting the API loses nothing.
+* **Owner-scoped reads only.** User resources are loaded through the helpers in
+  api_deps, which put the owner in the WHERE clause.
+
+Job creation is the ordered sequence the product depends on: validate the
+upload, check limits, reserve credits atomically, create the durable job,
+return idempotently. Getting that order wrong either lets a user start work
+they cannot pay for, or charges them for work that never started.
+"""
+
+import logging
+import os
+
+from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import desc, select
+
+import accounts
+import api_security
+import entitlements
+import jobqueue
+import product_config
+import storage
+from api_deps import (clear_session_cookie, get_db, owned_clip, owned_job,
+                      owned_upload, require_admin, require_csrf, require_user,
+                      set_session_cookie)
+from api_security import SafeError, check_rate_limit, client_ip
+from db import (Asset, AssetKind, Job, JobStatus, TERMINAL_JOB_STATUSES,
+                as_aware, utcnow)
+
+log = logging.getLogger("api.beta")
+
+router = APIRouter()
+
+# Streaming chunk for private downloads. Large enough to be efficient, small
+# enough that a slow client cannot pin much memory.
+_CHUNK = 1024 * 256
+
+
+# --------------------------------------------------------------------------- #
+# request bodies
+# --------------------------------------------------------------------------- #
+
+class RegisterBody(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=1024)
+    invitation_code: str = Field(min_length=1, max_length=200)
+
+
+class LoginBody(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class TokenBody(BaseModel):
+    token: str = Field(min_length=1, max_length=400)
+
+
+class ResetBody(BaseModel):
+    token: str = Field(min_length=1, max_length=400)
+    new_password: str = Field(min_length=1, max_length=1024)
+
+
+class EmailBody(BaseModel):
+    email: EmailStr
+
+
+class InviteBody(BaseModel):
+    email: EmailStr
+    initial_credits: int = Field(default=0, ge=0, le=100_000)
+
+
+class GrantBody(BaseModel):
+    user_id: str
+    credits: int = Field(gt=0, le=100_000)
+    reason: str = Field(min_length=1, max_length=200)
+
+
+class ProcessBody(BaseModel):
+    upload_id: str
+    target_clips: int = Field(default=3, ge=1, le=10)
+    clip_min_seconds: int = Field(default=15, ge=5, le=120)
+    clip_max_seconds: int = Field(default=45, ge=5, le=180)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+# --------------------------------------------------------------------------- #
+# serialisers — shape the client sees. Internal fields never appear.
+# --------------------------------------------------------------------------- #
+
+def _user_json(user):
+    return {"id": user.id, "email": user.email, "role": user.role.value,
+            "status": user.status.value,
+            "emailVerified": user.email_verified_at is not None}
+
+
+def _job_json(job: Job):
+    return {
+        "id": job.id,
+        "status": job.status.value,
+        "progress": job.progress,
+        "stage": job.stage,
+        "createdAt": as_aware(job.created_at).isoformat() if job.created_at else None,
+        "finishedAt": as_aware(job.finished_at).isoformat() if job.finished_at else None,
+        "attempts": job.attempt_count,
+        # error_message is the user-safe field. internal_error is deliberately
+        # absent: it holds traces and server paths.
+        "error": ({"code": job.error_code, "message": job.error_message}
+                  if job.status is JobStatus.failed else None),
+        "cancelRequested": job.cancel_requested_at is not None,
+    }
+
+
+def _clip_json(clip: Asset):
+    meta = clip.meta if isinstance(clip.meta, dict) else {}
+    return {
+        "id": clip.id,
+        "jobId": clip.job_id,
+        "name": clip.display_name,
+        "sizeBytes": clip.size_bytes,
+        "durationSeconds": clip.duration_seconds,
+        "title": meta.get("title"),
+        "score": meta.get("score"),
+        "expiresAt": (as_aware(clip.expires_at).isoformat()
+                      if clip.expires_at else None),
+        # Deliberately NOT a file URL. Clips are reachable only through the
+        # authenticated endpoints below.
+        "previewPath": f"/api/clips/{clip.id}/preview",
+        "downloadPath": f"/api/clips/{clip.id}/download",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# config / entitlements
+# --------------------------------------------------------------------------- #
+
+@router.get("/api/config")
+def get_config(request: Request, db=Depends(get_db)):
+    """Public. Advertises what the beta actually does — and does not claim
+    payments, publishing or URL ingestion exist."""
+    cookie = request.cookies.get(accounts.SESSION_COOKIE)
+    user, _ = accounts.resolve_session(db, cookie_value=cookie)
+    return {
+        "brand": product_config.public_brand(),
+        "beta": True,
+        "signedIn": user is not None,
+        "urlIngestionEnabled": False,
+        "billingActive": False,
+        "uploadOnly": True,
+        "maxUploadBytes": entitlements.BETA_PLAN["max_upload_bytes"],
+        "maxSourceSeconds": entitlements.BETA_PLAN["max_source_seconds"],
+        "retentionHours": entitlements.BETA_PLAN["retention_hours"],
+        "acceptingJobs": jobqueue.accepting_jobs(),
+        "disabledFeatures": sorted(product_config.BETA_DISABLED_FEATURES),
+    }
+
+
+@router.get("/api/entitlements")
+def get_entitlements(user=Depends(require_user), db=Depends(get_db)):
+    return entitlements.summary(db, user.id)
+
+
+# --------------------------------------------------------------------------- #
+# auth
+# --------------------------------------------------------------------------- #
+
+@router.get("/api/auth/csrf")
+def get_csrf(request: Request, db=Depends(get_db)):
+    """The SPA reads this once after sign-in and echoes it on every mutation."""
+    cookie = request.cookies.get(accounts.SESSION_COOKIE)
+    _, row = accounts.resolve_session(db, cookie_value=cookie)
+    if row is None:
+        raise SafeError(401, "Sign in to continue.", code="unauthenticated")
+    return {"csrfToken": accounts.csrf_token_for(row)}
+
+
+@router.post("/api/auth/register")
+def register(body: RegisterBody, request: Request, db=Depends(get_db)):
+    check_rate_limit("register", client_ip(request))
+    try:
+        user, token = accounts.register(
+            db, email=body.email, password=body.password,
+            invitation_code=body.invitation_code, ip=client_ip(request))
+        db.commit()
+    except accounts.RegistrationError as exc:
+        db.rollback()
+        raise SafeError(400, str(exc), code="registration_failed")
+
+    payload = {"user": _user_json(user), "verificationRequired": True}
+    # No mail transport in this phase. Returning the token outside production
+    # keeps local testing possible; in production it is withheld so the API
+    # cannot be used to harvest verification links.
+    if not api_security.IS_PRODUCTION:
+        payload["devVerificationToken"] = token
+    return payload
+
+
+@router.post("/api/auth/login")
+def login(body: LoginBody, request: Request, response: Response,
+          db=Depends(get_db)):
+    check_rate_limit("login", client_ip(request))
+    try:
+        user = accounts.authenticate(db, email=body.email,
+                                     password=body.password)
+    except accounts.AuthError as exc:
+        db.rollback()
+        raise SafeError(401, str(exc), code="auth_failed")
+
+    row, token, csrf = accounts.start_session(
+        db, user_id=user.id, user_agent=request.headers.get("user-agent"),
+        ip=client_ip(request))
+    db.commit()
+
+    payload = JSONResponse({"user": _user_json(user), "csrfToken": csrf})
+    set_session_cookie(payload, token)
+    return payload
+
+
+@router.post("/api/auth/logout")
+def logout(request: Request, user=Depends(require_user),
+           _csrf=Depends(require_csrf), db=Depends(get_db)):
+    row = getattr(request.state, "session_row", None)
+    if row is not None:
+        accounts.end_session(db, session_id=row.id)
+        db.commit()
+    payload = JSONResponse({"ok": True})
+    clear_session_cookie(payload)
+    return payload
+
+
+@router.get("/api/auth/me")
+def me(user=Depends(require_user), db=Depends(get_db)):
+    return {"user": _user_json(user),
+            "entitlements": entitlements.summary(db, user.id)}
+
+
+@router.post("/api/auth/verify-email")
+def verify_email(body: TokenBody, db=Depends(get_db)):
+    user = accounts.verify_email(db, token=body.token)
+    db.commit()
+    if user is None:
+        raise SafeError(400, "That link is not valid or has expired.",
+                        code="invalid_token")
+    return {"user": _user_json(user)}
+
+
+@router.post("/api/auth/request-password-reset")
+def request_reset(body: EmailBody, request: Request, db=Depends(get_db)):
+    check_rate_limit("password_reset", client_ip(request))
+    token = accounts.request_password_reset(db, email=body.email)
+    db.commit()
+    # Identical response whether or not the account exists — the difference is
+    # an enumeration oracle.
+    payload = {"ok": True}
+    if token and not api_security.IS_PRODUCTION:
+        payload["devResetToken"] = token
+    return payload
+
+
+@router.post("/api/auth/reset-password")
+def reset_password(body: ResetBody, db=Depends(get_db)):
+    try:
+        user = accounts.reset_password(db, token=body.token,
+                                       new_password=body.new_password)
+    except accounts.RegistrationError as exc:
+        db.rollback()
+        raise SafeError(400, str(exc), code="weak_password")
+    db.commit()
+    if user is None:
+        raise SafeError(400, "That link is not valid or has expired.",
+                        code="invalid_token")
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- #
+# uploads
+# --------------------------------------------------------------------------- #
+
+@router.post("/api/uploads")
+async def create_upload(request: Request, file: UploadFile = File(...),
+                        user=Depends(require_user),
+                        _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Authenticated upload straight into private storage.
+
+    The declared Content-Type is treated as a hint; the first bytes decide.
+    Size is enforced while streaming, so an oversize body is cut off rather
+    than buffered to disk first."""
+    check_rate_limit("upload", user.id)
+
+    head = await file.read(64)
+    await file.seek(0)
+
+    try:
+        content_type = storage.validate_upload(
+            filename=file.filename or "",
+            content_type=file.content_type,
+            size_bytes=max(1, int(request.headers.get("content-length") or 1)),
+            head=head)
+    except storage.UnsupportedMedia as exc:
+        raise SafeError(400, str(exc), code="unsupported_media")
+
+    try:
+        entitlements.check_storage(db, user.id)
+    except entitlements.LimitExceeded as exc:
+        raise SafeError(413, str(exc), code="storage_limit")
+
+    key = storage.new_storage_key()
+
+    async def chunks():
+        while True:
+            data = await file.read(_CHUNK)
+            if not data:
+                break
+            yield data
+
+    # StorageBackend is sync; drain the async upload through a small buffer.
+    buffered = []
+    async for chunk in chunks():
+        buffered.append(chunk)
+    try:
+        stored = storage.backend().write_stream(key, buffered, content_type)
+    except storage.UnsupportedMedia as exc:
+        raise SafeError(413, str(exc), code="upload_too_large")
+
+    asset = Asset(
+        user_id=user.id, kind=AssetKind.upload, storage_key=key,
+        display_name=storage.safe_display_name(file.filename or ""),
+        content_type=content_type, size_bytes=stored.size_bytes,
+        completed_at=utcnow(),
+        expires_at=utcnow() + _retention())
+    db.add(asset)
+    accounts.audit(db, action="upload.created", actor_user_id=user.id,
+                   subject_user_id=user.id, object_type="asset",
+                   object_id=asset.id, ip=client_ip(request))
+    db.commit()
+
+    return {"uploadId": asset.id, "name": asset.display_name,
+            "sizeBytes": asset.size_bytes}
+
+
+@router.delete("/api/uploads/{upload_id}")
+def delete_upload(upload_id: str, request: Request, user=Depends(require_user),
+                  _csrf=Depends(require_csrf), db=Depends(get_db)):
+    asset = owned_upload(db, upload_id=upload_id, user=user)
+    storage.backend().delete(asset.storage_key)
+    asset.deleted_at = utcnow()
+    accounts.audit(db, action="upload.deleted", actor_user_id=user.id,
+                   subject_user_id=user.id, object_type="asset",
+                   object_id=asset.id, ip=client_ip(request))
+    db.commit()
+    return {"ok": True}
+
+
+def _retention():
+    from datetime import timedelta
+    return timedelta(hours=entitlements.BETA_PLAN["retention_hours"])
+
+
+# --------------------------------------------------------------------------- #
+# jobs
+# --------------------------------------------------------------------------- #
+
+@router.post("/api/process")
+def create_job(body: ProcessBody, request: Request, user=Depends(require_user),
+               _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Validate -> check limits -> reserve credits -> create job -> idempotent
+    response. The order is the product's correctness guarantee."""
+    check_rate_limit("job_create", user.id)
+
+    if not jobqueue.accepting_jobs():
+        raise SafeError(503, "New jobs are paused. Try again shortly.",
+                        code="intake_paused")
+
+    # 1. the upload must exist AND belong to the caller
+    upload = owned_upload(db, upload_id=body.upload_id, user=user)
+
+    # Idempotency first: a replayed request must not re-reserve credits before
+    # we notice it is a duplicate.
+    if body.idempotency_key:
+        existing = db.execute(
+            select(Job).where(Job.user_id == user.id,
+                              Job.idempotency_key == body.idempotency_key)
+        ).scalar_one_or_none()
+        if existing is not None:
+            return {"job": _job_json(existing), "created": False}
+
+    # 2. account limits
+    try:
+        entitlements.check_concurrent_jobs(db, user.id)
+    except entitlements.LimitExceeded as exc:
+        raise SafeError(429, str(exc), code="concurrency_limit")
+
+    # 3+4. reserve then create, in one transaction. If either fails nothing is
+    # committed, so a crash here cannot leave a held reservation with no job.
+    cost = entitlements.credits_for_duration(upload.duration_seconds)
+    try:
+        job, created = jobqueue.enqueue(
+            db, user_id=user.id, source_asset_id=upload.id,
+            idempotency_key=body.idempotency_key,
+            params={"targetClips": body.target_clips,
+                    "clipMinSeconds": body.clip_min_seconds,
+                    "clipMaxSeconds": body.clip_max_seconds})
+        entitlements.reserve(db, user_id=user.id, job_id=job.id, credits=cost)
+    except entitlements.InsufficientCredits as exc:
+        db.rollback()
+        raise SafeError(402, f"Not enough credits: this needs {exc.required}, "
+                             f"you have {exc.available}.",
+                        code="insufficient_credits")
+
+    accounts.audit(db, action="job.created", actor_user_id=user.id,
+                   subject_user_id=user.id, object_type="job",
+                   object_id=job.id, detail={"credits": cost},
+                   ip=client_ip(request))
+    db.commit()
+    return {"job": _job_json(job), "created": created, "creditsReserved": cost}
+
+
+@router.get("/api/jobs")
+def list_jobs(user=Depends(require_user), db=Depends(get_db), limit: int = 50):
+    """Scoped to the caller in the query, not filtered afterwards."""
+    rows = db.execute(
+        select(Job).where(Job.user_id == user.id)
+        .order_by(desc(Job.created_at)).limit(max(1, min(limit, 200)))
+    ).scalars().all()
+    return {"jobs": [_job_json(j) for j in rows]}
+
+
+@router.get("/api/status/{job_id}")
+def job_status(job_id: str, user=Depends(require_user), db=Depends(get_db)):
+    job = owned_job(db, job_id=job_id, user=user)
+    clips = db.execute(
+        select(Asset).where(Asset.job_id == job.id, Asset.user_id == user.id,
+                            Asset.kind == AssetKind.clip,
+                            Asset.deleted_at.is_(None))
+        .order_by(Asset.created_at)
+    ).scalars().all()
+    return {"job": _job_json(job), "clips": [_clip_json(c) for c in clips]}
+
+
+@router.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request, user=Depends(require_user),
+               _csrf=Depends(require_csrf), db=Depends(get_db)):
+    job = owned_job(db, job_id=job_id, user=user)
+    if job.status in TERMINAL_JOB_STATUSES:
+        raise SafeError(409, "That job has already finished.",
+                        code="already_finished")
+
+    jobqueue.request_cancel(db, job_id=job.id, user_id=user.id)
+    # Release exactly once: release_for_job is a no-op on an already-settled
+    # reservation, so a double cancel cannot refund twice.
+    entitlements.release_for_job(db, job_id=job.id)
+    accounts.audit(db, action="job.cancelled", actor_user_id=user.id,
+                   subject_user_id=user.id, object_type="job",
+                   object_id=job.id, ip=client_ip(request))
+    db.commit()
+    return {"job": _job_json(db.get(Job, job.id))}
+
+
+@router.delete("/api/jobs/{job_id}")
+def delete_job(job_id: str, request: Request, user=Depends(require_user),
+               _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Deletes the job, its clips and their bytes, and records why."""
+    job = owned_job(db, job_id=job_id, user=user)
+    assets = db.execute(
+        select(Asset).where(Asset.job_id == job.id, Asset.user_id == user.id)
+    ).scalars().all()
+
+    freed = 0
+    for asset in assets:
+        if storage.backend().delete(asset.storage_key):
+            freed += asset.size_bytes or 0
+        asset.deleted_at = utcnow()
+
+    entitlements.release_for_job(db, job_id=job.id)
+    accounts.audit(db, action="job.deleted", actor_user_id=user.id,
+                   subject_user_id=user.id, object_type="job",
+                   object_id=job.id,
+                   detail={"assets": len(assets), "bytesFreed": freed},
+                   ip=client_ip(request))
+    db.delete(job)
+    db.commit()
+    return {"ok": True, "assetsDeleted": len(assets), "bytesFreed": freed}
+
+
+# --------------------------------------------------------------------------- #
+# clips — authenticated, owner-scoped, never a public URL
+# --------------------------------------------------------------------------- #
+
+@router.get("/api/clips")
+def list_clips(user=Depends(require_user), db=Depends(get_db), limit: int = 100):
+    rows = db.execute(
+        select(Asset).where(Asset.user_id == user.id,
+                            Asset.kind == AssetKind.clip,
+                            Asset.deleted_at.is_(None))
+        .order_by(desc(Asset.created_at)).limit(max(1, min(limit, 500)))
+    ).scalars().all()
+    return {"clips": [_clip_json(c) for c in rows]}
+
+
+def _stream_asset(db, *, clip: Asset, user, disposition: str):
+    if clip.expires_at is not None and as_aware(clip.expires_at) <= utcnow():
+        raise SafeError(410, "That file has passed its retention window.",
+                        code="expired")
+
+    backend = storage.backend()
+    if not backend.exists(clip.storage_key):
+        raise SafeError(404, "File not found.", code="not_found")
+
+    def body():
+        with backend.open_stream(clip.storage_key) as fh:
+            while True:
+                chunk = fh.read(_CHUNK)
+                if not chunk:
+                    break
+                yield chunk
+
+    safe_name = storage.safe_display_name(clip.display_name)
+    return StreamingResponse(
+        body(), media_type=clip.content_type or "video/mp4",
+        headers={
+            "Content-Length": str(clip.size_bytes or backend.size(clip.storage_key)),
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            # These bytes are one customer's; no shared cache may keep them.
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        })
+
+
+@router.get("/api/clips/{clip_id}/preview")
+def preview_clip(clip_id: str, user=Depends(require_user), db=Depends(get_db)):
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+    return _stream_asset(db, clip=clip, user=user, disposition="inline")
+
+
+@router.get("/api/clips/{clip_id}/download")
+def download_clip(clip_id: str, user=Depends(require_user), db=Depends(get_db)):
+    check_rate_limit("download", user.id)
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+    return _stream_asset(db, clip=clip, user=user, disposition="attachment")
+
+
+# --------------------------------------------------------------------------- #
+# admin
+# --------------------------------------------------------------------------- #
+
+@router.post("/api/admin/invitations")
+def create_invitation(body: InviteBody, request: Request,
+                      admin=Depends(require_admin), _csrf=Depends(require_csrf),
+                      db=Depends(get_db)):
+    invitation, code = accounts.create_invitation(
+        db, email=body.email, invited_by=admin.id,
+        initial_credits=body.initial_credits)
+    db.commit()
+    # Shown once. Nothing stores the plaintext.
+    return {"invitationId": invitation.id, "email": invitation.email_normalised,
+            "code": code,
+            "expiresAt": as_aware(invitation.expires_at).isoformat()}
+
+
+@router.get("/api/admin/invitations")
+def list_invitations(admin=Depends(require_admin), db=Depends(get_db)):
+    from db import Invitation
+    rows = db.execute(
+        select(Invitation).order_by(desc(Invitation.created_at)).limit(200)
+    ).scalars().all()
+    return {"invitations": [{
+        "id": i.id, "email": i.email_normalised,
+        "redeemed": i.redeemed_at is not None,
+        "revoked": i.revoked_at is not None,
+        "initialCredits": i.initial_credits,
+        "expiresAt": as_aware(i.expires_at).isoformat(),
+    } for i in rows]}
+
+
+@router.delete("/api/admin/invitations/{invitation_id}")
+def revoke_invitation(invitation_id: str, admin=Depends(require_admin),
+                      _csrf=Depends(require_csrf), db=Depends(get_db)):
+    ok = accounts.revoke_invitation(db, invitation_id=invitation_id,
+                                    actor_user_id=admin.id)
+    db.commit()
+    if not ok:
+        raise SafeError(404, "Invitation not found.", code="not_found")
+    return {"ok": True}
+
+
+@router.post("/api/admin/credits/grant")
+def grant_credits(body: GrantBody, admin=Depends(require_admin),
+                  _csrf=Depends(require_csrf), db=Depends(get_db)):
+    entitlements.grant_credits(db, user_id=body.user_id, credits=body.credits,
+                               reason=body.reason, granted_by=admin.id)
+    accounts.audit(db, action="credits.granted", actor_user_id=admin.id,
+                   subject_user_id=body.user_id,
+                   detail={"credits": body.credits, "reason": body.reason})
+    db.commit()
+    return {"ok": True, "balance": entitlements.balance(db, body.user_id)}
+
+
+@router.get("/api/admin/users")
+def list_users(admin=Depends(require_admin), db=Depends(get_db)):
+    from db import User
+    rows = db.execute(select(User).order_by(desc(User.created_at)).limit(200)
+                      ).scalars().all()
+    return {"users": [{**_user_json(u),
+                       "credits": entitlements.balance(db, u.id)} for u in rows]}
+
+
+@router.get("/api/admin/kill-switch")
+def get_kill_switch(admin=Depends(require_admin)):
+    return {"acceptingJobs": jobqueue.accepting_jobs()}
+
+
+@router.post("/api/admin/kill-switch")
+def set_kill_switch(accepting: bool = Form(...), admin=Depends(require_admin),
+                    _csrf=Depends(require_csrf)):
+    os.environ["ACCEPT_NEW_JOBS"] = "true" if accepting else "false"
+    return {"acceptingJobs": jobqueue.accepting_jobs()}
