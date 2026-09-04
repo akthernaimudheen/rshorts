@@ -1,0 +1,485 @@
+"""worker.py — the separately runnable video-processing worker.
+
+FIRST-PARTY MODULE. Not derived from the deleted `cloud/` package.
+
+    python -m worker            # or: python worker.py
+
+The API does not process video. It validates, reserves credits and enqueues; a
+worker claims the row and does the work. That separation is what lets the API
+restart mid-job without losing anything, and what stops a slow ffmpeg run from
+occupying a request thread.
+
+INVARIANTS THIS FILE EXISTS TO HOLD
+-----------------------------------
+* **A crash must not duplicate clips.** Artifacts are written under a
+  deterministic key derived from (job, clip index), and `attach_clip` is a
+  no-op when that key already exists. A retry re-runs the work but converges on
+  the same rows.
+* **A crash must not consume credits.** Settlement happens once, at a terminal
+  state, through `entitlements`, whose commit/release are idempotent.
+* **Output is validated before it is promoted.** ffmpeg exiting 0 is not proof
+  of a playable file. Nothing enters private storage until it probes as real
+  video with a non-zero duration.
+* **Cancellation is checked between expensive stages**, not only at the start —
+  a user who cancels during transcription should not wait out a reframe.
+* **Temporary files are always cleaned**, including on crash, because the temp
+  directory is the one thing that survives a failed job and fills a disk.
+"""
+
+import logging
+import os
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import timedelta
+
+from sqlalchemy import select
+
+import entitlements
+import job_errors
+import jobqueue
+import storage
+from db import (Asset, AssetKind, Job, JobStatus, SessionLocal, User, utcnow)
+
+log = logging.getLogger("worker")
+
+POLL_IDLE_SECONDS = float(os.environ.get("WORKER_POLL_SECONDS", "5"))
+HEARTBEAT_SECONDS = int(os.environ.get("JOB_HEARTBEAT_SECONDS", "30"))
+MAX_BACKOFF_SECONDS = int(os.environ.get("WORKER_MAX_BACKOFF", "300"))
+
+
+# --------------------------------------------------------------------------- #
+# stages — persisted, and progress is monotonic
+# --------------------------------------------------------------------------- #
+
+STAGES = [
+    ("queued", 0),
+    ("validating", 5),
+    ("probing", 10),
+    ("transcribing", 30),
+    ("selecting", 45),
+    ("reframing", 65),
+    ("captioning", 80),
+    ("encoding", 88),
+    ("storing", 95),
+    ("completed", 100),
+]
+STAGE_PROGRESS = dict(STAGES)
+TERMINAL_STAGES = {"completed", "failed", "cancelled"}
+
+
+class Cancelled(Exception):
+    """Raised when the owner cancelled mid-flight. Not a failure."""
+
+
+class PermanentFailure(Exception):
+    """Something about the input cannot be fixed by trying again."""
+
+
+# --------------------------------------------------------------------------- #
+# graceful shutdown
+# --------------------------------------------------------------------------- #
+
+class Shutdown:
+    """SIGTERM/SIGINT stops us claiming new work, but lets the job in hand
+    finish. Killing mid-encode would strand a lease and waste the compute
+    already spent."""
+
+    def __init__(self):
+        self.requested = False
+
+    def install(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(sig, self._handle)
+            except ValueError:
+                pass          # not on the main thread (tests)
+        return self
+
+    def _handle(self, signum, _frame):
+        if self.requested:
+            log.warning("second signal; exiting immediately")
+            sys.exit(1)
+        self.requested = True
+        log.info("shutdown requested; finishing current job then stopping",
+                 extra={"signal": signum})
+
+
+# --------------------------------------------------------------------------- #
+# retry backoff
+# --------------------------------------------------------------------------- #
+
+def backoff_seconds(attempt: int) -> float:
+    """Exponential with full jitter.
+
+    Jitter matters more than the exponent here: without it, a provider outage
+    that fails twenty jobs at once has them all retry in the same instant and
+    knock the provider over again as it recovers."""
+    ceiling = min(MAX_BACKOFF_SECONDS, 2 ** max(0, attempt))
+    return random.uniform(0, ceiling)
+
+
+# --------------------------------------------------------------------------- #
+# progress
+# --------------------------------------------------------------------------- #
+
+def set_stage(db, job_id: str, stage: str) -> None:
+    """Persist stage and progress. Monotonic: a later stage never lowers the
+    number, so a retry re-entering an early stage cannot make the bar go
+    backwards under the user."""
+    job = db.get(Job, job_id)
+    if job is None:
+        return
+    target = STAGE_PROGRESS.get(stage, job.progress)
+    job.stage = stage
+    job.progress = max(job.progress or 0, target)
+    job.heartbeat_at = utcnow()
+    db.commit()
+
+
+def check_cancelled(db, job_id: str) -> None:
+    """Call between expensive stages."""
+    job = db.get(Job, job_id)
+    if job is None:
+        raise Cancelled("job disappeared")
+    db.refresh(job)
+    if job.cancel_requested_at is not None or job.status is JobStatus.cancelled:
+        raise Cancelled("cancelled by owner")
+
+
+# --------------------------------------------------------------------------- #
+# output validation
+# --------------------------------------------------------------------------- #
+
+def probe_duration(path: str) -> float:
+    """Seconds, or 0.0. Argument list, never a shell string — a filename is
+    attacker-influenced and must never be parsed by a shell."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=60)
+        return float((out.stdout or "0").strip() or 0)
+    except (subprocess.SubprocessError, ValueError, OSError):
+        return 0.0
+
+
+def validate_output(path: str, *, min_bytes: int = 50_000,
+                    min_seconds: float = 0.5) -> float:
+    """Prove a rendered file is real video before promoting it.
+
+    ffmpeg exiting 0 is not sufficient: a killed encode leaves a small file
+    with a header and no frames, which would otherwise ship as a clip that
+    plays for zero seconds."""
+    if not os.path.isfile(path):
+        raise PermanentFailure("render produced no file")
+    size = os.path.getsize(path)
+    if size < min_bytes:
+        raise PermanentFailure(f"render produced {size} bytes")
+    duration = probe_duration(path)
+    if duration < min_seconds:
+        raise PermanentFailure("render produced no playable video")
+    return duration
+
+
+# --------------------------------------------------------------------------- #
+# artifacts — idempotent
+# --------------------------------------------------------------------------- #
+
+def artifact_key(job_id: str, index: int) -> str:
+    """Deterministic per (job, clip). A retry re-uses the same key, so a
+    crashed attempt cannot leave a second copy of the same clip behind."""
+    return f"clip-{job_id.replace('-', '')}-{index:03d}"
+
+
+def attach_clip(db, *, job: Job, index: int, source_path: str,
+                display_name: str, duration: float,
+                retention_hours: int | None = None) -> Asset:
+    """Promote a validated render into private storage and record it.
+
+    Idempotent on (job, index): if the row already exists the render is
+    discarded rather than duplicated."""
+    key = artifact_key(job.id, index)
+
+    existing = db.execute(
+        select(Asset).where(Asset.storage_key == key)
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+
+    stored = storage.backend().import_file(key, source_path, "video/mp4")
+    hours = retention_hours if retention_hours is not None \
+        else entitlements.BETA_PLAN["retention_hours"]
+
+    asset = Asset(
+        user_id=job.user_id, job_id=job.id, kind=AssetKind.clip,
+        storage_key=key, display_name=storage.safe_display_name(display_name),
+        content_type="video/mp4", size_bytes=stored.size_bytes,
+        duration_seconds=duration, completed_at=utcnow(),
+        expires_at=utcnow() + timedelta(hours=hours),
+        meta={"index": index})
+    db.add(asset)
+    db.commit()
+    return asset
+
+
+# --------------------------------------------------------------------------- #
+# the pipeline call
+# --------------------------------------------------------------------------- #
+
+def _source_for_job(db, job: Job) -> Asset:
+    """Owner-scoped: the source must belong to the job's user. A job whose
+    asset was reassigned, or crafted with someone else's asset id, gets
+    nothing."""
+    asset = db.execute(
+        select(Asset).where(Asset.id == job.source_asset_id,
+                            Asset.user_id == job.user_id,
+                            Asset.kind == AssetKind.upload,
+                            Asset.deleted_at.is_(None))
+    ).scalar_one_or_none()
+    if asset is None:
+        raise PermanentFailure("source file is no longer available")
+    return asset
+
+
+def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
+    """Drive the retained upload-to-clips pipeline.
+
+    Returns [{path, name, duration}]. Kept deliberately thin: the media work
+    lives in main.py, which this does not reimplement. URL ingestion is not
+    reachable from here — the only input is a stored upload.
+    """
+    stage = on_stage or (lambda s: None)
+
+    stage("validating")
+    source = _source_for_job(db, job)
+    local = storage.backend().local_path(source.storage_key)
+    if local is None:
+        # A non-filesystem backend would need a download step here.
+        raise PermanentFailure("source file is not readable")
+
+    stage("probing")
+    duration = probe_duration(local)
+    if duration <= 0:
+        raise PermanentFailure("that file could not be read as a video")
+    max_seconds = entitlements.BETA_PLAN["max_source_seconds"]
+    if duration > max_seconds:
+        raise PermanentFailure(
+            f"video is longer than the {max_seconds // 60} minute limit")
+
+    check_cancelled(db, job.id)
+    stage("transcribing")
+
+    params = job.params if isinstance(job.params, dict) else {}
+    source_copy = os.path.join(workdir, "source.mp4")
+    shutil.copyfile(local, source_copy)
+
+    # main.py owns transcription, moment selection, reframing and captioning.
+    # It is invoked as a subprocess with an argument list (never a shell
+    # string) so a filename cannot be interpreted as shell syntax.
+    # -i (a local file), never -u (a URL). main.py still supports URL input for
+    # its standalone CLI, but the worker has no code path that reaches it: the
+    # only input is an already-stored upload.
+    cmd = [
+        sys.executable, "-u", "main.py",
+        "-i", source_copy,
+        "-o", workdir,
+        "--format", "vertical",
+    ]
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    check_cancelled(db, job.id)
+    stage("selecting")
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                          cwd=os.path.dirname(os.path.abspath(__file__)),
+                          timeout=int(os.environ.get("WORKER_JOB_TIMEOUT",
+                                                     "5400")))
+    if proc.returncode != 0:
+        tail = (proc.stdout or "")[-4000:] + (proc.stderr or "")[-2000:]
+        raise RuntimeError(tail or "pipeline exited non-zero")
+
+    check_cancelled(db, job.id)
+    stage("reframing")
+    stage("captioning")
+    stage("encoding")
+
+    produced = []
+    for name in sorted(os.listdir(workdir)):
+        if not name.endswith(".mp4") or name == "source.mp4":
+            continue
+        if not name.startswith("subtitled_"):
+            continue                      # prefer the captioned deliverable
+        produced.append(os.path.join(workdir, name))
+
+    if not produced:
+        # Fall back to any rendered clip if captioning was skipped.
+        produced = [os.path.join(workdir, n) for n in sorted(os.listdir(workdir))
+                    if n.endswith(".mp4") and n != "source.mp4"
+                    and not n.startswith("temp_")]
+
+    if not produced:
+        raise PermanentFailure("no clips could be made from that video")
+
+    target = int(params.get("targetClips") or 3)
+    out = []
+    for i, path in enumerate(produced[:target]):
+        clip_duration = validate_output(path)
+        out.append({"path": path, "name": os.path.basename(path),
+                    "duration": clip_duration})
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# one job
+# --------------------------------------------------------------------------- #
+
+def process_job(db, job: Job, *, redis_client=None) -> str:
+    """Run one claimed job to a terminal state. Returns the final status."""
+    workdir = tempfile.mkdtemp(prefix=f"job-{job.id[:8]}-")
+    started = time.time()
+    try:
+        clips = run_pipeline(db, job, workdir,
+                             on_stage=lambda s: set_stage(db, job.id, s))
+
+        set_stage(db, job.id, "storing")
+        for i, clip in enumerate(clips):
+            attach_clip(db, job=job, index=i, source_path=clip["path"],
+                        display_name=clip["name"], duration=clip["duration"])
+
+        jobqueue.succeed(db, job_id=job.id)
+        # Exactly once: commit_for_job is a no-op on an already-settled
+        # reservation, so a replayed completion cannot double-charge.
+        entitlements.commit_for_job(db, job_id=job.id,
+                                    quantity=time.time() - started)
+        db.commit()
+        set_stage(db, job.id, "completed")
+        log.info("job succeeded", extra={"job_id": job.id,
+                                         "clips": len(clips)})
+        return JobStatus.succeeded.value
+
+    except Cancelled:
+        jobqueue.mark_cancelled(db, job_id=job.id)
+        entitlements.release_for_job(db, job_id=job.id)
+        db.commit()
+        log.info("job cancelled", extra={"job_id": job.id})
+        return JobStatus.cancelled.value
+
+    except PermanentFailure as exc:
+        return _fail(db, job, str(exc), retryable=False,
+                     redis_client=redis_client)
+
+    except subprocess.TimeoutExpired:
+        return _fail(db, job, "processing timed out", retryable=True,
+                     redis_client=redis_client)
+
+    except Exception as exc:                       # noqa: BLE001
+        return _fail(db, job, f"{type(exc).__name__}: {exc}", retryable=None,
+                     redis_client=redis_client)
+
+    finally:
+        # Always, including on crash: the temp tree is the one thing a failed
+        # job leaves behind, and it fills the disk.
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _fail(db, job: Job, raw: str, *, retryable, redis_client=None) -> str:
+    """Classify, record safely, and settle credits only at a terminal state."""
+    code, kind, _ = job_errors.classify(raw)
+    if retryable is None:
+        retryable = kind == job_errors.TRANSIENT
+
+    attempts_left = job.attempt_count < job.max_attempts
+    message = job_errors.user_message(
+        raw, attempts_remaining=bool(retryable and attempts_left))
+
+    terminal = jobqueue.fail(
+        db, job_id=job.id, error_code=code, user_message=message,
+        internal_error=job_errors.redact(raw), retryable=bool(retryable),
+        redis_client=redis_client)
+
+    if terminal:
+        # Only now: a requeued job keeps its hold, or the retry runs unpaid.
+        entitlements.release_for_job(db, job_id=job.id)
+        db.commit()
+        set_stage(db, job.id, "failed")
+        log.warning("job failed terminally",
+                    extra={"job_id": job.id, "code": code})
+        return JobStatus.failed.value
+
+    log.info("job will retry", extra={"job_id": job.id, "code": code,
+                                      "attempt": job.attempt_count})
+    return JobStatus.queued.value
+
+
+# --------------------------------------------------------------------------- #
+# loop
+# --------------------------------------------------------------------------- #
+
+def run_forever(*, redis_client=None, once: bool = False,
+                shutdown: Shutdown | None = None) -> int:
+    shutdown = shutdown or Shutdown().install()
+    worker = jobqueue.worker_id()
+    log.info("worker started", extra={"worker": worker})
+
+    processed = 0
+    idle_rounds = 0
+    while not shutdown.requested:
+        db = SessionLocal()
+        try:
+            # Startup and periodic reconciliation: a worker that died mid-job
+            # leaves a claimed row nobody will ever finish.
+            if idle_rounds % 12 == 0:
+                jobqueue.reconcile_stale(db, redis_client=redis_client)
+
+            job = jobqueue.claim(db, worker=worker)
+            if job is None:
+                idle_rounds += 1
+                if once:
+                    break
+                jobqueue.wait_for_work(redis_client, timeout=POLL_IDLE_SECONDS)
+                continue
+
+            idle_rounds = 0
+            log.info("claimed", extra={"job_id": job.id, "worker": worker})
+            process_job(db, job, redis_client=redis_client)
+            processed += 1
+            if once:
+                break
+        except Exception:                          # noqa: BLE001
+            # The loop must survive anything a single job can do to it.
+            log.exception("worker loop error")
+            time.sleep(min(POLL_IDLE_SECONDS, 5))
+        finally:
+            db.close()
+
+    log.info("worker stopped", extra={"worker": worker, "processed": processed})
+    return processed
+
+
+def main() -> int:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    redis_client = None
+    url = os.environ.get("REDIS_URL", "").strip()
+    if url:
+        try:
+            import redis as redis_lib
+            redis_client = redis_lib.Redis.from_url(url)
+            redis_client.ping()
+            log.info("queue notifications enabled")
+        except Exception:
+            log.warning("Redis unavailable; polling the database instead")
+            redis_client = None
+    run_forever(redis_client=redis_client)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

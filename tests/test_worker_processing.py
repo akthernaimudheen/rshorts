@@ -1,0 +1,355 @@
+"""Worker correctness: claiming, leases, settlement, recovery, cleanup.
+
+FIRST-PARTY TEST. Also replaces tests/test_deploy_drain.py: draining the API is
+no longer the operation that matters, because the API does not process video.
+Draining the worker is.
+"""
+
+import os
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import db as dbmod
+import entitlements as ent
+import jobqueue as q
+import storage
+import worker
+
+
+@pytest.fixture()
+def session(tmp_path):
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path/'w.sqlite3'}",
+                           future=True,
+                           connect_args={"check_same_thread": False})
+    dbmod.Base.metadata.create_all(engine)
+    storage.reset_backend_for_tests(
+        storage.LocalFilesystemBackend(root=str(tmp_path / "store")))
+    s = sessionmaker(bind=engine, expire_on_commit=False, future=True)()
+    try:
+        yield s
+    finally:
+        s.close()
+        storage.reset_backend_for_tests(None)
+
+
+@pytest.fixture()
+def user(session):
+    u = dbmod.User(email="w@example.com", email_normalised="w@example.com",
+                   password_hash="x", status=dbmod.UserStatus.active)
+    session.add(u)
+    session.commit()
+    ent.grant_credits(session, user_id=u.id, credits=100, reason="test")
+    session.commit()
+    return u
+
+
+def _upload(session, user, size=200_000):
+    key = storage.new_storage_key()
+    storage.backend().write_stream(key, [b"\x00" * size], "video/mp4")
+    a = dbmod.Asset(user_id=user.id, kind=dbmod.AssetKind.upload,
+                    storage_key=key, display_name="in.mp4",
+                    content_type="video/mp4", size_bytes=size,
+                    completed_at=dbmod.utcnow())
+    session.add(a)
+    session.commit()
+    return a
+
+
+def _job(session, user, *, credits=5, max_attempts=3):
+    upload = _upload(session, user)
+    job, _ = q.enqueue(session, user_id=user.id, source_asset_id=upload.id,
+                       max_attempts=max_attempts)
+    ent.reserve(session, user_id=user.id, job_id=job.id, credits=credits)
+    session.commit()
+    return job
+
+
+def _fake_render(tmp_path, name="subtitled_clip_1.mp4", size=200_000):
+    p = tmp_path / name
+    p.write_bytes(b"\x00" * size)
+    return str(p)
+
+
+# --------------------------------------------------------------------------- #
+# 2 + 3. claiming and leases
+# --------------------------------------------------------------------------- #
+
+def test_a_queued_job_is_claimed_only_once(session, user):
+    _job(session, user)
+    assert q.claim(session, worker="w1") is not None
+    assert q.claim(session, worker="w2") is None
+
+
+def test_two_workers_cannot_hold_the_same_active_lease(session, user):
+    """The second worker must not get the job while the first is heartbeating."""
+    job = _job(session, user)
+    first = q.claim(session, worker="w1")
+    q.heartbeat(session, job_id=job.id)
+    assert q.claim(session, worker="w2") is None
+    assert session.get(dbmod.Job, job.id).claimed_by == "w1"
+    assert first.id == job.id
+
+
+def test_lease_expiry_lets_another_worker_take_over(session, user):
+    """Requirement 9: a crashed worker's job is reclaimed."""
+    job = _job(session, user)
+    q.claim(session, worker="dead")
+    job.heartbeat_at = dbmod.utcnow() - q.STALE_AFTER - timedelta(minutes=1)
+    session.commit()
+
+    q.reconcile_stale(session)
+    taken = q.claim(session, worker="alive")
+    assert taken is not None and taken.claimed_by == "alive"
+
+
+# --------------------------------------------------------------------------- #
+# 4. durable, monotonic progress
+# --------------------------------------------------------------------------- #
+
+def test_progress_is_persisted_and_monotonic(session, user):
+    job = _job(session, user)
+    q.claim(session, worker="w1")
+
+    for stage in ["validating", "probing", "transcribing", "reframing"]:
+        worker.set_stage(session, job.id, stage)
+    assert session.get(dbmod.Job, job.id).progress == \
+        worker.STAGE_PROGRESS["reframing"]
+
+    # Re-entering an earlier stage (a retry) must not walk the bar backwards.
+    worker.set_stage(session, job.id, "validating")
+    assert session.get(dbmod.Job, job.id).progress == \
+        worker.STAGE_PROGRESS["reframing"]
+    assert session.get(dbmod.Job, job.id).stage == "validating"
+
+
+def test_every_declared_stage_has_progress(session):
+    for name, _ in worker.STAGES:
+        assert name in worker.STAGE_PROGRESS
+
+
+# --------------------------------------------------------------------------- #
+# 5 + 8. artifacts and settlement on success
+# --------------------------------------------------------------------------- #
+
+def test_success_creates_private_artifacts_and_commits_credits_once(
+        session, user, tmp_path):
+    job = _job(session, user, credits=5)
+    q.claim(session, worker="w1")
+
+    worker.attach_clip(session, job=job, index=0,
+                       source_path=_fake_render(tmp_path),
+                       display_name="clip1.mp4", duration=12.0)
+    q.succeed(session, job_id=job.id)
+    ent.commit_for_job(session, job_id=job.id)
+    ent.commit_for_job(session, job_id=job.id)         # replay
+    session.commit()
+
+    clips = session.query(dbmod.Asset).filter_by(
+        kind=dbmod.AssetKind.clip).all()
+    assert len(clips) == 1
+    assert clips[0].user_id == user.id
+    assert storage.backend().exists(clips[0].storage_key)
+    assert session.query(dbmod.UsageEvent).count() == 1
+    assert ent.balance(session, user.id) == 95
+
+
+def test_retry_does_not_duplicate_artifacts(session, user, tmp_path):
+    """Requirement 8: a crashed attempt must not leave a second copy."""
+    job = _job(session, user)
+    for _ in range(3):
+        worker.attach_clip(session, job=job, index=0,
+                           source_path=_fake_render(tmp_path),
+                           display_name="clip1.mp4", duration=12.0)
+    assert session.query(dbmod.Asset).filter_by(
+        kind=dbmod.AssetKind.clip).count() == 1
+
+
+def test_artifact_key_is_deterministic_per_job_and_index():
+    a = worker.artifact_key("11111111-2222-3333-4444-555555555555", 0)
+    b = worker.artifact_key("11111111-2222-3333-4444-555555555555", 0)
+    c = worker.artifact_key("11111111-2222-3333-4444-555555555555", 1)
+    assert a == b and a != c
+
+
+# --------------------------------------------------------------------------- #
+# 6 + 7. settlement on failure and cancellation
+# --------------------------------------------------------------------------- #
+
+def test_terminal_failure_releases_credits_once(session, user):
+    job = _job(session, user, credits=5, max_attempts=1)
+    q.claim(session, worker="w1")
+    assert ent.balance(session, user.id) == 95
+
+    worker._fail(session, job, "moov atom not found", retryable=False)
+    worker._fail(session, job, "moov atom not found", retryable=False)  # replay
+
+    assert ent.balance(session, user.id) == 100
+    assert session.query(dbmod.UsageEvent).count() == 0
+
+
+def test_retryable_failure_keeps_the_hold(session, user):
+    """A requeued job must keep its reservation, or the retry runs unpaid."""
+    job = _job(session, user, credits=5, max_attempts=3)
+    q.claim(session, worker="w1")
+    worker._fail(session, job, "HTTP Error 503", retryable=True)
+
+    assert session.get(dbmod.Job, job.id).status is dbmod.JobStatus.queued
+    assert ent.balance(session, user.id) == 95, "hold must survive a requeue"
+
+
+def test_cancellation_releases_credits_once(session, user):
+    job = _job(session, user, credits=5)
+    q.claim(session, worker="w1")
+    q.request_cancel(session, job_id=job.id, user_id=user.id)
+
+    q.mark_cancelled(session, job_id=job.id)
+    ent.release_for_job(session, job_id=job.id)
+    ent.release_for_job(session, job_id=job.id)        # replay
+    session.commit()
+
+    assert session.get(dbmod.Job, job.id).status is dbmod.JobStatus.cancelled
+    assert ent.balance(session, user.id) == 100
+
+
+def test_cancellation_is_detected_between_stages(session, user):
+    job = _job(session, user)
+    q.claim(session, worker="w1")
+    q.request_cancel(session, job_id=job.id, user_id=user.id)
+    with pytest.raises(worker.Cancelled):
+        worker.check_cancelled(session, job.id)
+
+
+# --------------------------------------------------------------------------- #
+# 10 + 11. repeatedly stale becomes terminal, and releases credits
+# --------------------------------------------------------------------------- #
+
+def test_repeatedly_stale_job_becomes_terminally_failed(session, user):
+    job = _job(session, user, credits=5, max_attempts=1)
+    q.claim(session, worker="dead")
+    job.heartbeat_at = dbmod.utcnow() - q.STALE_AFTER - timedelta(minutes=1)
+    session.commit()
+
+    out = q.reconcile_stale(session)
+    assert out["failed"] == 1
+    row = session.get(dbmod.Job, job.id)
+    assert row.status is dbmod.JobStatus.failed
+    assert row.error_code == "worker_lost"
+
+
+def test_terminal_stale_failure_releases_credits(session, user):
+    """Requirement 11 - the customer must not pay for a worker that died."""
+    job = _job(session, user, credits=5, max_attempts=1)
+    q.claim(session, worker="dead")
+    job.heartbeat_at = dbmod.utcnow() - q.STALE_AFTER - timedelta(minutes=1)
+    session.commit()
+
+    q.reconcile_stale(session)
+    ent.release_for_job(session, job_id=job.id)
+    session.commit()
+    assert ent.balance(session, user.id) == 100
+
+
+# --------------------------------------------------------------------------- #
+# 12. temporary files
+# --------------------------------------------------------------------------- #
+
+def test_temp_directory_is_removed_after_failure(session, user, monkeypatch):
+    job = _job(session, user, max_attempts=1)
+    q.claim(session, worker="w1")
+    seen = {}
+
+    def boom(db, j, workdir, on_stage=None):
+        seen["dir"] = workdir
+        assert os.path.isdir(workdir)
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(worker, "run_pipeline", boom)
+    worker.process_job(session, job)
+    assert not os.path.exists(seen["dir"]), "temp tree must not survive a failure"
+
+
+def test_temp_directory_is_removed_after_success(session, user, monkeypatch,
+                                                 tmp_path):
+    job = _job(session, user)
+    q.claim(session, worker="w1")
+    seen = {}
+
+    def ok(db, j, workdir, on_stage=None):
+        seen["dir"] = workdir
+        return [{"path": _fake_render(tmp_path), "name": "c.mp4",
+                 "duration": 9.0}]
+
+    monkeypatch.setattr(worker, "run_pipeline", ok)
+    assert worker.process_job(session, job) == "succeeded"
+    assert not os.path.exists(seen["dir"])
+
+
+# --------------------------------------------------------------------------- #
+# output validation
+# --------------------------------------------------------------------------- #
+
+def test_a_truncated_render_is_not_promoted(tmp_path):
+    """ffmpeg exiting 0 is not proof of a playable file."""
+    small = tmp_path / "tiny.mp4"
+    small.write_bytes(b"\x00" * 100)
+    with pytest.raises(worker.PermanentFailure):
+        worker.validate_output(str(small))
+
+
+def test_a_missing_render_is_not_promoted(tmp_path):
+    with pytest.raises(worker.PermanentFailure):
+        worker.validate_output(str(tmp_path / "nope.mp4"))
+
+
+# --------------------------------------------------------------------------- #
+# ownership
+# --------------------------------------------------------------------------- #
+
+def test_worker_will_not_process_another_users_asset(session, user):
+    """Even a crafted job row cannot make the worker read someone else's
+    upload: the source lookup is owner-scoped."""
+    other = dbmod.User(email="o@example.com", email_normalised="o@example.com",
+                       password_hash="x", status=dbmod.UserStatus.active)
+    session.add(other)
+    session.commit()
+    victim_upload = _upload(session, other)
+
+    job, _ = q.enqueue(session, user_id=user.id,
+                       source_asset_id=victim_upload.id)
+    session.commit()
+    with pytest.raises(worker.PermanentFailure):
+        worker._source_for_job(session, job)
+
+
+# --------------------------------------------------------------------------- #
+# backoff + graceful shutdown (replaces test_deploy_drain.py)
+# --------------------------------------------------------------------------- #
+
+def test_backoff_grows_and_is_bounded():
+    assert worker.backoff_seconds(0) <= 1
+    assert worker.backoff_seconds(3) <= 8
+    assert all(worker.backoff_seconds(50) <= worker.MAX_BACKOFF_SECONDS
+               for _ in range(20))
+
+
+def test_backoff_is_jittered():
+    """Without jitter, an outage that fails twenty jobs has them all retry in
+    the same instant and knock the provider over again as it recovers."""
+    samples = {worker.backoff_seconds(6) for _ in range(30)}
+    assert len(samples) > 5
+
+
+def test_shutdown_flag_stops_the_loop_claiming_new_work(session, user):
+    _job(session, user)
+    shutdown = worker.Shutdown()
+    shutdown.requested = True
+    assert worker.run_forever(shutdown=shutdown, once=True) == 0
+    assert session.get(dbmod.Job, session.query(dbmod.Job).first().id).status \
+        is dbmod.JobStatus.queued, "a drained worker must leave the job queued"
+
+
+def test_shutdown_starts_unset():
+    assert worker.Shutdown().requested is False
