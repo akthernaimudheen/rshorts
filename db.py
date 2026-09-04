@@ -369,8 +369,15 @@ class Job(Base, TimestampMixin):
     # HTTP call from burning a second reservation.
     idempotency_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
+    # assets.job_id -> jobs.id and jobs.source_asset_id -> assets.id form a
+    # cycle, which leaves table creation order unresolvable. use_alter makes
+    # this constraint a separate ALTER after both tables exist; without it
+    # Postgres DDL ordering is ambiguous and SQLAlchemy warns it may become an
+    # error.
     source_asset_id: Mapped[str | None] = _uuid_col(
-        ForeignKey("assets.id", ondelete="SET NULL"), nullable=True)
+        ForeignKey("assets.id", ondelete="SET NULL",
+                   use_alter=True, name="fk_jobs_source_asset"),
+        nullable=True)
     params: Mapped[str | None] = _json_col(nullable=True)
 
     # Resumability: the last stage that finished, so a retry restarts from
