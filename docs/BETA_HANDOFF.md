@@ -2,9 +2,10 @@
 
 Branch: `commercial-beta-foundation`
 Starting commit: `b8a9789` (on `local-free-lowspec`)
-Commits added: 8
+Commits added: 9 (Phase 1) + 2 (Phase 2)
 
-**Status: foundation complete and tested; product surface NOT yet wired.**
+**Status: foundation complete; beta product surface wired (Phase 2).**
+Worker process, deployment and observability remain (Phase 3+).
 This document separates what is technically verified from what still needs
 legal, security or operator decisions. Nothing here says the product is
 legally cleared or production-ready, because it is neither.
@@ -65,9 +66,19 @@ tests/test_entitlements_credits.py     24 passed
 tests/test_accounts_auth.py            31 passed
 tests/test_storage_private.py          26 passed
 tests/test_jobqueue_durability.py      25 passed
+tests/test_api_beta_integration.py     46 passed   (Phase 2)
+tests/test_no_upstream_identity.py      7 passed   (Phase 2)
                                       ------------
-                                      133 passed
+                                      186 passed
 ```
+
+Frontend: `npm run build` succeeds. Bundle 1370 kB -> 153 kB after dropping the
+unmounted upstream tree. No upstream marker survives in any built asset.
+
+Live HTTP smoke (`scripts_smoke_beta.py`, against a running API): 15/15 checks
+- anonymous refusal, invitation redeem/reuse, CSRF enforcement, upload
+validation and filename sanitisation, idempotent job creation, credit hold and
+release on cancel, closed mounts and routes, no upstream identity served.
 
 Migrations, verified against SQLite:
 - `alembic upgrade head` on an empty database → 17 tables
@@ -76,8 +87,8 @@ Migrations, verified against SQLite:
 
 Person detector, verified on real rendered footage: 11/13 sampled frames.
 
-**Not run:** frontend tests, production frontend build, lint/type checks, and
-the end-to-end smoke test. They depend on work in §3.
+**Not run:** frontend unit tests (the upstream suite targets the unmounted
+tree) and lint/type checks - no linter is configured in this repository.
 
 ---
 
@@ -86,25 +97,25 @@ the end-to-end smoke test. They depend on work in §3.
 This is the honest gap. The foundation is complete; the product is not wired
 to it.
 
-1. **API wiring.** The auth, upload, process, status and private-download
-   endpoints named in `BETA_ALLOWED_ROUTES` do not exist yet. The gate
-   currently allows them through to routes that are absent (upload/process/
-   status still run on the upstream in-memory path). Until this is done the
-   product loop does not use accounts, credits, private storage or the durable
-   queue.
+1. ~~**API wiring.**~~ **DONE in Phase 2** - `api_beta.py`, `api_deps.py`,
+   `api_security.py`. The beta router is registered ahead of the legacy
+   definitions, so it is what answers /api/process, /api/uploads and
+   /api/status/{id}.
 2. **Worker process.** No separate worker binary consuming `jobqueue.claim()`.
    The pipeline still runs as a subprocess spawned by the API.
-3. **Security middleware.** Security headers, CSP, distributed rate limiting,
-   CSRF enforcement on cookie-authenticated mutations, request-size limits and
-   log redaction are designed for but not implemented. `accounts.check_csrf`
-   exists; nothing calls it yet.
+3. ~~**Security middleware.**~~ **DONE in Phase 2** - headers/CSP, rate limits
+   (Redis-backed with in-process fallback), CSRF enforcement, safe error
+   shaping. Still outstanding: structured log redaction, and rate limits are
+   only distributed when REDIS_URL is set.
 4. **Deployment.** No reverse proxy, compose file, Dockerfile updates,
    readiness/liveness wiring, or backup/restore documentation.
 5. **Observability.** No structured JSON logging, correlation IDs, metrics, or
    the retention-cleanup / stale-recovery / user-deletion commands.
-6. **Branding.** `product_config` is not consumed by the dashboard, page
-   titles, manifest, SEO pages or emails. Upstream OpenShorts branding, GitHub
-   star links and marketing copy are still customer-facing.
+6. **Branding.** Partly addressed: upstream identity is removed from
+   everything served (entry point, index.html, SEO/legal page generation
+   disabled, assets deleted) and the console reads its name from /api/config.
+   The full rebrand - real name, designed UI, manifest, emails - is still to
+   do.
 7. **Legal pages.** No terms/privacy with operator placeholders.
 8. **Email delivery.** `accounts.py` issues verification and reset tokens but
    nothing sends them; no mock mail provider.
@@ -117,14 +128,14 @@ to it.
 
 | # | Criterion | Status |
 |---|---|---|
-| 1 | User A cannot see/download User B's assets | **Not demonstrable** — no authenticated asset endpoints yet |
-| 2 | Anonymous users cannot access generated files | **Partly** — public mounts removed and proven gone by test; no replacement endpoint to test against |
-| 3 | A job survives an API restart | **Proven at the module level** (`test_job_survives_an_api_restart`), not end-to-end |
-| 4 | Failed job reaches a durable terminal state | **Proven at the module level** |
-| 5 | Credits not permanently consumed by a failed job | **Proven at the module level** |
-| 6 | Retained asset deleted when retention expires | **Not implemented** — `expires_at` exists, no sweeper |
-| 7 | URL ingestion unavailable | **Proven** by the route gate; the code path still exists behind it |
-| 8 | No upstream legal identity in customer-facing pages | **Not done** — dashboard still shows upstream branding |
+| 1 | User A cannot see/download User B's assets | **Proven** - `test_user_b_cannot_see_or_touch_user_a_resources`, 404 not 403 |
+| 2 | Anonymous users cannot access generated files | **Proven** - `test_anonymous_cannot_read_a_real_clip` on a real stored clip |
+| 3 | A job survives an API restart | **Proven** - `test_job_state_survives_recreating_the_app` over a fresh app instance |
+| 4 | Failed job reaches a durable terminal state | **Proven** - module + integration |
+| 5 | Credits not permanently consumed by a failed job | **Proven** - failure and cancellation, each exactly once |
+| 6 | Retained asset deleted when retention expires | **Not implemented** - `expires_at` is set and expired clips are refused with 410, but no sweeper deletes bytes yet (Phase 3) |
+| 7 | URL ingestion unavailable | **Proven** - gate 404s the routes and `/api/process` accepts only an upload id |
+| 8 | No upstream legal identity in customer-facing pages | **Proven** - `test_no_upstream_identity.py`, zero markers in any built asset |
 
 ---
 
