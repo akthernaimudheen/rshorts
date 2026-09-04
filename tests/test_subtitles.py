@@ -222,14 +222,22 @@ class TestBurnFilterFonts:
             returncode = 0
             stderr = b""
 
+        out_path = tmp_path / "out.mp4"
+
         def fake_run(cmd, **kwargs):
             captured["cmd"] = cmd
+            # burn_subtitles now rejects a truncated encode: a failed ffmpeg
+            # leaves a few-hundred-byte file behind, which previously shipped
+            # as a broken deliverable. The fake must therefore produce a
+            # plausible output, otherwise it trips that check instead of
+            # reaching the filter-string assertion this test is about.
+            out_path.write_bytes(b"\x00" * 200_000)
             return _Ok()
 
         monkeypatch.setattr(m.subprocess, "run", fake_run)
         srt = tmp_path / srt_name
         srt.write_text("stub", encoding="utf-8")
-        m.burn_subtitles("in.mp4", str(srt), "out.mp4", font_name="Impact")
+        m.burn_subtitles("in.mp4", str(srt), str(out_path), font_name="Impact")
         return " ".join(str(c) for c in captured["cmd"])
 
     def test_srt_filter_includes_fontsdir(self, monkeypatch, tmp_path):

@@ -1,0 +1,129 @@
+"""job_errors.py — classify a processing failure and shape what the user sees.
+
+FIRST-PARTY MODULE. Replaces the classification that lived in the deleted
+`cloud/` package's alerting code. That implementation was not read or copied;
+this is written against the pipeline's own log vocabulary and against what the
+worker needs, which is a different question: the old code answered "which
+subsystem should we page about", this answers "should we retry, and what may
+the customer be told".
+
+Two decisions come out of every failure:
+
+* **transient or permanent.** Retrying a permanent failure — a corrupt file, a
+  video with no audio — burns the customer's time and our compute to reach the
+  same answer. Retrying a transient one — a provider blip, a timeout — is the
+  whole point of having attempts.
+* **what the user is told.** Never the raw log. Subprocess output carries
+  absolute paths, and provider errors carry keys and request ids. The mapping
+  below is the complete set of sentences a customer can see.
+"""
+
+import re
+
+# --------------------------------------------------------------------------- #
+# categories
+# --------------------------------------------------------------------------- #
+
+TRANSIENT = "transient"
+PERMANENT = "permanent"
+
+# (code, category, user-facing message). Order matters: first match wins, so
+# the more specific patterns come first.
+_RULES = [
+    # -- permanent: something about the input cannot be fixed by retrying ----
+    ("no_audio", PERMANENT,
+     "This video has no audio track, so there is nothing to caption.",
+     [r"no[_ ]audio", r"has no audio", r"does not contain any stream"]),
+    ("unreadable_media", PERMANENT,
+     "That file could not be read as a video.",
+     [r"invalid data found", r"moov atom not found", r"could not find codec",
+      r"unknown format", r"corrupt"]),
+    ("too_short", PERMANENT,
+     "That video is too short to make clips from.",
+     [r"too short", r"min_source_seconds", r"duration too small"]),
+    ("no_speech", PERMANENT,
+     "We could not find any speech in that video.",
+     [r"no speech", r"empty transcript", r"no words in range"]),
+
+    # -- transient: worth another attempt -----------------------------------
+    ("provider_unavailable", TRANSIENT,
+     "A processing service was temporarily unavailable. We will retry.",
+     [r"\b429\b", r"\b50[0234]\b", r"rate limit", r"quota", r"temporarily",
+      r"unavailable", r"empty response body"]),
+    ("timeout", TRANSIENT,
+     "Processing timed out. We will retry.",
+     [r"timed out", r"timeout", r"deadline exceeded"]),
+    ("network", TRANSIENT,
+     "A network problem interrupted processing. We will retry.",
+     [r"connection reset", r"connection refused", r"temporary failure in name",
+      r"ssl", r"broken pipe"]),
+    ("out_of_memory", TRANSIENT,
+     "Processing ran out of resources. We will retry.",
+     [r"out of memory", r"cannot allocate", r"oom", r"killed"]),
+]
+
+_COMPILED = [(code, kind, msg, [re.compile(p, re.I) for p in pats])
+             for code, kind, msg, pats in _RULES]
+
+# Everything unmatched. Transient by default: an unrecognised failure is more
+# often a blip than a permanent property of the file, and the attempt cap stops
+# it looping forever.
+DEFAULT = ("processing_failed", TRANSIENT, "Processing failed. We will retry.")
+DEFAULT_FINAL = ("processing_failed", PERMANENT,
+                 "Processing failed. Your credits were not charged.")
+
+
+def classify(text: str | None) -> tuple[str, str, str]:
+    """(code, category, user_message) for a raw error or log excerpt."""
+    if not text:
+        return DEFAULT
+    for code, kind, message, patterns in _COMPILED:
+        if any(p.search(text) for p in patterns):
+            return code, kind, message
+    return DEFAULT
+
+
+def is_retryable(text: str | None) -> bool:
+    return classify(text)[1] == TRANSIENT
+
+
+def user_message(text: str | None, *, attempts_remaining: bool = True) -> str:
+    """What the customer is shown.
+
+    Once retries are exhausted the message must stop promising another attempt
+    and say what actually happened to their credits."""
+    code, kind, message = classify(text)
+    if kind == TRANSIENT and not attempts_remaining:
+        return "Processing failed. Your credits were not charged."
+    return message
+
+
+# --------------------------------------------------------------------------- #
+# redaction
+# --------------------------------------------------------------------------- #
+
+# Applied to anything stored in internal_error or written to logs. The user
+# never sees these fields, but a support engineer pasting one into a ticket
+# should not be leaking a provider key.
+_REDACTIONS = [
+    (re.compile(r"\b(sk|gsk|pk|rk)_[A-Za-z0-9_\-]{8,}", re.I), "[redacted-key]"),
+    (re.compile(r"\bAIza[A-Za-z0-9_\-]{10,}"), "[redacted-key]"),
+    # The optional scheme word matters: "Authorization: Bearer <token>" would
+    # otherwise redact only "Bearer" and leave the credential in place.
+    (re.compile(r"(?i)\b(authorization|api[-_ ]?key|token|password|secret)"
+                r"\s*[:=]\s*(?:bearer|basic|token)?\s*\S+"), r"\1=[redacted]"),
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+     "[redacted-email]"),
+]
+
+
+def redact(text: str | None, limit: int = 4000) -> str | None:
+    """Strip credentials from operator-facing text and bound its size."""
+    if not text:
+        return None
+    out = str(text)
+    for pattern, replacement in _REDACTIONS:
+        out = pattern.sub(replacement, out)
+    if len(out) > limit:
+        out = out[:limit] + f"… [{len(out) - limit} more chars]"
+    return out

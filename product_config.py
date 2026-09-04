@@ -99,7 +99,9 @@ BETA_ALLOWED_ROUTES = frozenset({
 
     # upload -> process -> status -> private download
     "POST /api/uploads",
-    "PUT /api/uploads/{upload_id}",
+    # No PUT /api/uploads/{id}: the beta uploads in a single POST. The legacy
+    # two-step presign/PUT flow was unregistered in Phase 3, so leaving it
+    # allow-listed would have declared a route nothing implements.
     "DELETE /api/uploads/{upload_id}",
     "POST /api/process",
     "GET /api/status/{job_id}",

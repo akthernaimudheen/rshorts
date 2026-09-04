@@ -1967,7 +1967,10 @@ async def health_ready():
         return JSONResponse({"status": "stopping"}, status_code=503)
     return {"status": "ready"}
 
-@app.get("/api/config")
+# PHASE 3: route registration removed. api_beta.py owns this path with
+# authentication, CSRF and owner-scoped access. The function below is
+# kept only so its reusable pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.get("/api/config")
 async def get_config():
     return {
         "youtubeUrlEnabled": not DISABLE_YOUTUBE_URL,
@@ -2060,7 +2063,10 @@ def _upload_url_base(request):
     return os.environ.get("PUBLIC_API_URL", "").rstrip("/") or str(request.base_url).rstrip("/")
 
 
-@app.post("/api/uploads")
+# PHASE 3: route registration removed. api_beta.py owns this path with
+# authentication, CSRF and owner-scoped access. The function below is
+# kept only so its reusable pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.post("/api/uploads")
 async def create_upload(request: Request):
     """Reserve an upload slot. Body (JSON, optional): {"filename": "..."}."""
     user_id = await _owner_id(request)
@@ -2093,7 +2099,10 @@ async def create_upload(request: Request):
     }
 
 
-@app.put("/api/uploads/{upload_id}")
+# PHASE 3: route registration removed. api_beta.py owns this path with
+# authentication, CSRF and owner-scoped access. The function below is
+# kept only so its reusable pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.put("/api/uploads/{upload_id}")
 async def put_upload(upload_id: str, request: Request):
     """Receive the raw video body for a reserved slot. Streams to disk, capped
     at MAX_FILE_SIZE_MB; a second PUT replaces the first."""
@@ -2124,7 +2133,10 @@ async def put_upload(upload_id: str, request: Request):
             "hint": "Now call /api/process with upload_id."}
 
 
-@app.delete("/api/uploads/{upload_id}")
+# PHASE 3: route registration removed. api_beta.py owns this path with
+# authentication, CSRF and owner-scoped access. The function below is
+# kept only so its reusable pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.delete("/api/uploads/{upload_id}")
 async def delete_upload(upload_id: str, request: Request):
     """Drop a slot and its file before it expires (owner only in cloud mode)."""
     slot = pending_uploads.get(upload_id)
@@ -2193,7 +2205,10 @@ def layout_env(requested):
     return env
 
 
-@app.post("/api/process")
+# PHASE 3: route registration removed. api_beta.py owns this path with
+# authentication, CSRF and owner-scoped access. The function below is
+# kept only so its reusable pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.post("/api/process")
 async def process_endpoint(
     request: Request,
     file: Optional[UploadFile] = File(None),
@@ -2578,7 +2593,10 @@ def _presented_status(job_id, job):
     return job['status']
 
 
-@app.get("/api/status/{job_id}")
+# PHASE 3: route registration removed. api_beta.py owns this path with
+# authentication, CSRF and owner-scoped access. The function below is
+# kept only so its reusable pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.get("/api/status/{job_id}")
 async def get_status(job_id: str, request: Request):
     job = jobs.get(job_id)
     if job is None:
