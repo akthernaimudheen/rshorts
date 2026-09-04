@@ -329,11 +329,11 @@ def _youtube_metadata(db, job: Job, source: Asset, url: str,
         "--dump-single-json", "--no-simulate", "--test", "--no-playlist",
         "--socket-timeout", "20", "--retries", "1",
         "--extractor-retries", "1", "--no-warnings",
-        # The default web client is frequently challenged on server IPs even
-        # for public videos. These app clients are the same safe anonymous
-        # fallback family used by the download stage in main.py.
+        # A refused player client 403s on the data request while still
+        # answering metadata, so this list is shared with the download
+        # stage via source_urls and cannot drift out of sync with it.
         "--extractor-args",
-        "youtube:player_client=android_vr,web_safari,tv",
+        source_urls.youtube_player_client_arg(),
         "-f", "best[height<=1080]/best",
         "-o", os.path.join(probe_dir, "probe.%(ext)s"),
         url,

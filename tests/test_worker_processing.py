@@ -18,6 +18,8 @@ from sqlalchemy.orm import sessionmaker
 import db as dbmod
 import entitlements as ent
 import jobqueue as q
+import main
+import source_urls
 import storage
 import worker
 
@@ -180,8 +182,14 @@ def test_youtube_metadata_sets_duration_and_resizes_credit_hold(
     assert source.display_name == "A safe title"
     assert reservation.credits == 3
     extractor_index = seen["cmd"].index("--extractor-args")
+    # Assert the shared source, not a literal: the working client set
+    # rotates, so pinning a string here would make a correct config change
+    # look like a regression. What matters is that the access probe and the
+    # download stage read the same list.
     assert seen["cmd"][extractor_index + 1] == \
-        "youtube:player_client=android_vr,web_safari,tv"
+        source_urls.youtube_player_client_arg()
+    assert source_urls.youtube_player_clients() == \
+        main._youtube_player_clients()
     assert "--test" in seen["cmd"]
     assert "--no-simulate" in seen["cmd"]
     assert not os.path.exists(tmp_path / ".youtube-access-check")

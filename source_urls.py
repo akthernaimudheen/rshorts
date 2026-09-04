@@ -5,6 +5,7 @@ small and explicit prevents the remote-source feature from becoming an
 arbitrary URL fetcher or an SSRF primitive.
 """
 
+import os
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -67,3 +68,45 @@ def youtube_video_id(value: str) -> str:
 def canonical_youtube_url(value: str) -> str:
     """Return one stable URL shape for storage, idempotency and yt-dlp."""
     return f"https://www.youtube.com/watch?v={youtube_video_id(value)}"
+
+
+# --------------------------------------------------------------------------- #
+# yt-dlp player clients
+# --------------------------------------------------------------------------- #
+#
+# YouTube rotates which of its internal player clients will serve video bytes
+# to a given IP. A refused client returns HTTP 403 on the *data* request while
+# still answering the metadata request, so a stale list looks healthy in a
+# metadata probe and then fails every real download. That split is exactly why
+# the list is centralised instead of repeated at each call site.
+#
+# Verified against live YouTube on 2026-09-04: `android` served bytes;
+# `android_vr`, `web_safari`, `tv`, `ios`, `mweb`, `tv_embedded` and `web`
+# were all refused with 403. Ordered best-known-first, with the rest kept as
+# fallbacks because the working set changes without notice.
+#
+# Override with YOUTUBE_PLAYER_CLIENTS (comma separated) so recovering from
+# the next rotation is a config change rather than a deploy.
+
+_DEFAULT_PLAYER_CLIENTS = ("android", "tv", "web_safari", "android_vr")
+
+
+def youtube_player_clients() -> list:
+    """Ordered yt-dlp player clients to try.
+
+    Single source of truth for the worker access preflight and the download
+    stage in main.py. If those two disagree a source can pass the probe and
+    then fail to download, which is the worst shape of this bug: it only
+    appears after the customer credits are already reserved.
+    """
+    raw = os.environ.get("YOUTUBE_PLAYER_CLIENTS", "").strip()
+    if raw:
+        chosen = [part.strip() for part in raw.split(",") if part.strip()]
+        if chosen:
+            return chosen
+    return list(_DEFAULT_PLAYER_CLIENTS)
+
+
+def youtube_player_client_arg() -> str:
+    """Value for `--extractor-args youtube:player_client=...`."""
+    return "youtube:player_client=" + ",".join(youtube_player_clients())

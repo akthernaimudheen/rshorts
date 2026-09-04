@@ -667,6 +667,12 @@ def is_youtube_url(url):
     return host.endswith(("youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com"))
 
 
+
+def _youtube_player_clients():
+    """yt-dlp player clients, from source_urls (single source of truth)."""
+    import source_urls
+    return source_urls.youtube_player_clients()
+
 def plan_download_attempts(direct_first, statics, paid, have_hd, youtube=True):
     """Ordered (label, capped, proxy) download plan — pure, unit-tested.
 
@@ -764,9 +770,11 @@ def download_youtube_video(url, output_dir="."):
         hd_args = None
     fallback_args = {
         'youtube': {
-            # Keep this aligned with worker.py's metadata preflight so a
-            # source that passes the probe can reach the download stage too.
-            'player_client': ['android_vr', 'web_safari', 'tv'],
+            # Shared with worker.py's access preflight through
+            # source_urls, so a source that passes the probe can actually
+            # reach the download stage. Two hand-synced copies of this
+            # list is how you get a probe that succeeds and a 403 after.
+            'player_client': _youtube_player_clients(),
         }
     }
 
