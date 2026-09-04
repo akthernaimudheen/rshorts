@@ -1,12 +1,25 @@
 MIT License
 
 Copyright (c) 2024 OpenShorts (upstream: github.com/mutonby/openshorts)
-Copyright (c) 2026 [Your Name] (this fork)
+Copyright (c) 2026 [LEGAL_OPERATOR_NAME] (this fork)
 
-This project is a fork of OpenShorts, re-worked to run fully local and free on
-low-spec hardware. The upstream "cloud/" directory (billing / hosted
-infrastructure, which carried a separate commercial license) has been removed
-from this fork; everything that remains is MIT.
+    ^^^^^^^^^^^^^^^^^^^^^^^ PLACEHOLDER - NOT A REAL COPYRIGHT HOLDER.
+    Replace with the actual operating entity before any distribution or
+    customer-facing use. The same placeholder is defined in
+    product_config.py; the readiness endpoint refuses a production start
+    while it is unresolved.
+
+This project is a fork of OpenShorts. Upstream is MIT and its copyright notice
+above is retained; no exclusive ownership of upstream code is claimed.
+
+The upstream "cloud/" directory (billing and hosted infrastructure) carried a
+SEPARATE COMMERCIAL LICENCE, not MIT. It has been removed from this fork and
+is not restored, copied, translated or derived from. Everything remaining in
+this repository is MIT.
+
+Third-party dependencies, models, fonts and media sources retain their own
+licences and are inventoried in THIRD_PARTY_NOTICES.md. That file also lists
+components still requiring commercial-licence approval.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

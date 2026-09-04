@@ -1,20 +1,48 @@
-scenedetect==0.7
-transnetv2-pytorch==1.0.5
-torch==2.11.0
-torchvision==0.26.0
-tqdm==4.67.3
-yt-dlp
-faster-whisper==1.2.1
-py3langid==0.3.0
-google-genai==1.75.0
-python-dotenv==1.2.2
-mediapipe==0.10.14
-boto3==1.43.4
+# Production dependencies. All pinned: an unpinned install makes a rebuilt
+# image a different application, and "it worked on the machine we built it on"
+# is not a deployment strategy.
+#
+# Licences for every entry are recorded in THIRD_PARTY_NOTICES.md. Two were
+# removed deliberately and must not be reinstated without legal sign-off:
+#   ultralytics  - AGPL-3.0, incompatible with a closed hosted service
+#   piper-tts    - GPL-3.0-or-later, only used by the disabled faceless mode
 
+# --- web / API -------------------------------------------------------------
 fastapi==0.136.1
 uvicorn==0.46.0
 python-multipart==0.0.27
 httpx==0.28.1
+itsdangerous==2.2.0
+email-validator==2.3.0
+
+# --- persistence / queue ---------------------------------------------------
+SQLAlchemy==2.0.52
+alembic==1.19.1
+psycopg[binary]==3.3.5
+redis==8.1.0
+
+# --- auth ------------------------------------------------------------------
+argon2-cffi==25.1.0
+
+# --- media pipeline --------------------------------------------------------
+scenedetect==0.7
+transnetv2-pytorch==1.0.5
+torch==2.11.0
+torchvision==0.26.0
+faster-whisper==1.2.1
+mediapipe==0.10.14
 Pillow==12.2.0
+tqdm==4.67.3
+py3langid==0.3.0
+
+# --- providers -------------------------------------------------------------
+google-genai==1.75.0
+boto3==1.43.4
+
+# --- misc ------------------------------------------------------------------
+python-dotenv==1.2.2
 beautifulsoup4==4.14.3
-piper-tts
+
+# Still imported by main.py, but URL ingestion is closed by the beta gate.
+# Remove together with that code path (THIRD_PARTY_NOTICES.md section 8).
+yt-dlp==2026.8.19
