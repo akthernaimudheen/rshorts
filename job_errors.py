@@ -31,6 +31,10 @@ PERMANENT = "permanent"
 # the more specific patterns come first.
 _RULES = [
     # -- permanent: something about the input cannot be fixed by retrying ----
+    ("youtube_access_blocked", PERMANENT,
+     "YouTube blocked this server request. Try the link later or upload the "
+     "video file instead. Your credits were not charged.",
+     [r"sign in to confirm you.?re not a bot", r"youtube.*bot challenge"]),
     ("insufficient_credits", PERMANENT,
      "This video needs more credits than your account has available.",
      [r"not enough credits", r"insufficient[_ ]credits"]),

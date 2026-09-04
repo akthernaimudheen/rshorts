@@ -322,16 +322,26 @@ def _youtube_metadata(db, job: Job, source: Asset, url: str,
     yt-dlp runs as a bounded child process so the worker keeps heartbeating and
     cancellation remains responsive during a slow YouTube response.
     """
+    probe_dir = os.path.join(workdir, ".youtube-access-check")
+    os.makedirs(probe_dir, mode=0o700, exist_ok=True)
     cmd = [
         sys.executable, "-m", "yt_dlp",
-        "--dump-single-json", "--skip-download", "--no-playlist",
+        "--dump-single-json", "--no-simulate", "--test", "--no-playlist",
         "--socket-timeout", "20", "--retries", "1",
         "--extractor-retries", "1", "--no-warnings",
+        # The default web client is frequently challenged on server IPs even
+        # for public videos. These app clients are the same safe anonymous
+        # fallback family used by the download stage in main.py.
+        "--extractor-args",
+        "youtube:player_client=android_vr,web_safari,tv",
+        "-f", "best[height<=1080]/best",
+        "-o", os.path.join(probe_dir, "probe.%(ext)s"),
         url,
     ]
     proc = run_command_with_heartbeat(
         db, job_id=job.id, cmd=cmd, env=dict(os.environ),
         cwd=os.path.dirname(os.path.abspath(__file__)), timeout=90)
+    shutil.rmtree(probe_dir, ignore_errors=True)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "")[-1200:]
         raise RuntimeError(f"youtube metadata unavailable: {detail}")

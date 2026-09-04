@@ -89,6 +89,16 @@ def test_classification_returns_a_stable_code():
     assert code == "no_audio" and kind == job_errors.PERMANENT
 
 
+def test_youtube_bot_challenge_is_actionable_and_not_retried():
+    raw = "ERROR: Sign in to confirm you’re not a bot"
+    code, kind, message = job_errors.classify(raw)
+
+    assert code == "youtube_access_blocked"
+    assert kind == job_errors.PERMANENT
+    assert "upload the video file" in message.lower()
+    assert job_errors.is_retryable(raw) is False
+
+
 # --------------------------------------------------------------------------- #
 # what the customer is told
 # --------------------------------------------------------------------------- #

@@ -158,6 +158,11 @@ def test_youtube_metadata_sets_duration_and_resizes_credit_hold(
 
     def metadata_command(_db, **kwargs):
         seen["cmd"] = kwargs["cmd"]
+        probe_template = kwargs["cmd"][kwargs["cmd"].index("-o") + 1]
+        probe_path = probe_template.replace("%(ext)s", "mp4")
+        os.makedirs(os.path.dirname(probe_path), exist_ok=True)
+        with open(probe_path, "wb") as handle:
+            handle.write(b"probe")
         return subprocess.CompletedProcess(
             kwargs["cmd"], 0,
             stdout=json.dumps({"duration": 125, "title": "A safe title",
@@ -174,6 +179,12 @@ def test_youtube_metadata_sets_duration_and_resizes_credit_hold(
     assert source.duration_seconds == 125
     assert source.display_name == "A safe title"
     assert reservation.credits == 3
+    extractor_index = seen["cmd"].index("--extractor-args")
+    assert seen["cmd"][extractor_index + 1] == \
+        "youtube:player_client=android_vr,web_safari,tv"
+    assert "--test" in seen["cmd"]
+    assert "--no-simulate" in seen["cmd"]
+    assert not os.path.exists(tmp_path / ".youtube-access-check")
     assert seen["cmd"][-1] == \
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 

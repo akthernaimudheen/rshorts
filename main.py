@@ -764,8 +764,9 @@ def download_youtube_video(url, output_dir="."):
         hd_args = None
     fallback_args = {
         'youtube': {
-            'player_client': ['tv_embed', 'android', 'mweb', 'web'],
-            'player_skip': ['webpage', 'configs'],
+            # Keep this aligned with worker.py's metadata preflight so a
+            # source that passes the probe can reach the download stage too.
+            'player_client': ['android_vr', 'web_safari', 'tv'],
         }
     }
 
