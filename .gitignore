@@ -48,3 +48,6 @@ videos/
 
 # built dashboard (run-backend.sh builds it on first start)
 dashboard/dist/
+
+# local dev database
+local_dev.sqlite3
