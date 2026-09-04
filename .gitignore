@@ -10,8 +10,12 @@
 # Temporary files / runtime dirs
 # Video files
 # YOLO model
+# built dashboard (run-backend.sh builds it on first start)
 # faceless assets: large voice models + fetched stock, keep the dirs
+# local dev database
+# local preview artefacts (never commit media, db or credentials)
 # native low-spec run
+# private user media (never web-served)
 # skills/ holds third-party installs (symlinks); our own published skill is versioned
 *.mkv
 *.mov
@@ -36,21 +40,19 @@ __pycache__/
 assets/music/
 assets/piper_voices/*.onnx
 assets/stock_cache/
+dashboard/dist/
 downloads/
+local/_*.py
+local/preview_credentials.json
+local_dev.sqlite3
 logs/
 output/
 output/_interrupted/
+preview.sqlite3
+preview_storage/
+private_storage/
 skills-lock.json
 skills/*
 temp_*
 uploads/
 videos/
-
-# built dashboard (run-backend.sh builds it on first start)
-dashboard/dist/
-
-# local dev database
-local_dev.sqlite3
-
-# private user media (never web-served)
-private_storage/
