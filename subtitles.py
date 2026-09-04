@@ -575,7 +575,19 @@ def burn_subtitles(video_path, srt_path, output_path, alignment=2, fontsize=16,
     _log(f"🎬 Burning subtitles: {' '.join(cmd)}")
     result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
-    if result.returncode != 0:
+    ok = (result.returncode == 0 and os.path.isfile(output_path)
+          and os.path.getsize(output_path) > 0)
+    if not ok:
+        # ffmpeg -y creates output_path before it fails, so an NVENC OOM or a
+        # bad filtergraph leaves a 0-byte file behind. The result builder later
+        # globs subtitled_*.mp4 to pick each clip's captioned version, so a
+        # stray empty file ships as a broken deliverable. Remove it and let the
+        # caller fall back to the un-captioned clip.
+        try:
+            if os.path.isfile(output_path):
+                os.remove(output_path)
+        except OSError:
+            pass
         stderr_text = result.stderr.decode(errors='replace')
         _log(f"❌ FFmpeg Subtitle Error: {stderr_text}")
         raise Exception(f"FFmpeg failed: {stderr_text}")

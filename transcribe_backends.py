@@ -111,6 +111,7 @@ def _get_whisper_model():
             from faster_whisper import WhisperModel
             _whisper_model = WhisperModel(key[0], device=key[1], compute_type=key[2])
             _whisper_key = key
+            print(f"🎙️ [ASR] whisper '{key[0]}' on {key[1]} ({key[2]})", flush=True)
     return _whisper_model, cfg["device"]
 
 

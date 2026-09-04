@@ -803,7 +803,13 @@ def download_youtube_video(url, output_dir="."):
         return ('bestvideo[vcodec^=avc1][height<=1080][ext=mp4]+bestaudio[ext=m4a]/'
                 'bestvideo[vcodec^=avc1][height<=1080]+bestaudio/'
                 'best[height<=1080][ext=mp4]/best[ext=mp4]/best')
-    fallback_fmt = 'best[ext=mp4]/best'
+    # Self-host uses only this path (no proxy / PO-token / bgutil). The old
+    # 'best[ext=mp4]/best' only picks a PRE-MUXED stream — YouTube caps those at
+    # 720p (itag 22), so 9:16 crops of a 720p source upscale to 1080 and look
+    # soft. Prefer a DASH video+audio merge (ffmpeg muxes it): 1080p VP9/AV1 is
+    # fine to decode and keeps the reframe crop sharp. Falls back to pre-muxed.
+    fallback_fmt = ('bestvideo[height<=1080]+bestaudio/'
+                    'best[height<=1080]/best[ext=mp4]/best')
 
     def _base_opts(extractor_args, proxy):
         return {
