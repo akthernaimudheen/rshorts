@@ -25,8 +25,8 @@ import os
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import (BigInteger, Boolean, CheckConstraint, DateTime, Enum,
-                        ForeignKey, Index, Integer, String, Text,
+from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, DateTime,
+                        Enum, ForeignKey, Index, Integer, String, Text,
                         UniqueConstraint, create_engine, func)
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
 from sqlalchemy.orm import (DeclarativeBase, Mapped, mapped_column,
@@ -82,6 +82,20 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def as_aware(value: datetime | None) -> datetime | None:
+    """Force a stored timestamp to be timezone-aware UTC.
+
+    Postgres hands back aware datetimes for `timestamptz`; SQLite has no
+    timezone type and hands back naive ones. Comparing the two raises
+    TypeError, so every read-side comparison against utcnow() goes through
+    here rather than each call site guessing which backend it is on."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -95,7 +109,9 @@ def _uuid_col(*args, **kw):
 
 
 def _json_col(*args, **kw):
-    return mapped_column(JSONB().with_variant(Text, "sqlite"), *args, **kw)
+    """JSONB on Postgres; SQLAlchemy's generic JSON on SQLite so dicts still
+    round-trip in local dev and tests (plain Text cannot bind a dict)."""
+    return mapped_column(JSONB().with_variant(JSON, "sqlite"), *args, **kw)
 
 
 class TimestampMixin:
