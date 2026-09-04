@@ -1,0 +1,310 @@
+"""ranking.py — several videos become one ranked countdown short, local + free.
+
+The "Video Ranking" idea: give it 2-6 clips and a criterion ("funniest",
+"most satisfying", "best trick") and it returns a #N -> #1 countdown video.
+
+  1. Download   — yt-dlp, capped at 720p (each source only contributes one
+                  short moment, so HD is wasted bytes).
+  2. Transcribe — transcribe_backends.transcribe_media() per source.
+  3. Rank       — one llm_backend call ranks all sources against the criterion
+                  and, per source, picks a 6-10s peak moment + a one-liner.
+  4. Cut+frame  — ffmpeg cuts each peak and fills it to 1080x1920 (centre crop),
+                  with a rank badge (#N) and the source label drawn on.
+  5. Narrate    — Piper VO: a scripted intro, one line per rank, an outro.
+  6. Assemble   — intro card -> rank N ... rank 1 -> outro, VO muxed, karaoke
+                  captions burned, optional music bed. Reuses faceless_local.
+
+Public entry point: generate_ranking_short().
+"""
+
+import math
+import os
+import subprocess
+import time
+
+from pydantic import BaseModel, Field
+
+import faceless_local as _fl
+import llm_backend
+import subtitles as _subs
+import transcribe_backends
+from ffmpeg_utils import QUALITY, escape_filter_value, video_encode_args
+
+W, H, FPS = _fl.W, _fl.H, _fl.FPS
+
+
+# --------------------------------------------------------------------------- #
+# download + transcribe
+# --------------------------------------------------------------------------- #
+
+def _download(url: str, dest_dir: str, idx: int, log) -> str:
+    out = os.path.join(dest_dir, f"src_{idx:02d}.mp4")
+    if os.path.isfile(out) and os.path.getsize(out) > 0:
+        return out
+    fmt = ("bestvideo[height<=720]+bestaudio/best[height<=720]/best[ext=mp4]/best")
+    log(f"   ⬇️  source {idx+1}: {url}")
+    subprocess.run(
+        ["yt-dlp", "-q", "--no-warnings", "-f", fmt,
+         "--merge-output-format", "mp4", "-o", out, url],
+        check=True)
+    return out
+
+
+def _probe_dur(path: str) -> float:
+    return _fl._probe_duration(path)
+
+
+# --------------------------------------------------------------------------- #
+# rank
+# --------------------------------------------------------------------------- #
+
+class _Ranked(BaseModel):
+    source_index: int = Field(description="0-based index into the input list.")
+    label: str = Field(description="A 2-5 word name for this clip, no quotes.")
+    one_liner: str = Field(description="One spoken sentence saying why it ranks here.")
+    best_start: float = Field(description="Seconds — start of the peak moment.")
+    best_end: float = Field(description="Seconds — end of the peak moment (6-10s span).")
+
+
+class _RankResult(BaseModel):
+    title: str
+    intro: str = Field(description="One or two spoken sentences to open the video.")
+    outro: str = Field(description="One spoken sentence to close.")
+    ranking: list[_Ranked] = Field(description="Worst-to-best order (last item is #1).")
+
+
+def rank_sources(criterion: str, transcripts: list[dict], durations: list[float],
+                 log=print) -> _RankResult:
+    log(f"🏆 Ranking {len(transcripts)} sources by '{criterion}'...")
+    blocks = []
+    for i, (t, d) in enumerate(zip(transcripts, durations)):
+        text = (t.get("text") or "").strip()[:1500] or "(no speech)"
+        blocks.append(f"[SOURCE {i}] duration={d:.0f}s\n{text}")
+    joined = "\n\n".join(blocks)
+    prompt = f"""You rank short clips for a countdown video.
+
+CRITERION: "{criterion}"
+
+Rank ALL {len(transcripts)} sources from worst to best against the criterion —
+the last entry in `ranking` is the #1 pick. For each source give:
+- source_index (0-based, every source used exactly once)
+- label: 2-5 words, no quotes
+- one_liner: ONE spoken sentence for the narrator
+- best_start / best_end: the strongest 6-10 second window, in seconds, within
+  that source's duration.
+
+Also write a short `intro` and one-line `outro` for the narrator, and a `title`.
+
+SOURCES:
+{joined}
+"""
+    data, _cost = llm_backend.generate_json(prompt, _RankResult)
+    res = _RankResult.model_validate(data)
+
+    # Repair: every source used once, spans sane and inside the clip.
+    seen, fixed = set(), []
+    for r in res.ranking:
+        if r.source_index in seen or not (0 <= r.source_index < len(durations)):
+            continue
+        seen.add(r.source_index)
+        dur = durations[r.source_index]
+        s = max(0.0, min(r.best_start, max(0.0, dur - 6)))
+        e = min(dur, max(s + 6, r.best_end))
+        if e - s > 10:
+            e = s + 10
+        r.best_start, r.best_end = s, e
+        fixed.append(r)
+    for i, dur in enumerate(durations):        # append any the model dropped
+        if i not in seen:
+            fixed.append(_Ranked(source_index=i, label=f"Clip {i+1}",
+                                 one_liner="And this one makes the list too.",
+                                 best_start=0.0, best_end=min(8.0, dur)))
+    res.ranking = fixed
+    for pos, r in enumerate(reversed(fixed)):
+        log(f"   #{pos+1}  {r.label}  ({r.best_start:.0f}-{r.best_end:.0f}s)")
+    return res
+
+
+# --------------------------------------------------------------------------- #
+# cut + frame each ranked moment
+# --------------------------------------------------------------------------- #
+
+def _cut_and_frame(src: str, start: float, end: float, rank: int, label: str,
+                   out: str):
+    span = max(2.0, end - start)
+    badge = f"#{rank}"
+    safe_label = escape_filter_value(label.upper())
+    # Badge + label sit in the TOP third so the burned karaoke captions own the
+    # bottom third — no overlap.
+    vf = (
+        f"scale={W}:{H}:force_original_aspect_ratio=increase,"
+        f"crop={W}:{H},setsar=1,fps={FPS},"
+        f"drawtext=text='{badge}':fontcolor=0xFFE500:fontsize=170:borderw=10:"
+        f"bordercolor=black:x=60:y=90,"
+        f"drawtext=text='{safe_label}':fontcolor=white:fontsize=58:borderw=6:"
+        f"bordercolor=black:x=70:y=290,"
+        f"format=yuv420p"
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.2f}",
+         "-i", src, "-t", f"{span:.2f}", "-vf", vf, "-an",
+         *video_encode_args(QUALITY), out],
+        check=True)
+    return span
+
+
+# --------------------------------------------------------------------------- #
+# assemble
+# --------------------------------------------------------------------------- #
+
+def _intro_card(text: str, seconds: float, out: str):
+    label = escape_filter_value(text.upper())
+    dur = max(1, math.ceil(seconds))
+    src = (f"gradients=s={W}x{H}:c0=0x0f172a:c1=0x312e81:d={dur}:r={FPS}:speed=0.01")
+    vf = (f"drawtext=text='{label}':fontcolor=white:fontsize=72:borderw=6:"
+          f"bordercolor=black:x=(w-text_w)/2:y=(h-text_h)/2:line_spacing=16")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", src,
+         "-vf", vf, "-an", "-t", f"{dur}", out], check=True)
+
+
+def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
+                           voice: str = "amy", music: bool = True,
+                           log=print) -> dict:
+    os.makedirs(out_dir, exist_ok=True)
+    t0 = time.time()
+    if not 2 <= len(urls) <= 6:
+        raise ValueError("give between 2 and 6 source URLs")
+
+    # 1-2. download + transcribe. A dead/blocked URL is skipped, not fatal, as
+    # long as at least two sources survive.
+    srcs, transcripts, durs = [], [], []
+    for i, u in enumerate(urls):
+        try:
+            p = _download(u, out_dir, len(srcs), log)
+        except subprocess.CalledProcessError:
+            log(f"   ⚠️ source {i+1} unavailable — skipping")
+            continue
+        srcs.append(p)
+        durs.append(_probe_dur(p))
+        log(f"   📝 transcribing source {len(srcs)}...")
+        transcripts.append(transcribe_backends.transcribe_media(p))
+    if len(srcs) < 2:
+        raise RuntimeError(f"only {len(srcs)} of {len(urls)} sources were reachable")
+
+    # 3. rank
+    res = rank_sources(criterion, transcripts, durs, log)
+    order = list(reversed(res.ranking))        # #N first ... #1 last
+
+    # 4. cut + frame each moment
+    log("✂️  Cutting ranked moments...")
+    segs, seg_durs, narration_lines = [], [], [res.intro]
+    intro_seg = os.path.join(out_dir, "seg_intro.mp4")
+    _intro_card(res.title, 3.2, intro_seg)
+    segs.append(intro_seg)
+    seg_durs.append(3.2)
+
+    for pos, r in enumerate(order):
+        rank_num = len(order) - pos
+        seg = os.path.join(out_dir, f"seg_{rank_num:02d}.mp4")
+        span = _cut_and_frame(srcs[r.source_index], r.best_start, r.best_end,
+                              rank_num, r.label, seg)
+        segs.append(seg)
+        seg_durs.append(span)
+        narration_lines.append(f"Number {rank_num}. {r.label}. {r.one_liner}")
+
+    outro_seg = os.path.join(out_dir, "seg_outro.mp4")
+    _intro_card(res.outro, 2.6, outro_seg)
+    segs.append(outro_seg)
+    seg_durs.append(2.6)
+    narration_lines.append(res.outro)
+
+    # 5. narration — one Piper wav per line, timed to its segment
+    class _Beat:
+        def __init__(self, text): self.narration = text
+    beats = [_Beat(t) for t in narration_lines]
+    vo_wav, vo_durs = _fl.synth_voice(beats, voice, out_dir, log)
+
+    # Pad each segment's video to at least its narration length so the voice
+    # never runs into the next rank.
+    padded = []
+    for seg, vdur, ndur in zip(segs, seg_durs, vo_durs):
+        target = max(vdur, ndur + 0.3)
+        p = seg.replace(".mp4", "_pad.mp4")
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1",
+             "-i", seg, "-t", f"{target:.2f}", "-an",
+             *video_encode_args(QUALITY), p], check=True)
+        padded.append(p)
+
+    # 6. assemble (reuse faceless_local's concat + mux + captions)
+    concat_list = os.path.join(out_dir, "rank_concat.txt")
+    with open(concat_list, "w") as fh:
+        for p in padded:
+            fh.write(f"file '{os.path.basename(p)}'\n")
+    silent = os.path.join(out_dir, "silent.mp4")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+         "-i", concat_list, "-c", "copy", silent], check=True)
+
+    total = _probe_dur(silent)
+    bed = _fl._music_bed(out_dir, total) if music else None
+    voiced = os.path.join(out_dir, "voiced.mp4")
+    if bed:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", silent, "-i", vo_wav,
+             "-i", bed, "-filter_complex",
+             "[1:a]apad[vo];[2:a][vo]sidechaincompress=threshold=0.03:ratio=6:"
+             "attack=20:release=300[d];[vo][d]amix=inputs=2:duration=first[a]",
+             "-map", "0:v", "-map", "[a]", "-shortest",
+             *_fl.audio_encode_args(), "-c:v", "copy", voiced], check=True)
+    else:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", silent, "-i", vo_wav,
+             "-map", "0:v", "-map", "1:a", "-shortest",
+             *_fl.audio_encode_args(), "-c:v", "copy", voiced], check=True)
+
+    log("   💬 timing captions...")
+    transcript = transcribe_backends.transcribe_media(vo_wav)
+    style = _subs.AUTO_CAPTION_STYLE
+    ass = os.path.join(out_dir, "captions.ass")
+    final = os.path.join(out_dir, f"{_fl._slug(res.title)}.mp4")
+    made = _subs.generate_ass(
+        transcript, 0.0, total + 1, ass,
+        max_chars=style["max_chars"], max_duration=style["max_duration"],
+        alignment=style["alignment"], fontsize=style["font_size"],
+        font_name=style["font_name"], font_color=style["font_color"],
+        border_color=style["border_color"], border_width=style["border_width"],
+        highlight_color=style["highlight_color"], effect=style["effect"],
+        base_opacity=style["base_opacity"], uppercase=style["uppercase"])
+    if made:
+        _subs.burn_subtitles(
+            voiced, ass, final,
+            alignment=style["alignment"], fontsize=style["font_size"],
+            font_name=style["font_name"], font_color=style["font_color"],
+            border_color=style["border_color"], border_width=style["border_width"])
+    else:
+        os.replace(voiced, final)
+
+    log(f"✅ {final}")
+    return {
+        "video_path": final,
+        "video_url": f"/videos/{os.path.basename(out_dir)}/{os.path.basename(final)}",
+        "title": res.title,
+        "criterion": criterion,
+        "ranking": [
+            {"rank": len(order) - i, "label": r.label, "why": r.one_liner}
+            for i, r in enumerate(order)
+        ],
+        "duration": round(_probe_dur(final), 1),
+        "elapsed": round(time.time() - t0, 1),
+    }
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    crit = sys.argv[1] if len(sys.argv) > 1 else "most satisfying"
+    urls = sys.argv[2:]
+    out = os.path.join(_fl.REPO_DIR, "output", f"ranking_{int(time.time())}")
+    print(json.dumps(generate_ranking_short(urls, crit, out), indent=2))

@@ -6179,3 +6179,80 @@ async def faceless_status(job_id: str, request: Request):
         raise HTTPException(status_code=404, detail="job not found")
     await _assert_job_owner(request, job)
     return {"status": job["status"], "logs": job["logs"], "result": job.get("result")}
+
+
+# --------------------------------------------------------------------------- #
+# Ranking videos — N clips + a criterion -> a #N..#1 countdown short.
+# See ranking.py. Same local + free stack as the faceless pipeline.
+# --------------------------------------------------------------------------- #
+
+import ranking as _ranking
+
+ranking_jobs: Dict[str, Dict] = {}
+
+
+class RankingRequest(BaseModel):
+    urls: list[str]
+    criterion: str
+    voice: str = "amy"
+    music: bool = True
+
+
+@app.post("/api/ranking/generate")
+async def ranking_generate(req: RankingRequest, request: Request):
+    if not (llm_backend.active() and not BILLING_ENABLED) and not await resolve_gemini(request):
+        raise gemini_missing_error()
+    urls = [u.strip() for u in (req.urls or []) if u and u.strip()]
+    if not 2 <= len(urls) <= 6:
+        raise HTTPException(status_code=400, detail="provide 2-6 source URLs")
+    if not (req.criterion or "").strip():
+        raise HTTPException(status_code=400, detail="criterion is required")
+
+    job_id = str(uuid.uuid4())
+    out_dir = os.path.join(OUTPUT_DIR, f"ranking_{job_id}")
+    os.makedirs(out_dir, exist_ok=True)
+    ranking_jobs[job_id] = {
+        "user_id": await _owner_id(request),
+        "status": "processing", "logs": ["Ranking job started."],
+        "result": None, "output_dir": out_dir,
+    }
+
+    async def run():
+        await concurrency_semaphore.acquire()
+        try:
+            loop = asyncio.get_running_loop()
+
+            def log_msg(msg):
+                print(f"[Ranking {job_id[:8]}] {msg}")
+                if job_id in ranking_jobs:
+                    ranking_jobs[job_id]["logs"].append(str(msg))
+
+            def work():
+                return _ranking.generate_ranking_short(
+                    urls, req.criterion.strip(), out_dir,
+                    voice=req.voice, music=bool(req.music), log=log_msg)
+
+            result = await loop.run_in_executor(None, work)
+            if job_id in ranking_jobs:
+                ranking_jobs[job_id]["status"] = "completed"
+                ranking_jobs[job_id]["result"] = result
+                ranking_jobs[job_id]["logs"].append("Done.")
+        except Exception as e:  # noqa: BLE001
+            if job_id in ranking_jobs:
+                ranking_jobs[job_id]["status"] = "failed"
+                ranking_jobs[job_id]["logs"].append(f"Failed: {e}")
+            print(f"[Ranking {job_id[:8]}] FAILED: {e}")
+        finally:
+            concurrency_semaphore.release()
+
+    asyncio.create_task(run())
+    return {"job_id": job_id, "status": "processing"}
+
+
+@app.get("/api/ranking/status/{job_id}")
+async def ranking_status(job_id: str, request: Request):
+    job = ranking_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="job not found")
+    await _assert_job_owner(request, job)
+    return {"status": job["status"], "logs": job["logs"], "result": job.get("result")}

@@ -1,57 +1,47 @@
-# Video files
-*.mp4
-*.webm
-*.mov
-*.mkv
 
-# YOLO model
-*.pt
-
-# Python virtual environment
-.venv/
-__pycache__/
-*.pyc
-
-# Temporary files / runtime dirs
-temp_*
-uploads/
-downloads/
-videos/
-output/
-
-# OS / IDE
-.DS_Store
-.idea/
-.vscode/
-
-# Secrets
-.env
-
-# Generated metadata
-*_metadata.json
-
-# Cache dirs
-.cache/
-.config/
-# Multi-agent Skills
-.agents/
-.agent/
-.claude/
-# skills/ holds third-party installs (symlinks); our own published skill is versioned
-skills/*
 !skills/openshorts/
-skills-lock.json
-
-
+# Cache dirs
 # Cloud env example kept local only (avoid leaking infra hints)
-.env.cloud.example
-.worktrees
-
-# native low-spec run
-logs/
-
+# Generated metadata
+# Multi-agent Skills
+# OS / IDE
+# Python virtual environment
+# Secrets
+# Temporary files / runtime dirs
+# Video files
+# YOLO model
 # faceless assets: large voice models + fetched stock, keep the dirs
+# native low-spec run
+# skills/ holds third-party installs (symlinks); our own published skill is versioned
+*.mkv
+*.mov
+*.mp4
+*.pt
+*.pyc
+*.webm
+*_metadata.json
+.DS_Store
+.agent/
+.agents/
+.cache/
+.claude/
+.config/
+.env
+.env.cloud.example
+.idea/
+.venv/
+.vscode/
+.worktrees
+__pycache__/
+assets/music/
 assets/piper_voices/*.onnx
 assets/stock_cache/
-assets/music/
+downloads/
+logs/
+output/
 output/_interrupted/
+skills-lock.json
+skills/*
+temp_*
+uploads/
+videos/
