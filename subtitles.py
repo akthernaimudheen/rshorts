@@ -575,14 +575,16 @@ def burn_subtitles(video_path, srt_path, output_path, alignment=2, fontsize=16,
     _log(f"🎬 Burning subtitles: {' '.join(cmd)}")
     result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
+    # ffmpeg -y creates output_path before it runs, so a mid-encode failure
+    # (NVENC OOM, bad filtergraph) leaves a truncated file — sometimes 0 bytes,
+    # sometimes a few hundred (a bare moov/ftyp). A real captioned clip is well
+    # over 100 KB; anything smaller is a failed burn. The result builder later
+    # globs subtitled_*.mp4, so a stray partial file would ship as a broken
+    # deliverable — remove it and let the caller fall back to the un-captioned
+    # clip.
     ok = (result.returncode == 0 and os.path.isfile(output_path)
-          and os.path.getsize(output_path) > 0)
+          and os.path.getsize(output_path) > 100_000)
     if not ok:
-        # ffmpeg -y creates output_path before it fails, so an NVENC OOM or a
-        # bad filtergraph leaves a 0-byte file behind. The result builder later
-        # globs subtitled_*.mp4 to pick each clip's captioned version, so a
-        # stray empty file ships as a broken deliverable. Remove it and let the
-        # caller fall back to the un-captioned clip.
         try:
             if os.path.isfile(output_path):
                 os.remove(output_path)
