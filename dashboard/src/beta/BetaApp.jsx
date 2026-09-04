@@ -368,10 +368,6 @@ export default function BetaApp() {
     loadSession();
   }, [loadSession]);
 
-  useEffect(() => {
-    if (brand?.productName) document.title = brand.productName;
-  }, [brand]);
-
   if (!ready) return <div className="p-8 text-sm text-neutral-500">Loading…</div>;
 
   return user
