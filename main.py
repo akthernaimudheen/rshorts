@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from scenedetect import open_video, SceneManager
 from scenedetect.detectors import ContentDetector
-from ultralytics import YOLO
+import person_detect
 import torch
 import os
 import numpy as np
@@ -81,10 +81,11 @@ OUTPUT — RETURN ONLY VALID JSON (no markdown, no comments). Order clips by pre
 }}
 """
 
-# Load the YOLO model once (Keep for backup or scene analysis if needed)
-# YOLO_MODEL_PATH lets deployments point at a pre-downloaded weights file so a
-# volume mounted over the workdir doesn't trigger a re-download at startup.
-model = YOLO(os.environ.get("YOLO_MODEL_PATH", "yolov8n.pt"))
+# Person detection (the fallback used when face detection finds nothing) lives
+# in person_detect.py and runs on MediaPipe Pose. The upstream Ultralytics
+# YOLOv8 detector was removed for the commercial build: Ultralytics and its
+# pretrained weights are AGPL-3.0, which a closed hosted service cannot satisfy.
+# See THIRD_PARTY_NOTICES.md.
 
 # --- MediaPipe Setup ---
 # Use standard Face Detection (BlazeFace) for speed
@@ -459,37 +460,18 @@ def detect_face_candidates(frame):
 
 def detect_person_yolo(frame):
     """
-    Fallback: Detect largest person using YOLO when face detection fails.
-    Returns [x, y, w, h] of the person's 'upper body' approximation, in
-    ORIGINAL frame coordinates (inference runs on a downscaled copy).
+    Fallback: locate the subject when face detection fails.
+
+    Name kept for the existing call sites (reframe_v2, camera_inset,
+    screencast_layout). The implementation is now MediaPipe Pose via
+    person_detect.detect_person — the Ultralytics YOLO detector it replaced was
+    AGPL-3.0 and is not distributable in the commercial build.
+
+    Returns [x, y, w, h] bounding the head-and-shoulders region in ORIGINAL
+    frame coordinates (inference runs on a downscaled copy), or None.
     """
-    small, scale = _detection_frame(frame)
-    # Use the globally loaded model
     with DETECT_LOCK:
-        results = model(small, verbose=False, classes=[0]) # class 0 is person
-
-    if not results:
-        return None
-
-    best_box = None
-    max_area = 0
-
-    for result in results:
-        boxes = result.boxes
-        for box in boxes:
-            x1, y1, x2, y2 = [int(i * scale) for i in box.xyxy[0]]
-            w = x2 - x1
-            h = y2 - y1
-            area = w * h
-            
-            if area > max_area:
-                max_area = area
-                # Focus on the top 40% of the person (head/chest) for framing
-                # This approximates where the face is if we can't detect it directly
-                face_h = int(h * 0.4)
-                best_box = [x1, y1, w, face_h]
-                
-    return best_box
+        return person_detect.detect_person(frame, detection_frame_fn=_detection_frame)
 
 def create_general_frame(frame, output_width, output_height):
     """
