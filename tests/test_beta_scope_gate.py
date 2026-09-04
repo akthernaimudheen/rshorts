@@ -63,6 +63,7 @@ ALLOWED_IN_BETA = [
     ("GET", "/health"),
     ("GET", "/api/config"),
     ("POST", "/api/uploads"),
+    ("POST", "/api/sources/youtube"),
     ("POST", "/api/process"),
     ("GET", "/api/status/4d16b3db-c303-4f4a-8aca-12a35e3e9612"),
 ]
@@ -136,5 +137,5 @@ def test_every_disabled_feature_has_a_stated_reason():
         assert reason and len(reason) > 15, f"{name} needs a real reason"
 
 
-def test_url_ingestion_is_documented_as_disabled():
-    assert "url_ingestion" in product_config.BETA_DISABLED_FEATURES
+def test_arbitrary_url_ingestion_is_documented_as_disabled():
+    assert "arbitrary_url_ingestion" in product_config.BETA_DISABLED_FEATURES

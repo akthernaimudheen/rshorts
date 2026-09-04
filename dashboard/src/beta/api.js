@@ -102,6 +102,12 @@ export const api = {
     return request('/api/uploads', { method: 'POST', body: form, isForm: true });
   },
 
+  youtubeSource: (url, acknowledged) =>
+    request('/api/sources/youtube', {
+      method: 'POST',
+      body: { url, acknowledged },
+    }),
+
   createJob: (uploadId, idempotencyKey, options = {}) =>
     request('/api/process', {
       method: 'POST',

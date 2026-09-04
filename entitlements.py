@@ -243,6 +243,37 @@ def reserve(session, *, user_id: str, job_id: str | None, credits: int
     return reservation
 
 
+def resize_held_reservation_for_job(session, *, job_id: str,
+                                    credits: int) -> CreditReservation:
+    """Set a queued job's hold to its discovered source duration.
+
+    Remote videos start with a one-credit hold because their duration is not
+    trusted until the worker reads YouTube metadata. The worker calls this
+    before downloading media. Replays are idempotent, and an increase cannot
+    take the account below zero.
+    """
+    if credits <= 0:
+        raise ValueError("reservation must be positive")
+    reservation = session.execute(
+        select(CreditReservation).where(CreditReservation.job_id == job_id)
+    ).scalar_one_or_none()
+    if reservation is None:
+        raise ValueError("job has no credit reservation")
+    if reservation.status is not ReservationStatus.held:
+        return reservation
+    if reservation.credits == credits:
+        return reservation
+
+    _lock_user(session, reservation.user_id)
+    available_with_current_hold = balance(session, reservation.user_id) \
+        + reservation.credits
+    if available_with_current_hold < credits:
+        raise InsufficientCredits(credits, available_with_current_hold)
+    reservation.credits = credits
+    session.flush()
+    return reservation
+
+
 def commit(session, *, reservation_id: str, quantity: float = 0.0,
            unit: str = "seconds", kind: str = "clip_job",
            meta: dict | None = None) -> UsageEvent | None:

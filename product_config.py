@@ -9,7 +9,8 @@ Two jobs:
    pages, API metadata) resolves through here, so the placeholder identity can
    be replaced in one place once the operating entity is decided.
 
-2. **Beta surface.** The first beta is deliberately *upload-only clipping*.
+2. **Beta surface.** The first beta accepts authorised uploads and YouTube
+   video links for clipping.
    ``BETA_ALLOWED_ROUTES`` is the allow-list the API enforces; anything outside
    it is served 404, so half-finished or out-of-scope features cannot be
    reached even by direct request. Disabling here is reversible and auditable,
@@ -64,8 +65,8 @@ BETA_SCOPE_ENFORCED = os.environ.get(
 # Exact paths reachable in the beta. Anything not matched here (after the
 # templated-segment normalisation in beta_gate) is 404'd.
 #
-# The beta loop is: sign in -> upload a file you own -> transcribe -> pick
-# moments -> vertical captioned clips -> preview -> private download.
+# The beta loop is: sign in -> provide a file or authorised YouTube video ->
+# transcribe -> pick moments -> vertical captioned clips -> private download.
 BETA_ALLOWED_ROUTES = frozenset({
     # liveness / readiness / build info
     "GET /health",
@@ -99,6 +100,7 @@ BETA_ALLOWED_ROUTES = frozenset({
 
     # upload -> process -> status -> private download
     "POST /api/uploads",
+    "POST /api/sources/youtube",
     # No PUT /api/uploads/{id}: the beta uploads in a single POST. The legacy
     # two-step presign/PUT flow was unregistered in Phase 3, so leaving it
     # allow-listed would have declared a route nothing implements.
@@ -115,7 +117,8 @@ BETA_ALLOWED_ROUTES = frozenset({
 
 # Documented reasons, surfaced in the handoff and in docs/BETA_SCOPE.md.
 BETA_DISABLED_FEATURES = {
-    "url_ingestion": "Beta is upload-only. No YouTube or arbitrary-URL fetching.",
+    "arbitrary_url_ingestion": "Only canonical YouTube video pages are accepted; "
+                               "other remote URLs stay blocked to prevent SSRF.",
     "social_publishing": "Out of beta scope; needs per-platform ToS review.",
     "ai_spokesperson": "Out of beta scope (upstream saasshorts); needs "
                        "third-party model licensing review.",

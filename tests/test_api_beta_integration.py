@@ -111,6 +111,7 @@ ANON_ROUTES = [
     ("GET", "/api/auth/me"), ("GET", "/api/entitlements"),
     ("GET", "/api/jobs"), ("GET", "/api/clips"), ("GET", "/api/auth/csrf"),
     ("POST", "/api/process"), ("POST", "/api/uploads"),
+    ("POST", "/api/sources/youtube"),
 ]
 
 
@@ -447,26 +448,55 @@ def test_out_of_scope_routes_stay_closed_for_signed_in_users(env, method, path):
     assert client.request(method, path).status_code == 404
 
 
-def test_url_ingestion_is_not_accepted_by_the_job_endpoint(env):
-    """Even with a session and CSRF, a URL cannot be submitted: /api/process
-    takes an upload id and nothing else."""
+def test_youtube_source_creates_an_owner_scoped_durable_job(env):
     client = _signup(env, "url@example.com", credits=100)
-    r = client.post("/api/process",
-                    json={"url": "https://www.youtube.com/watch?v=abc"})
-    assert r.status_code == 422        # upload_id is required
+    source = client.post("/api/sources/youtube", json={
+        "url": "https://youtu.be/dQw4w9WgXcQ", "acknowledged": True})
+    assert source.status_code == 200, source.text
 
-    up = _upload(client).json()["uploadId"]
-    r = client.post("/api/process", json={"upload_id": up,
-                                          "url": "https://youtube.com/x"})
-    assert r.status_code == 200
-    assert "url" not in str(r.json()).lower() or "youtube" not in str(r.json()).lower()
+    created = client.post("/api/process", json={
+        "upload_id": source.json()["uploadId"],
+        "idempotency_key": "youtube-dQw4w9WgXcQ"})
+    assert created.status_code == 200, created.text
+    assert created.json()["creditsReserved"] == 1
+
+    with env["Maker"]() as session:
+        job = session.get(dbmod.Job, created.json()["job"]["id"])
+        asset = session.get(dbmod.Asset, job.source_asset_id)
+        assert asset.user_id == job.user_id
+        assert asset.meta["sourceType"] == "youtube"
+        assert asset.meta["sourceUrl"] == \
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
 
-def test_config_does_not_advertise_disabled_capabilities(env):
+@pytest.mark.parametrize("url", [
+    "http://youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtube.com.example.org/watch?v=dQw4w9WgXcQ",
+    "https://example.com/video.mp4",
+])
+def test_youtube_source_rejects_arbitrary_or_unsafe_urls(env, url):
+    client = _signup(env, f"reject-{abs(hash(url))}@example.com")
+    response = client.post("/api/sources/youtube", json={
+        "url": url, "acknowledged": True})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "unsupported_source"
+
+
+def test_youtube_source_requires_rights_confirmation(env):
+    client = _signup(env, "rights@example.com")
+    response = client.post("/api/sources/youtube", json={
+        "url": "https://youtu.be/dQw4w9WgXcQ", "acknowledged": False})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == \
+        "rights_confirmation_required"
+
+
+def test_config_advertises_only_mounted_capabilities(env):
     cfg = env["client"].get("/api/config").json()
-    assert cfg["urlIngestionEnabled"] is False
+    assert cfg["urlIngestionEnabled"] is True
+    assert cfg["youtubeIngestionEnabled"] is True
     assert cfg["billingActive"] is False
-    assert cfg["uploadOnly"] is True
+    assert cfg["uploadOnly"] is False
 
 
 # --------------------------------------------------------------------------- #

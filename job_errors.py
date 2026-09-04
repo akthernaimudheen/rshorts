@@ -31,6 +31,15 @@ PERMANENT = "permanent"
 # the more specific patterns come first.
 _RULES = [
     # -- permanent: something about the input cannot be fixed by retrying ----
+    ("insufficient_credits", PERMANENT,
+     "This video needs more credits than your account has available.",
+     [r"not enough credits", r"insufficient[_ ]credits"]),
+    ("live_source", PERMANENT,
+     "Live streams cannot be processed. Use a finished YouTube video.",
+     [r"live streams? cannot be processed"]),
+    ("source_too_long", PERMANENT,
+     "That video is longer than your current source limit.",
+     [r"video is longer than the .* minute limit"]),
     ("no_audio", PERMANENT,
      "This video has no audio track, so there is nothing to caption.",
      [r"no[_ ]audio", r"has no audio", r"does not contain any stream"]),

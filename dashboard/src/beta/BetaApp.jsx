@@ -22,6 +22,7 @@ import {
   UploadCloud,
   Wand2 as WandSparkles,
   X,
+  Youtube,
 } from 'lucide-react';
 import { api, clipDownloadUrl, clipPreviewUrl, setCsrfToken } from './api';
 import './beta-premium.css';
@@ -472,30 +473,45 @@ function JobCard({ job, onCancel }) {
   );
 }
 
-function UploadPanel({ entitlements, busy, onCreate }) {
+function UploadPanel({ config, entitlements, busy, onCreate, sourceIntent }) {
   const [file, setFile] = useState(null);
+  const [sourceMode, setSourceMode] = useState('file');
+  const [youtubeUrl, setYoutubeUrl] = useState('');
+  const [rightsConfirmed, setRightsConfirmed] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [targetClips, setTargetClips] = useState(3);
   const [duration, setDuration] = useState('15-45');
   const inputRef = useRef(null);
   const [minSeconds, maxSeconds] = duration.split('-').map(Number);
 
+  useEffect(() => {
+    if (sourceIntent === 'youtube' && config?.youtubeIngestionEnabled) {
+      setSourceMode('youtube');
+    }
+  }, [config?.youtubeIngestionEnabled, sourceIntent]);
+
   const choose = (nextFile) => {
     if (nextFile) setFile(nextFile);
   };
 
   const submit = async () => {
-    if (!file) {
+    if (sourceMode === 'file' && !file) {
       inputRef.current?.click();
       return;
     }
-    const created = await onCreate(file, {
+    if (sourceMode === 'youtube' && (!youtubeUrl.trim() || !rightsConfirmed)) return;
+    const source = sourceMode === 'youtube'
+      ? { type: 'youtube', url: youtubeUrl.trim(), acknowledged: rightsConfirmed }
+      : { type: 'file', file };
+    const created = await onCreate(source, {
       targetClips,
       clipMinSeconds: minSeconds,
       clipMaxSeconds: maxSeconds,
     });
     if (created) {
       setFile(null);
+      setYoutubeUrl('');
+      setRightsConfirmed(false);
       if (inputRef.current) inputRef.current.value = '';
     }
   };
@@ -510,43 +526,92 @@ function UploadPanel({ entitlements, busy, onCreate }) {
         <span className="panel-heading__mark"><WandSparkles size={18} /></span>
       </div>
 
-      <div
-        className={classNames('drop-zone', dragging && 'drop-zone--dragging', file && 'drop-zone--selected')}
-        onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
-        onDragOver={(event) => event.preventDefault()}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(event) => {
-          event.preventDefault();
-          setDragging(false);
-          choose(event.dataTransfer.files?.[0]);
-        }}
-      >
-        <input
-          ref={inputRef}
-          type="file"
-          accept="video/*"
-          onChange={(event) => choose(event.target.files?.[0])}
-          disabled={busy}
-          tabIndex={-1}
-        />
-        <button type="button" className="drop-zone__target" onClick={() => inputRef.current?.click()} disabled={busy}>
-          <span className="drop-zone__icon"><UploadCloud size={24} /></span>
-          {file ? (
-            <>
-              <strong>{file.name}</strong>
-              <span>{formatBytes(file.size)} · Click to replace</span>
-            </>
-          ) : (
-            <>
-              <strong>Drop a video here</strong>
-              <span>or choose a file from your computer</span>
-            </>
-          )}
+      <div className="source-switch" role="group" aria-label="Video source">
+        <button
+          type="button"
+          className={sourceMode === 'file' ? 'active' : ''}
+          aria-pressed={sourceMode === 'file'}
+          onClick={() => setSourceMode('file')}
+        >
+          <UploadCloud size={15} /> Upload file
         </button>
-        <div className="drop-zone__film" aria-hidden="true">
-          {Array.from({ length: 6 }).map((_, index) => <i key={index} />)}
-        </div>
+        {config?.youtubeIngestionEnabled && (
+          <button
+            type="button"
+            className={sourceMode === 'youtube' ? 'active' : ''}
+            aria-pressed={sourceMode === 'youtube'}
+            onClick={() => setSourceMode('youtube')}
+          >
+            <Youtube size={16} /> YouTube link <span>New</span>
+          </button>
+        )}
       </div>
+
+      {sourceMode === 'file' ? (
+        <div
+          className={classNames('drop-zone', dragging && 'drop-zone--dragging', file && 'drop-zone--selected')}
+          onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
+          onDragOver={(event) => event.preventDefault()}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            choose(event.dataTransfer.files?.[0]);
+          }}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            accept="video/*"
+            onChange={(event) => choose(event.target.files?.[0])}
+            disabled={busy}
+            tabIndex={-1}
+          />
+          <button type="button" className="drop-zone__target" onClick={() => inputRef.current?.click()} disabled={busy}>
+            <span className="drop-zone__icon"><UploadCloud size={24} /></span>
+            {file ? (
+              <>
+                <strong>{file.name}</strong>
+                <span>{formatBytes(file.size)} · Click to replace</span>
+              </>
+            ) : (
+              <>
+                <strong>Drop a video here</strong>
+                <span>or choose a file from your computer</span>
+              </>
+            )}
+          </button>
+          <div className="drop-zone__film" aria-hidden="true">
+            {Array.from({ length: 6 }).map((_, index) => <i key={index} />)}
+          </div>
+        </div>
+      ) : (
+        <div className="youtube-source">
+          <div className="youtube-source__mark" aria-hidden="true">
+            <Youtube size={31} />
+            <span>LINK / CUT / EXPORT</span>
+          </div>
+          <label>
+            <span>YouTube video URL</span>
+            <input
+              type="url"
+              value={youtubeUrl}
+              placeholder="https://www.youtube.com/watch?v=..."
+              onChange={(event) => setYoutubeUrl(event.target.value)}
+              disabled={busy}
+            />
+          </label>
+          <label className="rights-check">
+            <input
+              type="checkbox"
+              checked={rightsConfirmed}
+              onChange={(event) => setRightsConfirmed(event.target.checked)}
+            />
+            <span>I own this video or have permission to process it.</span>
+          </label>
+          <p>One video per link. Channels, playlists, live streams and non-YouTube URLs stay blocked.</p>
+        </div>
+      )}
 
       <div className="cut-controls">
         <label>
@@ -563,9 +628,18 @@ function UploadPanel({ entitlements, busy, onCreate }) {
             <option value="30-60">30 to 60 sec</option>
           </select>
         </label>
-        <button type="button" className="action-button" onClick={submit} disabled={busy}>
+        <button
+          type="button"
+          className="action-button"
+          onClick={submit}
+          disabled={busy || (sourceMode === 'youtube' && (!youtubeUrl.trim() || !rightsConfirmed))}
+        >
           {busy ? <LoaderCircle size={17} className="spin" /> : <Sparkles size={17} />}
-          {busy ? 'Sending to studio' : file ? 'Create clips' : 'Choose source'}
+          {busy
+            ? 'Sending to studio'
+            : sourceMode === 'youtube'
+              ? 'Cut YouTube video'
+              : file ? 'Create clips' : 'Choose source'}
         </button>
       </div>
 
@@ -642,11 +716,97 @@ function EmptyQueue() {
   );
 }
 
+const TOOL_CATALOG = [
+  {
+    id: 'clips', name: 'Clip Generator', index: '01', icon: Scissors,
+    status: 'Ready', tone: 'ready', active: true, mode: 'file',
+    copy: 'Turn an uploaded recording into tracked, captioned vertical cuts.',
+  },
+  {
+    id: 'youtube', name: 'YouTube Link', index: '02', icon: Youtube,
+    status: 'New', tone: 'new', active: true, mode: 'youtube',
+    copy: 'Paste one authorised YouTube video and send it through the durable clip worker.',
+  },
+  {
+    id: 'faceless', name: 'Faceless Video', index: '03', icon: Captions,
+    status: 'Private test', tone: 'testing',
+    copy: 'Build a narrated stock-footage short from a topic and visual direction.',
+  },
+  {
+    id: 'ranking', name: 'Ranking Video', index: '04', icon: LayoutGrid,
+    status: 'Private test', tone: 'testing',
+    copy: 'Combine several clips into a narrated countdown around one criterion.',
+  },
+  {
+    id: 'ai-shorts', name: 'AI Shorts', index: '05', icon: Sparkles,
+    status: 'Private test', tone: 'testing',
+    copy: 'Create product-led shorts with generated scripts, visuals and voice.',
+  },
+  {
+    id: 'youtube-studio', name: 'YouTube Studio', index: '06', icon: Film,
+    status: 'Private test', tone: 'testing',
+    copy: 'Develop titles, descriptions and thumbnail directions from one source.',
+  },
+  {
+    id: 'editor', name: 'Clip Editor', index: '07', icon: WandSparkles,
+    status: 'Private test', tone: 'testing',
+    copy: 'Refine captions, framing and hook treatments before download.',
+  },
+];
+
+function ToolSuite({ onOpen, onUnavailable }) {
+  return (
+    <section className="tools-section" aria-labelledby="tools-title">
+      <div className="section-heading tools-heading">
+        <div>
+          <p className="section-index">01 / TOOL LIBRARY</p>
+          <h2 id="tools-title">Creation suite</h2>
+        </div>
+        <span>7 modules preserved</span>
+      </div>
+      <div className="tool-grid">
+        {TOOL_CATALOG.map((tool) => {
+          const Icon = tool.icon;
+          return (
+            <button
+              type="button"
+              key={tool.id}
+              className={classNames('tool-card', tool.active && 'tool-card--active')}
+              onClick={() => tool.active ? onOpen(tool.mode) : onUnavailable(tool.name)}
+            >
+              <span className="tool-card__top">
+                <span className="tool-card__index">{tool.index}</span>
+                <span className={classNames('tool-card__status', `tool-card__status--${tool.tone}`)}>
+                  <i /> {tool.status}
+                </span>
+              </span>
+              <span className="tool-card__icon"><Icon size={22} /></span>
+              <strong>{tool.name}</strong>
+              <span className="tool-card__copy">{tool.copy}</span>
+              <span className="tool-card__action">
+                {tool.active ? <>Open tool <ArrowRight size={14} /></> : <>Securing for beta <LockKeyhole size={13} /></>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="tool-migration-note">
+        <ShieldCheck size={18} />
+        <div>
+          <strong>The original modules are still in the codebase.</strong>
+          <p>The private-test tools return as their routes gain account isolation, durable jobs and cleared providers.</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function StudioShell({ config, user, onSignedOut }) {
   const [entitlements, setEntitlements] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [clips, setClips] = useState([]);
   const [view, setView] = useState('studio');
+  const [sourceIntent, setSourceIntent] = useState('file');
   const [menuOpen, setMenuOpen] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -678,15 +838,17 @@ function StudioShell({ config, user, onSignedOut }) {
     return () => clearInterval(pollId);
   }, [jobs, refresh]);
 
-  const create = async (file, options) => {
+  const create = async (source, options) => {
     setError(null);
     setNotice(null);
     setBusy(true);
     try {
-      if (entitlements && file.size > entitlements.maxUploadBytes) {
+      if (source.type === 'file' && entitlements && source.file.size > entitlements.maxUploadBytes) {
         throw new Error(`That file is larger than your ${formatBytes(entitlements.maxUploadBytes)} limit.`);
       }
-      const upload = await api.upload(file);
+      const upload = source.type === 'youtube'
+        ? await api.youtubeSource(source.url, source.acknowledged)
+        : await api.upload(source.file);
       await api.createJob(upload.uploadId, `${upload.uploadId}:1`, options);
       setNotice('Your source is in the queue. The studio will keep this page current.');
       await refresh();
@@ -721,7 +883,8 @@ function StudioShell({ config, user, onSignedOut }) {
   const activeJobs = useMemo(() => jobs.filter((job) => !TERMINAL.has(job.status)).length, [jobs]);
   const displayName = user.email.split('@')[0].replace(/[._-]+/g, ' ');
 
-  const changeView = (nextView) => {
+  const changeView = (nextView, nextSourceIntent) => {
+    if (nextSourceIntent) setSourceIntent(nextSourceIntent);
     setView(nextView);
     setMenuOpen(false);
   };
@@ -744,6 +907,11 @@ function StudioShell({ config, user, onSignedOut }) {
             <LayoutGrid size={18} />
             <span>Studio</span>
             <kbd>01</kbd>
+          </button>
+          <button type="button" className={view === 'tools' ? 'active' : ''} onClick={() => changeView('tools')}>
+            <Sparkles size={18} />
+            <span>Tools</span>
+            <kbd>07</kbd>
           </button>
           <button type="button" className={view === 'exports' ? 'active' : ''} onClick={() => changeView('exports')}>
             <Library size={18} />
@@ -797,12 +965,14 @@ function StudioShell({ config, user, onSignedOut }) {
         <div className="studio-content">
           <div className="studio-intro">
             <div>
-              <p className="kicker"><span /> {view === 'studio' ? 'Production desk' : 'Private library'}</p>
-              <h1>{view === 'studio' ? `Good to see you, ${displayName}.` : 'Your finished cuts.'}</h1>
+              <p className="kicker"><span /> {view === 'studio' ? 'Production desk' : view === 'tools' ? 'Creation suite' : 'Private library'}</p>
+              <h1>{view === 'studio' ? `Good to see you, ${displayName}.` : view === 'tools' ? 'Choose your next tool.' : 'Your finished cuts.'}</h1>
               <p>
                 {view === 'studio'
-                  ? 'Choose a source. We will find the moments and shape them for a vertical feed.'
-                  : 'Preview each clip here, then download it before the retention window closes.'}
+                  ? 'Upload a source or paste an authorised YouTube link. We will shape the strongest moments for a vertical feed.'
+                  : view === 'tools'
+                    ? 'The complete ShortSmith workspace, with each module returning through the protected beta architecture.'
+                    : 'Preview each clip here, then download it before the retention window closes.'}
               </p>
             </div>
             <div className="studio-intro__stamp" aria-hidden="true">
@@ -819,7 +989,7 @@ function StudioShell({ config, user, onSignedOut }) {
           {view === 'studio' ? (
             <>
               <div className="studio-grid">
-                <UploadPanel entitlements={entitlements} busy={busy} onCreate={create} />
+                <UploadPanel config={config} entitlements={entitlements} busy={busy} onCreate={create} sourceIntent={sourceIntent} />
                 <CreditPanel entitlements={entitlements} activeJobs={activeJobs} />
               </div>
 
@@ -838,6 +1008,11 @@ function StudioShell({ config, user, onSignedOut }) {
                 ) : <EmptyQueue />}
               </section>
             </>
+          ) : view === 'tools' ? (
+            <ToolSuite
+              onOpen={(mode) => changeView('studio', mode)}
+              onUnavailable={(name) => setNotice(`${name} is preserved and moving through the protected beta migration.`)}
+            />
           ) : (
             <section className="library-section" aria-labelledby="library-title">
               <div className="section-heading">

@@ -37,8 +37,9 @@ legally cleared or production-ready, because it is neither.
   route allow-list and the documented reasons each feature is disabled.
 - `beta_gate.py` — ASGI middleware refusing anything outside the allow-list
   with 404. Closes social publishing, public galleries, AI spokesperson,
-  thumbnail studio, faceless/ranking modes, the editing suite, Remotion render
-  and URL ingestion.
+  thumbnail studio, faceless/ranking modes, the editing suite and Remotion
+  render. A later scoped change enabled canonical, owner-authorised YouTube
+  video links while retaining the arbitrary-URL block.
 - **CORS fixed**: was `allow_origins=["*"]` *with* `allow_credentials=True`,
   which lets any site make authenticated requests as a signed-in user.
 - **Public media mounts removed**: `/videos` and `/thumbnails` served every
@@ -134,7 +135,7 @@ to it.
 | 4 | Failed job reaches a durable terminal state | **Proven** - module + integration |
 | 5 | Credits not permanently consumed by a failed job | **Proven** - failure and cancellation, each exactly once |
 | 6 | Retained asset deleted when retention expires | **Not implemented** - `expires_at` is set and expired clips are refused with 410, but no sweeper deletes bytes yet (Phase 3) |
-| 7 | URL ingestion unavailable | **Proven** - gate 404s the routes and `/api/process` accepts only an upload id |
+| 7 | Arbitrary URL ingestion unavailable | **Proven** - `/api/sources/youtube` accepts canonical YouTube video pages only; `/api/process` still accepts an owner-scoped source id rather than an arbitrary URL |
 | 8 | No upstream legal identity in customer-facing pages | **Proven** - `test_no_upstream_identity.py`, zero markers in any built asset |
 
 ---

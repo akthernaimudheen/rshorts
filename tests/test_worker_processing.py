@@ -5,7 +5,9 @@ no longer the operation that matters, because the API does not process video.
 Draining the worker is.
 """
 
+import json
 import os
+import subprocess
 import sys
 from datetime import timedelta
 
@@ -66,6 +68,24 @@ def _job(session, user, *, credits=5, max_attempts=3):
     ent.reserve(session, user_id=user.id, job_id=job.id, credits=credits)
     session.commit()
     return job
+
+
+def _youtube_job(session, user, *, credits=1):
+    source = dbmod.Asset(
+        user_id=user.id, kind=dbmod.AssetKind.upload,
+        storage_key=f"remote-{storage.new_storage_key()}",
+        display_name="YouTube dQw4w9WgXcQ",
+        content_type="video/x-youtube-url", size_bytes=0,
+        completed_at=dbmod.utcnow(),
+        meta={"sourceType": "youtube", "sourceUrl":
+              "https://www.youtube.com/watch?v=dQw4w9WgXcQ"})
+    session.add(source)
+    session.flush()
+    job, _ = q.enqueue(session, user_id=user.id, source_asset_id=source.id)
+    ent.reserve(session, user_id=user.id, job_id=job.id, credits=credits)
+    session.commit()
+    q.claim(session, worker="youtube-worker")
+    return session.get(dbmod.Job, job.id), source
 
 
 def _fake_render(tmp_path, name="subtitled_clip_1.mp4", size=200_000):
@@ -129,6 +149,56 @@ def test_progress_is_persisted_and_monotonic(session, user):
 def test_every_declared_stage_has_progress(session):
     for name, _ in worker.STAGES:
         assert name in worker.STAGE_PROGRESS
+
+
+def test_youtube_metadata_sets_duration_and_resizes_credit_hold(
+        session, user, tmp_path, monkeypatch):
+    job, source = _youtube_job(session, user)
+    seen = {}
+
+    def metadata_command(_db, **kwargs):
+        seen["cmd"] = kwargs["cmd"]
+        return subprocess.CompletedProcess(
+            kwargs["cmd"], 0,
+            stdout=json.dumps({"duration": 125, "title": "A safe title",
+                               "is_live": False}), stderr="")
+
+    monkeypatch.setattr(worker, "run_command_with_heartbeat", metadata_command)
+    worker._youtube_metadata(
+        session, job, source,
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ", str(tmp_path))
+
+    session.refresh(source)
+    reservation = session.query(dbmod.CreditReservation).filter_by(
+        job_id=job.id).one()
+    assert source.duration_seconds == 125
+    assert source.display_name == "A safe title"
+    assert reservation.credits == 3
+    assert seen["cmd"][-1] == \
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+
+def test_youtube_pipeline_uses_the_canonical_url_not_a_local_path(
+        session, user, tmp_path, monkeypatch):
+    job, source = _youtube_job(session, user)
+    seen = {}
+    monkeypatch.setenv("LLM_API_KEY", "configured-for-test")
+    monkeypatch.setattr(worker, "_youtube_metadata",
+                        lambda *_args, **_kwargs: {"duration": 30})
+    monkeypatch.setattr(worker, "probe_duration", lambda _path: 12.0)
+
+    def pipeline_command(_db, **kwargs):
+        seen["cmd"] = kwargs["cmd"]
+        _fake_render(tmp_path)
+        return subprocess.CompletedProcess(kwargs["cmd"], 0, stdout="", stderr="")
+
+    monkeypatch.setattr(worker, "run_command_with_heartbeat", pipeline_command)
+    clips = worker.run_pipeline(session, job, str(tmp_path))
+
+    assert len(clips) == 1
+    assert "-i" not in seen["cmd"]
+    url_index = seen["cmd"].index("-u", 3)
+    assert seen["cmd"][url_index + 1] == source.meta["sourceUrl"]
 
 
 # --------------------------------------------------------------------------- #

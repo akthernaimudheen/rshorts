@@ -123,6 +123,29 @@ def test_reserving_twice_for_one_job_holds_once(session, user):
     assert ent.balance(session, user.id) == 6, "double-submit must not double-hold"
 
 
+def test_remote_source_hold_resizes_once_duration_is_known(session, user):
+    ent.grant_credits(session, user_id=user.id, credits=10, reason="beta")
+    j = _job(session, user)
+    ent.reserve(session, user_id=user.id, job_id=j.id, credits=1)
+
+    ent.resize_held_reservation_for_job(session, job_id=j.id, credits=7)
+    ent.resize_held_reservation_for_job(session, job_id=j.id, credits=7)
+
+    assert ent.balance(session, user.id) == 3
+
+
+def test_remote_source_hold_cannot_exceed_available_balance(session, user):
+    ent.grant_credits(session, user_id=user.id, credits=5, reason="beta")
+    j = _job(session, user)
+    ent.reserve(session, user_id=user.id, job_id=j.id, credits=1)
+
+    with pytest.raises(ent.InsufficientCredits) as exc:
+        ent.resize_held_reservation_for_job(session, job_id=j.id, credits=6)
+
+    assert exc.value.required == 6 and exc.value.available == 5
+    assert ent.balance(session, user.id) == 4
+
+
 def test_commit_is_idempotent(session, user):
     ent.grant_credits(session, user_id=user.id, credits=10, reason="beta")
     j = _job(session, user)

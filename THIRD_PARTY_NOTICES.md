@@ -112,7 +112,7 @@ Licences read from installed metadata.
 
 | Package | Licence | Status |
 |---|---|---|
-| yt-dlp | Unlicense | URL ingestion is disabled by the beta gate. Still imported by `main.py`; **should be removed** once the URL code path is deleted rather than gated. |
+| yt-dlp | Unlicense | Used by the owner-authorised YouTube source path. The application restricts input to canonical YouTube video pages; the operator must review YouTube's terms before public launch. |
 
 ---
 
@@ -172,7 +172,8 @@ say this accurately.
 3. Add `fonts/OFL.txt` next to the bundled fonts (§6).
 4. Confirm LLM provider commercial terms and write the data-flow disclosure (§7).
 5. Confirm LGPL position for `psycopg` if any non-hosted distribution is planned (§3).
-6. Delete the URL-ingestion code path and drop `yt-dlp`, rather than relying on
+6. Review the enabled, owner-authorised YouTube ingestion path and `yt-dlp`
+   operational requirements, including YouTube's current platform terms, rather than relying on
    the route gate alone (§3).
 7. Replace the `[LEGAL_OPERATOR_NAME]` placeholder in `LICENSE` and
    `product_config.py` once the operating entity exists.

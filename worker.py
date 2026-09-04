@@ -26,6 +26,7 @@ INVARIANTS THIS FILE EXISTS TO HOLD
   directory is the one thing that survives a failed job and fills a disk.
 """
 
+import json
 import logging
 import os
 import random
@@ -42,6 +43,7 @@ from sqlalchemy import select
 import entitlements
 import job_errors
 import jobqueue
+import source_urls
 import storage
 from db import (Asset, AssetKind, Job, JobStatus, SessionLocal, User, utcnow)
 
@@ -313,50 +315,112 @@ def _source_for_job(db, job: Job) -> Asset:
     return asset
 
 
-def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
-    """Drive the retained upload-to-clips pipeline.
+def _youtube_metadata(db, job: Job, source: Asset, url: str,
+                      workdir: str) -> dict:
+    """Read trusted duration/title data before downloading the video bytes.
 
-    Returns [{path, name, duration}]. Kept deliberately thin: the media work
-    lives in main.py, which this does not reimplement. URL ingestion is not
-    reachable from here — the only input is a stored upload.
+    yt-dlp runs as a bounded child process so the worker keeps heartbeating and
+    cancellation remains responsive during a slow YouTube response.
     """
-    stage = on_stage or (lambda s: None)
+    cmd = [
+        sys.executable, "-m", "yt_dlp",
+        "--dump-single-json", "--skip-download", "--no-playlist",
+        "--socket-timeout", "20", "--retries", "1",
+        "--extractor-retries", "1", "--no-warnings",
+        url,
+    ]
+    proc = run_command_with_heartbeat(
+        db, job_id=job.id, cmd=cmd, env=dict(os.environ),
+        cwd=os.path.dirname(os.path.abspath(__file__)), timeout=90)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "")[-1200:]
+        raise RuntimeError(f"youtube metadata unavailable: {detail}")
+    try:
+        metadata = json.loads(proc.stdout)
+        duration = float(metadata.get("duration") or 0)
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise PermanentFailure("youtube returned unreadable metadata") from exc
 
-    stage("validating")
-    source = _source_for_job(db, job)
-    local = storage.backend().local_path(source.storage_key)
-    if local is None:
-        # A non-filesystem backend would need a download step here.
-        raise PermanentFailure("source file is not readable")
-
-    stage("probing")
-    duration = probe_duration(local)
+    if metadata.get("is_live") or metadata.get("live_status") == "is_live":
+        raise PermanentFailure("live streams cannot be processed")
     if duration <= 0:
-        raise PermanentFailure("that file could not be read as a video")
+        raise PermanentFailure("youtube video duration is unavailable")
     max_seconds = entitlements.BETA_PLAN["max_source_seconds"]
     if duration > max_seconds:
         raise PermanentFailure(
             f"video is longer than the {max_seconds // 60} minute limit")
 
+    required = entitlements.credits_for_duration(duration)
+    try:
+        entitlements.resize_held_reservation_for_job(
+            db, job_id=job.id, credits=required)
+    except entitlements.InsufficientCredits as exc:
+        raise PermanentFailure(
+            f"not enough credits: this video needs {exc.required}, "
+            f"account has {exc.available}") from exc
+
+    current_meta = source.meta if isinstance(source.meta, dict) else {}
+    source.duration_seconds = duration
+    source.display_name = storage.safe_display_name(
+        metadata.get("title") or source.display_name)
+    source.meta = {**current_meta, "title": source.display_name,
+                   "durationSeconds": duration}
+    db.commit()
+    return metadata
+
+
+def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
+    """Drive the retained upload-to-clips pipeline.
+
+    Returns [{path, name, duration}]. The media work lives in main.py, which
+    this does not reimplement. Remote input is restricted to the canonical
+    YouTube pointer stored on an owner-scoped source asset.
+    """
+    stage = on_stage or (lambda s: None)
+
+    stage("validating")
+    source = _source_for_job(db, job)
+    source_meta = source.meta if isinstance(source.meta, dict) else {}
+    source_type = source_meta.get("sourceType")
+
+    stage("probing")
+    if source_type == "youtube":
+        try:
+            remote_url = source_urls.canonical_youtube_url(
+                source_meta.get("sourceUrl", ""))
+        except source_urls.SourceUrlError as exc:
+            raise PermanentFailure("youtube source is no longer valid") from exc
+        _youtube_metadata(db, job, source, remote_url, workdir)
+        local = None
+    else:
+        local = storage.backend().local_path(source.storage_key)
+        if local is None:
+            # A non-filesystem backend would need a download step here.
+            raise PermanentFailure("source file is not readable")
+        duration = probe_duration(local)
+        if duration <= 0:
+            raise PermanentFailure("that file could not be read as a video")
+        max_seconds = entitlements.BETA_PLAN["max_source_seconds"]
+        if duration > max_seconds:
+            raise PermanentFailure(
+                f"video is longer than the {max_seconds // 60} minute limit")
+
     check_cancelled(db, job.id)
     stage("transcribing")
 
     params = job.params if isinstance(job.params, dict) else {}
-    source_copy = os.path.join(workdir, "source.mp4")
-    shutil.copyfile(local, source_copy)
 
     # main.py owns transcription, moment selection, reframing and captioning.
     # It is invoked as a subprocess with an argument list (never a shell
     # string) so a filename cannot be interpreted as shell syntax.
-    # -i (a local file), never -u (a URL). main.py still supports URL input for
-    # its standalone CLI, but the worker has no code path that reaches it: the
-    # only input is an already-stored upload.
-    cmd = [
-        sys.executable, "-u", "main.py",
-        "-i", source_copy,
-        "-o", workdir,
-        "--format", "vertical",
-    ]
+    cmd = [sys.executable, "-u", "main.py"]
+    if source_type == "youtube":
+        cmd.extend(["-u", remote_url])
+    else:
+        source_copy = os.path.join(workdir, "source.mp4")
+        shutil.copyfile(local, source_copy)
+        cmd.extend(["-i", source_copy])
+    cmd.extend(["-o", workdir, "--format", "vertical"])
 
     # External LLM use is optional and must be off when nothing is configured.
     # Without a provider there is no moment picker, so rather than fail we

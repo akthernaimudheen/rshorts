@@ -2,8 +2,9 @@
 
 FIRST-PARTY MODULE. Not derived from the deleted `cloud/` package.
 
-Scope is upload-only clipping: register by invitation, sign in, upload a file
-you own, get captioned vertical clips, preview and download them privately.
+Scope is private clipping: register by invitation, sign in, provide a file or
+an authorised YouTube video, get captioned vertical clips, preview and
+download them privately.
 
 Two rules hold throughout:
 
@@ -31,6 +32,7 @@ import api_security
 import entitlements
 import jobqueue
 import product_config
+import source_urls
 import storage
 from api_deps import (clear_session_cookie, get_db, owned_clip, owned_job,
                       owned_upload, require_admin, require_csrf, require_user,
@@ -85,6 +87,11 @@ class GrantBody(BaseModel):
     user_id: str
     credits: int = Field(gt=0, le=100_000)
     reason: str = Field(min_length=1, max_length=200)
+
+
+class YoutubeSourceBody(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    acknowledged: bool = False
 
 
 class ProcessBody(BaseModel):
@@ -147,17 +154,17 @@ def _clip_json(clip: Asset):
 
 @router.get("/api/config")
 def get_config(request: Request, db=Depends(get_db)):
-    """Public. Advertises what the beta actually does — and does not claim
-    payments, publishing or URL ingestion exist."""
+    """Public. Advertises only capabilities mounted by the beta router."""
     cookie = request.cookies.get(accounts.SESSION_COOKIE)
     user, _ = accounts.resolve_session(db, cookie_value=cookie)
     return {
         "brand": product_config.public_brand(),
         "beta": True,
         "signedIn": user is not None,
-        "urlIngestionEnabled": False,
+        "urlIngestionEnabled": True,
+        "youtubeIngestionEnabled": True,
         "billingActive": False,
-        "uploadOnly": True,
+        "uploadOnly": False,
         "maxUploadBytes": entitlements.BETA_PLAN["max_upload_bytes"],
         "maxSourceSeconds": entitlements.BETA_PLAN["max_source_seconds"],
         "retentionHours": entitlements.BETA_PLAN["retention_hours"],
@@ -286,6 +293,49 @@ def reset_password(body: ResetBody, db=Depends(get_db)):
 # --------------------------------------------------------------------------- #
 # uploads
 # --------------------------------------------------------------------------- #
+
+@router.post("/api/sources/youtube")
+def create_youtube_source(body: YoutubeSourceBody, request: Request,
+                          user=Depends(require_user),
+                          _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Create an owner-scoped pointer to one authorised YouTube video.
+
+    The API does not download media. It stores a canonical, YouTube-only URL;
+    the separate worker validates metadata, adjusts the credit hold to the
+    source duration, and then invokes the retained video pipeline.
+    """
+    check_rate_limit("youtube_source", user.id)
+    if not body.acknowledged:
+        raise SafeError(
+            400,
+            "Confirm that you own this video or have permission to process it.",
+            code="rights_confirmation_required")
+    try:
+        canonical = source_urls.canonical_youtube_url(body.url)
+        video_id = source_urls.youtube_video_id(canonical)
+    except source_urls.SourceUrlError as exc:
+        raise SafeError(400, str(exc), code="unsupported_source")
+
+    asset = Asset(
+        user_id=user.id,
+        kind=AssetKind.upload,
+        storage_key=f"remote-{storage.new_storage_key()}",
+        display_name=f"YouTube {video_id}",
+        content_type="video/x-youtube-url",
+        size_bytes=0,
+        completed_at=utcnow(),
+        expires_at=utcnow() + _retention(),
+        meta={"sourceType": "youtube", "sourceUrl": canonical,
+              "videoId": video_id},
+    )
+    db.add(asset)
+    accounts.audit(db, action="youtube_source.created",
+                   actor_user_id=user.id, subject_user_id=user.id,
+                   object_type="asset", object_id=asset.id,
+                   detail={"videoId": video_id}, ip=client_ip(request))
+    db.commit()
+    return {"uploadId": asset.id, "name": asset.display_name,
+            "sizeBytes": 0, "sourceType": "youtube"}
 
 @router.post("/api/uploads")
 async def create_upload(request: Request, file: UploadFile = File(...),
