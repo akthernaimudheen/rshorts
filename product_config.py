@@ -1,0 +1,155 @@
+"""product_config.py — single source of truth for product identity and beta scope.
+
+FIRST-PARTY MODULE. Written for the commercial beta; not derived from upstream
+OpenShorts code or from the deleted commercially-licensed cloud package.
+
+Two jobs:
+
+1. **Branding.** Every customer-facing string (UI, page titles, emails, legal
+   pages, API metadata) resolves through here, so the placeholder identity can
+   be replaced in one place once the operating entity is decided.
+
+2. **Beta surface.** The first beta is deliberately *upload-only clipping*.
+   ``BETA_ALLOWED_ROUTES`` is the allow-list the API enforces; anything outside
+   it is served 404, so half-finished or out-of-scope features cannot be
+   reached even by direct request. Disabling here is reversible and auditable,
+   which is why it is preferred over deleting the upstream code paths.
+
+PLACEHOLDERS
+------------
+The values below are NOT a real business identity. They must be replaced
+before any customer sees them — see OPERATOR_PLACEHOLDERS at the bottom, which
+the readiness check reads to refuse an unconfigured production start.
+"""
+
+import os
+
+# --------------------------------------------------------------------------- #
+# Brand
+# --------------------------------------------------------------------------- #
+
+# Deliberately bracketed so an unreplaced placeholder is obvious in any UI,
+# email or page it reaches, and greppable in CI.
+PRODUCT_NAME = os.environ.get("PRODUCT_NAME", "[NEW_PRODUCT_NAME]")
+LEGAL_OPERATOR_NAME = os.environ.get("LEGAL_OPERATOR_NAME", "[LEGAL_OPERATOR_NAME]")
+PRODUCT_DOMAIN = os.environ.get("PRODUCT_DOMAIN", "[PRODUCT_DOMAIN]")
+SUPPORT_EMAIL = os.environ.get("SUPPORT_EMAIL", "[SUPPORT_EMAIL]")
+
+# Short customer-facing description. No claims about compliance, security
+# posture, retention guarantees or model training — those need legal sign-off.
+PRODUCT_TAGLINE = os.environ.get(
+    "PRODUCT_TAGLINE",
+    "Upload a video you own and get vertical clips with captions.")
+
+BRAND = {
+    "productName": PRODUCT_NAME,
+    "operator": LEGAL_OPERATOR_NAME,
+    "domain": PRODUCT_DOMAIN,
+    "supportEmail": SUPPORT_EMAIL,
+    "tagline": PRODUCT_TAGLINE,
+}
+
+
+# --------------------------------------------------------------------------- #
+# Beta scope
+# --------------------------------------------------------------------------- #
+
+# Turning this off restores the full upstream route surface. It exists so the
+# gate can be exercised in tests, NOT as a production toggle: the disabled
+# features have not been reviewed for tenant isolation, durability or
+# third-party licensing.
+BETA_SCOPE_ENFORCED = os.environ.get(
+    "BETA_SCOPE_ENFORCED", "true").lower() not in ("0", "false", "no")
+
+# Exact paths reachable in the beta. Anything not matched here (after the
+# templated-segment normalisation in beta_gate) is 404'd.
+#
+# The beta loop is: sign in -> upload a file you own -> transcribe -> pick
+# moments -> vertical captioned clips -> preview -> private download.
+BETA_ALLOWED_ROUTES = frozenset({
+    # liveness / readiness / build info
+    "GET /health",
+    "GET /health/live",
+    "GET /health/ready",
+    "GET /api/config",
+
+    # account + session (first-party auth module)
+    "POST /api/auth/register",
+    "POST /api/auth/login",
+    "POST /api/auth/logout",
+    "GET  /api/auth/me",
+    "POST /api/auth/verify-email",
+    "POST /api/auth/request-password-reset",
+    "POST /api/auth/reset-password",
+    "GET  /api/auth/csrf",
+
+    # invitations (admin issues, anonymous redeems during register)
+    "POST /api/admin/invitations",
+    "GET  /api/admin/invitations",
+    "DELETE /api/admin/invitations/{invitation_id}",
+
+    # admin credit grants + operator controls
+    "POST /api/admin/credits/grant",
+    "GET  /api/admin/users",
+    "POST /api/admin/kill-switch",
+    "GET  /api/admin/kill-switch",
+
+    # entitlements shown in the UI (no checkout in the beta)
+    "GET /api/entitlements",
+
+    # upload -> process -> status -> private download
+    "POST /api/uploads",
+    "PUT /api/uploads/{upload_id}",
+    "DELETE /api/uploads/{upload_id}",
+    "POST /api/process",
+    "GET /api/status/{job_id}",
+    "POST /api/jobs/{job_id}/cancel",
+    "GET /api/jobs",
+    "GET /api/clips/{clip_id}/download",
+    "GET /api/clips/{clip_id}/preview",
+    "DELETE /api/jobs/{job_id}",
+})
+
+# Documented reasons, surfaced in the handoff and in docs/BETA_SCOPE.md.
+BETA_DISABLED_FEATURES = {
+    "url_ingestion": "Beta is upload-only. No YouTube or arbitrary-URL fetching.",
+    "social_publishing": "Out of beta scope; needs per-platform ToS review.",
+    "ai_spokesperson": "Out of beta scope (upstream saasshorts); needs "
+                       "third-party model licensing review.",
+    "public_gallery": "Beta has no public file URLs or public pages.",
+    "faceless_video": "Secondary mode. Depends on Piper voice models and "
+                      "stock-media provider terms that are not cleared, and "
+                      "does not yet use the durable job store.",
+    "ranking_video": "Secondary mode. Ingests third-party URLs, which the beta "
+                     "does not permit.",
+    "thumbnail_studio": "Out of beta scope; depends on image-generation terms.",
+    "clip_editing_suite": "Re-render / reframe / hooks / effects / translate are "
+                          "deferred until they run through the durable job "
+                          "store with ownership checks.",
+    "remotion_render": "Remotion's commercial eligibility is not documented for "
+                       "this build; removed from the production path.",
+    "billing_checkout": "No payments in the beta. Entitlements are admin-granted.",
+}
+
+
+# --------------------------------------------------------------------------- #
+# Operator placeholders — production must not start with these unresolved
+# --------------------------------------------------------------------------- #
+
+OPERATOR_PLACEHOLDERS = {
+    "PRODUCT_NAME": PRODUCT_NAME,
+    "LEGAL_OPERATOR_NAME": LEGAL_OPERATOR_NAME,
+    "PRODUCT_DOMAIN": PRODUCT_DOMAIN,
+    "SUPPORT_EMAIL": SUPPORT_EMAIL,
+}
+
+
+def unresolved_placeholders():
+    """Names still holding a bracketed placeholder value."""
+    return sorted(k for k, v in OPERATOR_PLACEHOLDERS.items()
+                  if not v or (v.startswith("[") and v.endswith("]")))
+
+
+def public_brand():
+    """Brand dict safe to serialise to the browser."""
+    return dict(BRAND)

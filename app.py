@@ -87,11 +87,22 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-# ---- Cloud billing (paid / managed-keys) integration --------------------------
-# All paid-mode code lives in the optional `cloud/` package and is imported ONLY
-# when BILLING_ENABLED is set. With the flag off, the app behaves exactly as the
-# self-hosted BYOK app does today (no extra dependencies required).
-BILLING_ENABLED = os.environ.get("BILLING_ENABLED", "").lower() in ("1", "true", "yes")
+# ---- Product identity + beta scope -------------------------------------------
+import beta_gate
+import product_config
+
+# APP_ENV drives the things that must differ in production: no interactive API
+# docs, no permissive CORS default, no placeholder identity, secure cookies.
+APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
+IS_PRODUCTION = APP_ENV == "production"
+
+# The upstream `cloud/` package (billing, managed keys, hosted auth) carried a
+# separate commercial licence and has been removed from this fork. It is NOT
+# reimplemented or re-derived here; the beta's accounts, entitlements and
+# persistence are clean-room first-party modules (accounts.py, entitlements.py,
+# db.py). This constant remains only so the legacy branches below stay dead and
+# obviously so, and is always False.
+BILLING_ENABLED = False
 
 # Job/file retention (issue #46). Self-host defaults to 24h: the 1h sweep kept
 # deleting finished projects under users who never touched their env, and the
@@ -1652,38 +1663,48 @@ async def lifespan(app: FastAPI):
     yield
     # Cleanup (optional: cancel worker)
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(
+    lifespan=lifespan,
+    title=f"{product_config.PRODUCT_NAME} API",
+    docs_url="/docs" if not IS_PRODUCTION else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if not IS_PRODUCTION else None,
+)
 
-# Cloud mode: attach middleware + routers at import time (before the app serves).
-if BILLING_ENABLED:
-    cloud.setup_sync(app)
+# CORS. A cookie-authenticated app must never pair credentials with a wildcard
+# origin: FastAPI reflects the caller's Origin back, so "*" here means any site
+# can make authenticated requests as a signed-in user. Origins are explicit and
+# environment-supplied; in production an empty list means same-origin only,
+# which is correct when the API also serves the SPA.
+_ALLOWED_ORIGINS = [o.strip() for o in
+                    os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+if not _ALLOWED_ORIGINS and not IS_PRODUCTION:
+    # Local dev runs the Vite server on a different port than the API.
+    _ALLOWED_ORIGINS = ["http://localhost:5175", "http://127.0.0.1:5175"]
 
-# MCP server (/mcp): the pipeline as agent-callable tools. Works in both modes —
-# cloud requires an osk_ API key, self-host keeps BYOK (see mcp_server.py).
-import mcp_server as _mcp_server
-app.include_router(_mcp_server.router)
-
-# Enable CORS for frontend. Cloud mode locks this down to the configured origins;
-# self-host keeps the permissive wildcard it has always used.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=cloud.settings.allowed_origins if BILLING_ENABLED else ["*"],
+    allow_origins=_ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
     # Without this the browser hides them from fetch(), so the clip download had
     # no total to measure against and could not show progress. Safelisted or not,
     # they only become readable to JS once they are named here.
     expose_headers=["Content-Length", "Content-Range", "Accept-Ranges"],
 )
 
-# Mount static files for serving videos
-app.mount("/videos", StaticFiles(directory=OUTPUT_DIR), name="videos")
+# Refuse anything outside the documented beta surface (product_config
+# .BETA_ALLOWED_ROUTES). Added last so it wraps CORS and runs first.
+app.add_middleware(beta_gate.BetaScopeMiddleware)
 
-# Mount static files for serving thumbnails
+# NOTE: the upstream public StaticFiles mounts for /videos and /thumbnails are
+# deliberately gone. They served every tenant's rendered output from a guessable
+# path with no authentication, which is disqualifying for a multi-tenant
+# product. User media is now reached only through authenticated, ownership-
+# checked endpoints backed by the private storage adapter (storage.py).
 THUMBNAILS_DIR = os.path.join(OUTPUT_DIR, "thumbnails")
 os.makedirs(THUMBNAILS_DIR, exist_ok=True)
-app.mount("/thumbnails", StaticFiles(directory=THUMBNAILS_DIR), name="thumbnails")
 
 
 def _safe_under(base_dir: str, user_rel_path: str) -> Optional[str]:
