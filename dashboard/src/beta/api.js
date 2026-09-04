@@ -102,10 +102,16 @@ export const api = {
     return request('/api/uploads', { method: 'POST', body: form, isForm: true });
   },
 
-  createJob: (uploadId, idempotencyKey) =>
+  createJob: (uploadId, idempotencyKey, options = {}) =>
     request('/api/process', {
       method: 'POST',
-      body: { upload_id: uploadId, idempotency_key: idempotencyKey },
+      body: {
+        upload_id: uploadId,
+        idempotency_key: idempotencyKey,
+        target_clips: options.targetClips,
+        clip_min_seconds: options.clipMinSeconds,
+        clip_max_seconds: options.clipMaxSeconds,
+      },
     }),
 
   jobs: () => request('/api/jobs'),

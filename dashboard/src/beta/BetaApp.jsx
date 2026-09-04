@@ -1,47 +1,121 @@
-// Beta console.
-//
-// FIRST-PARTY. Minimal on purpose: Phase 2 is about proving the API contract,
-// not designing the product. It demonstrates exactly the loop the beta sells —
-// invitation registration, sign in/out, upload, credit balance, job list with
-// progress, private clip preview/download, and clear failed/cancelled states.
-//
-// Branding comes from /api/config, which reads the centralised placeholders,
-// so the rebrand is a config change rather than an edit here.
-
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Captions,
+  Check,
+  ChevronDown,
+  Clock3,
+  Download,
+  Film,
+  Gauge,
+  HardDrive,
+  LayoutGrid,
+  Library,
+  Loader2 as LoaderCircle,
+  LockKeyhole,
+  LogOut,
+  Menu,
+  Play,
+  Scissors,
+  ShieldCheck,
+  Sparkles,
+  UploadCloud,
+  Wand2 as WandSparkles,
+  X,
+} from 'lucide-react';
 import { api, clipDownloadUrl, clipPreviewUrl, setCsrfToken } from './api';
+import './beta-premium.css';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 
-function Banner({ kind = 'info', children }) {
-  if (!children) return null;
-  const tone = {
-    error: 'bg-red-950 border-red-800 text-red-200',
-    warn: 'bg-amber-950 border-amber-800 text-amber-200',
-    info: 'bg-neutral-900 border-neutral-700 text-neutral-300',
-  }[kind];
+const STATUS_META = {
+  queued: { label: 'In queue', tone: 'queued' },
+  claimed: { label: 'Starting', tone: 'active' },
+  running: { label: 'In production', tone: 'active' },
+  succeeded: { label: 'Ready', tone: 'ready' },
+  failed: { label: 'Needs attention', tone: 'failed' },
+  cancelled: { label: 'Cancelled', tone: 'muted' },
+};
+
+const STAGE_LABELS = {
+  queued: 'Waiting for a worker',
+  validating: 'Checking your source',
+  probing: 'Reading video details',
+  transcribing: 'Building the transcript',
+  selecting: 'Finding strong moments',
+  reframing: 'Following the subject',
+  captioning: 'Styling captions',
+  encoding: 'Rendering your clips',
+  storing: 'Preparing private exports',
+  completed: 'Exports ready',
+  failed: 'Processing stopped',
+  cancelled: 'Job cancelled',
+};
+
+function classNames(...values) {
+  return values.filter(Boolean).join(' ');
+}
+
+function formatBytes(value = 0) {
+  if (!Number.isFinite(value) || value <= 0) return '0 MB';
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
+  return `${(value / 1024 ** 2).toFixed(1)} MB`;
+}
+
+function formatDuration(value) {
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const minutes = Math.floor(value / 60);
+  const seconds = Math.round(value % 60);
+  return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}
+
+function formatDate(value) {
+  if (!value) return 'Just now';
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(new Date(value));
+}
+
+function shortId(value = '') {
+  return value.slice(0, 8).toUpperCase();
+}
+
+function ProductMark({ name, compact = false }) {
+  const productName = (name || 'ShortSmith').replace(/[-\s]?beta$/i, '');
   return (
-    <div className={`border rounded-lg px-3 py-2 text-sm mb-4 ${tone}`}>{children}</div>
+    <div className={classNames('product-mark', compact && 'product-mark--compact')}>
+      <span className="product-mark__glyph" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+      <span className="product-mark__word">{productName}</span>
+      <span className="product-mark__edition">beta</span>
+    </div>
   );
 }
 
-function StatusPill({ status }) {
-  const tone = {
-    queued: 'bg-neutral-700 text-neutral-200',
-    claimed: 'bg-blue-900 text-blue-200',
-    running: 'bg-blue-900 text-blue-200',
-    succeeded: 'bg-emerald-900 text-emerald-200',
-    failed: 'bg-red-900 text-red-200',
-    cancelled: 'bg-neutral-800 text-neutral-400',
-  }[status] || 'bg-neutral-800 text-neutral-300';
-  return <span className={`text-xs px-2 py-0.5 rounded-full ${tone}`}>{status}</span>;
+function Notice({ kind = 'info', children, onDismiss }) {
+  if (!children) return null;
+  return (
+    <div className={classNames('notice', `notice--${kind}`)} role={kind === 'error' ? 'alert' : 'status'}>
+      <span className="notice__icon" aria-hidden="true">
+        {kind === 'error' ? <X size={15} /> : <Check size={15} />}
+      </span>
+      <span>{children}</span>
+      {onDismiss && (
+        <button type="button" onClick={onDismiss} aria-label="Dismiss message">
+          <X size={15} />
+        </button>
+      )}
+    </div>
+  );
 }
 
-// --------------------------------------------------------------------------- //
-// auth
-// --------------------------------------------------------------------------- //
-
-function AuthPanel({ brand, onSignedIn }) {
+function AuthPanel({ config, onSignedIn }) {
   const [mode, setMode] = useState('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -49,25 +123,27 @@ function AuthPanel({ brand, onSignedIn }) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
+  const brand = config?.brand;
 
-  const submit = async (e) => {
-    e.preventDefault();
-    setError(null); setNotice(null); setBusy(true);
+  const submit = async (event) => {
+    event.preventDefault();
+    setError(null);
+    setNotice(null);
+    setBusy(true);
     try {
       if (mode === 'register') {
         const out = await api.register(email, password, code);
-        // No mail transport in this phase; the API returns the token outside
-        // production so the loop can be completed locally.
         if (out.devVerificationToken) {
           await api.verifyEmail(out.devVerificationToken);
-          setNotice('Account created and verified. You can sign in now.');
+          setNotice('Your studio is ready. Sign in with the password you chose.');
         } else {
-          setNotice('Account created. Check your email to verify it.');
+          setNotice('Check your inbox to verify your email, then sign in.');
         }
         setMode('login');
+        setCode('');
       } else {
         await api.login(email, password);
-        onSignedIn();
+        await onSignedIn();
       }
     } catch (err) {
       setError(err.message);
@@ -77,286 +153,751 @@ function AuthPanel({ brand, onSignedIn }) {
   };
 
   return (
-    <div className="max-w-sm mx-auto py-16 px-4">
-      <h1 className="text-2xl mb-1">{brand?.productName || 'Beta'}</h1>
-      <p className="text-sm text-neutral-400 mb-6">{brand?.tagline}</p>
+    <main className="auth-shell">
+      <div className="auth-shell__texture" aria-hidden="true" />
+      <section className="auth-story" aria-label="Product introduction">
+        <ProductMark name={brand?.productName} />
+        <div className="auth-story__copy">
+          <p className="kicker"><span /> Private creator beta</p>
+          <h1>Find the cut<br />worth watching.</h1>
+          <p className="auth-story__lede">
+            Turn one long recording into vertical clips, tracked, captioned and ready to publish.
+          </p>
+        </div>
 
-      <div className="flex gap-2 mb-4 text-sm">
-        <button onClick={() => setMode('login')}
-          className={mode === 'login' ? 'text-white' : 'text-neutral-500'}>Sign in</button>
-        <span className="text-neutral-700">·</span>
-        <button onClick={() => setMode('register')}
-          className={mode === 'register' ? 'text-white' : 'text-neutral-500'}>
-          Redeem invitation
-        </button>
-      </div>
+        <div className="frame-study" aria-hidden="true">
+          <div className="frame-study__counter">SOURCE 01 / 03</div>
+          <div className="frame-study__wide">
+            <span className="frame-study__subject" />
+            <span className="frame-study__scan" />
+            <span className="frame-study__caption">THE MOMENT<br />LANDS HERE</span>
+          </div>
+          <div className="frame-study__vertical">
+            <span className="frame-study__subject" />
+            <span className="frame-study__safe-area" />
+            <span className="frame-study__caption">THE MOMENT<br />LANDS HERE</span>
+          </div>
+          <div className="frame-study__rail">
+            <span className="active" />
+            <span />
+            <span />
+            <span />
+          </div>
+        </div>
 
-      <Banner kind="error">{error}</Banner>
-      <Banner kind="info">{notice}</Banner>
+        <div className="auth-story__proof">
+          <span><LockKeyhole size={14} /> Private files</span>
+          <span><Scissors size={14} /> Upload-only beta</span>
+          <span><Clock3 size={14} /> {config?.retentionHours || 24}h retention</span>
+        </div>
+      </section>
 
-      <form onSubmit={submit} className="space-y-3">
-        <input type="email" required value={email} placeholder="you@example.com"
-          onChange={(e) => setEmail(e.target.value)}
-          className="w-full rounded-lg bg-neutral-900 border border-neutral-700 px-3 py-2 text-sm" />
-        <input type="password" required value={password} placeholder="Password"
-          onChange={(e) => setPassword(e.target.value)}
-          className="w-full rounded-lg bg-neutral-900 border border-neutral-700 px-3 py-2 text-sm" />
-        {mode === 'register' && (
-          <input required value={code} placeholder="Invitation code"
-            onChange={(e) => setCode(e.target.value)}
-            className="w-full rounded-lg bg-neutral-900 border border-neutral-700 px-3 py-2 text-sm" />
-        )}
-        <button type="submit" disabled={busy}
-          className="w-full rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-40 text-black font-medium py-2">
-          {busy ? 'Working…' : mode === 'register' ? 'Create account' : 'Sign in'}
-        </button>
-      </form>
+      <section className="auth-access" aria-label="Account access">
+        <div className="auth-access__topline">
+          <span>Studio access</span>
+          <span className="system-state"><i /> Systems ready</span>
+        </div>
 
-      <p className="text-xs text-neutral-500 mt-6">
-        Registration is invitation-only during the beta.
-      </p>
-    </div>
+        <div className="auth-card">
+          <div className="auth-card__header">
+            <p className="section-index">01 / ACCESS</p>
+            <h2>{mode === 'login' ? 'Welcome back.' : 'Claim your seat.'}</h2>
+            <p>
+              {mode === 'login'
+                ? 'Continue where your last cut left off.'
+                : 'Use the email address attached to your invitation.'}
+            </p>
+          </div>
+
+          <div className="auth-switch" role="group" aria-label="Account access mode">
+            <button
+              type="button"
+              className={mode === 'login' ? 'active' : ''}
+              aria-pressed={mode === 'login'}
+              onClick={() => { setMode('login'); setError(null); setNotice(null); }}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              className={mode === 'register' ? 'active' : ''}
+              aria-pressed={mode === 'register'}
+              onClick={() => { setMode('register'); setError(null); setNotice(null); }}
+            >
+              Use invitation
+            </button>
+          </div>
+
+          <Notice kind="error">{error}</Notice>
+          <Notice>{notice}</Notice>
+
+          <form onSubmit={submit} className="auth-form">
+            <label>
+              <span>Email address</span>
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                placeholder="you@studio.com"
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>Password</span>
+              <input
+                type="password"
+                required
+                minLength={12}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                value={password}
+                placeholder="12 characters minimum"
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </label>
+            {mode === 'register' && (
+              <label>
+                <span>Invitation code</span>
+                <input
+                  required
+                  value={code}
+                  placeholder="Paste your private code"
+                  onChange={(event) => setCode(event.target.value)}
+                />
+              </label>
+            )}
+            <button type="submit" className="action-button action-button--wide" disabled={busy}>
+              {busy ? <LoaderCircle size={17} className="spin" /> : <ArrowRight size={17} />}
+              {busy ? 'Opening studio' : mode === 'register' ? 'Create studio account' : 'Enter studio'}
+            </button>
+          </form>
+
+          <p className="auth-card__foot">
+            <ShieldCheck size={15} />
+            Access stays limited during the private beta.
+          </p>
+        </div>
+      </section>
+    </main>
   );
 }
 
-// --------------------------------------------------------------------------- //
-// clips
-// --------------------------------------------------------------------------- //
+function StatusBadge({ status }) {
+  const meta = STATUS_META[status] || { label: status || 'Unknown', tone: 'muted' };
+  return (
+    <span className={classNames('status-badge', `status-badge--${meta.tone}`)}>
+      <i /> {meta.label}
+    </span>
+  );
+}
 
-function ClipRow({ clip }) {
+function ClipCard({ clip }) {
   const [previewUrl, setPreviewUrl] = useState(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState(null);
 
-  // Revoke the object URL on unmount; a Blob URL holds the whole clip in memory
-  // until it is released.
-  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); },
-    [previewUrl]);
+  const closePreview = () => setPreviewUrl(null);
+
+  useEffect(() => () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
 
   const preview = async () => {
-    try { setPreviewUrl(await clipPreviewUrl(clip.id)); }
-    catch (e) { setError(e.message); }
+    setError(null);
+    setPreviewing(true);
+    try {
+      setPreviewUrl(await clipPreviewUrl(clip.id));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPreviewing(false);
+    }
   };
 
   const download = async () => {
+    setError(null);
+    setDownloading(true);
     try {
       const url = await clipDownloadUrl(clip.id);
-      const a = document.createElement('a');
-      a.href = url; a.download = clip.name || 'clip.mp4';
-      document.body.appendChild(a); a.click(); a.remove();
-      URL.revokeObjectURL(url);
-    } catch (e) { setError(e.message); }
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = clip.name || 'clip.mp4';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDownloading(false);
+    }
   };
 
   return (
-    <div className="border border-neutral-800 rounded-lg p-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-sm truncate">{clip.title || clip.name}</div>
-          <div className="text-xs text-neutral-500">
-            {(clip.sizeBytes / 1e6).toFixed(1)} MB
-            {clip.expiresAt && ` · expires ${new Date(clip.expiresAt).toLocaleString()}`}
+    <>
+      <article className="clip-card">
+        <button type="button" className="clip-card__visual" onClick={preview} aria-label={`Preview ${clip.title || clip.name}`}>
+          <span className="clip-card__frame-lines" aria-hidden="true" />
+          <span className="clip-card__play" aria-hidden="true">
+            {previewing ? <LoaderCircle size={20} className="spin" /> : <Play size={19} fill="currentColor" />}
+          </span>
+          <span className="clip-card__ratio">9:16</span>
+          {clip.score && <span className="clip-card__score">{clip.score} score</span>}
+        </button>
+        <div className="clip-card__body">
+          <div>
+            <p className="clip-card__name">{clip.title || clip.name || 'Vertical export'}</p>
+            <p className="clip-card__meta">
+              {[formatDuration(clip.durationSeconds), formatBytes(clip.sizeBytes)].filter(Boolean).join(' · ')}
+            </p>
+          </div>
+          <button type="button" className="icon-button" onClick={download} disabled={downloading} aria-label="Download clip">
+            {downloading ? <LoaderCircle size={17} className="spin" /> : <Download size={17} />}
+          </button>
+        </div>
+        {clip.expiresAt && (
+          <p className="clip-card__expiry"><Clock3 size={12} /> Kept until {formatDate(clip.expiresAt)}</p>
+        )}
+        {error && <p className="inline-error" role="alert">{error}</p>}
+      </article>
+
+      {previewUrl && (
+        <div className="preview-modal" role="dialog" aria-modal="true" aria-label="Clip preview">
+          <button type="button" className="preview-modal__backdrop" onClick={closePreview} aria-label="Close preview" />
+          <div className="preview-modal__panel">
+            <div className="preview-modal__bar">
+              <div>
+                <span className="section-index">PRIVATE PREVIEW</span>
+                <strong>{clip.title || clip.name}</strong>
+              </div>
+              <button type="button" className="icon-button" onClick={closePreview} aria-label="Close preview">
+                <X size={18} />
+              </button>
+            </div>
+            <video src={previewUrl} controls autoPlay playsInline />
           </div>
         </div>
-        <div className="flex gap-2 shrink-0">
-          <button onClick={preview} className="text-xs px-2 py-1 rounded bg-neutral-800">Preview</button>
-          <button onClick={download} className="text-xs px-2 py-1 rounded bg-neutral-800">Download</button>
-        </div>
-      </div>
-      {error && <div className="text-xs text-red-400 mt-2">{error}</div>}
-      {previewUrl && (
-        <video src={previewUrl} controls className="w-full mt-3 rounded max-h-[60vh] bg-black" />
       )}
-    </div>
+    </>
   );
 }
 
-function JobCard({ job, onCancel, onRefresh }) {
+function JobCard({ job, onCancel }) {
   const [clips, setClips] = useState([]);
-  const [open, setOpen] = useState(false);
-
-  const load = useCallback(async () => {
-    const out = await api.status(job.id);
-    setClips(out.clips || []);
-  }, [job.id]);
-
-  useEffect(() => { if (open) load(); }, [open, load, job.status]);
-
+  const [open, setOpen] = useState(job.status === 'succeeded');
+  const [error, setError] = useState(null);
   const active = !TERMINAL.has(job.status);
 
+  const load = useCallback(async () => {
+    try {
+      const out = await api.status(job.id);
+      setClips(out.clips || []);
+      setError(null);
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [job.id]);
+
+  useEffect(() => {
+    if (open || job.status === 'succeeded') load();
+  }, [open, load, job.status]);
+
+  const meta = STATUS_META[job.status] || STATUS_META.queued;
+  const stage = STAGE_LABELS[job.stage] || (active ? 'Preparing your clips' : meta.label);
+
   return (
-    <div className="border border-neutral-800 rounded-lg p-3 mb-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <StatusPill status={job.status} />
-            {job.cancelRequested && !TERMINAL.has(job.status) && (
-              <span className="text-xs text-amber-400">cancelling…</span>
-            )}
+    <article className={classNames('job-card', active && 'job-card--active')}>
+      <div className="job-card__accent" aria-hidden="true" />
+      <div className="job-card__main">
+        <div className="job-card__identity">
+          <div className="job-card__reel" aria-hidden="true">
+            <Film size={19} />
           </div>
-          <div className="text-xs text-neutral-500 mt-1 font-mono truncate">{job.id}</div>
+          <div>
+            <div className="job-card__title-row">
+              <h3>Cut {shortId(job.id)}</h3>
+              <StatusBadge status={job.status} />
+            </div>
+            <p>{formatDate(job.createdAt)} <span /> Attempt {Math.max(job.attempts || 1, 1)}</p>
+          </div>
         </div>
-        <div className="flex gap-2 shrink-0">
+
+        <div className="job-card__actions">
           {active && (
-            <button onClick={() => onCancel(job.id)}
-              className="text-xs px-2 py-1 rounded bg-neutral-800">Cancel</button>
+            <button type="button" className="text-button text-button--danger" onClick={() => onCancel(job.id)}>
+              Cancel
+            </button>
           )}
-          <button onClick={() => setOpen((v) => !v)}
-            className="text-xs px-2 py-1 rounded bg-neutral-800">
-            {open ? 'Hide' : 'Clips'}
+          <button type="button" className="text-button" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+            {open ? 'Close' : job.status === 'succeeded' ? 'View clips' : 'Details'}
+            <ChevronDown size={15} className={open ? 'rotate' : ''} />
           </button>
         </div>
       </div>
 
-      {active && (
-        <div className="mt-2 h-1 bg-neutral-800 rounded overflow-hidden">
-          <div className="h-full bg-orange-500 transition-all"
-            style={{ width: `${job.progress || 0}%` }} />
+      <div className="job-progress">
+        <div className="job-progress__copy">
+          <span>{job.cancelRequested && active ? 'Stopping after this stage' : stage}</span>
+          <strong>{Math.round(job.progress || 0)}%</strong>
         </div>
-      )}
+        <div className="job-progress__track" aria-label={`Job progress ${Math.round(job.progress || 0)} percent`}>
+          <span style={{ width: `${job.progress || 0}%` }} />
+        </div>
+      </div>
 
-      {job.status === 'failed' && job.error && (
-        <Banner kind="error">{job.error.message}</Banner>
+      {job.status === 'failed' && (
+        <Notice kind="error">{job.error?.message || 'Processing stopped before your clips were ready.'}</Notice>
       )}
       {job.status === 'cancelled' && (
-        <div className="text-xs text-neutral-400 mt-2">
-          Cancelled. Reserved credits were returned.
-        </div>
+        <p className="job-card__message">The credit hold has been released.</p>
       )}
 
       {open && (
-        <div className="mt-3 space-y-2">
-          {clips.length === 0
-            ? <div className="text-xs text-neutral-500">No clips yet.</div>
-            : clips.map((c) => <ClipRow key={c.id} clip={c} />)}
+        <div className="job-card__drawer">
+          {clips.length ? (
+            <div className="clip-grid">
+              {clips.map((clip) => <ClipCard key={clip.id} clip={clip} />)}
+            </div>
+          ) : (
+            <div className="drawer-empty">
+              {active ? <LoaderCircle size={18} className="spin" /> : <Film size={18} />}
+              <span>{active ? 'Clips will appear after the render.' : 'No exports were created.'}</span>
+            </div>
+          )}
+          {error && <p className="inline-error" role="alert">{error}</p>}
         </div>
       )}
+    </article>
+  );
+}
+
+function UploadPanel({ entitlements, busy, onCreate }) {
+  const [file, setFile] = useState(null);
+  const [dragging, setDragging] = useState(false);
+  const [targetClips, setTargetClips] = useState(3);
+  const [duration, setDuration] = useState('15-45');
+  const inputRef = useRef(null);
+  const [minSeconds, maxSeconds] = duration.split('-').map(Number);
+
+  const choose = (nextFile) => {
+    if (nextFile) setFile(nextFile);
+  };
+
+  const submit = async () => {
+    if (!file) {
+      inputRef.current?.click();
+      return;
+    }
+    const created = await onCreate(file, {
+      targetClips,
+      clipMinSeconds: minSeconds,
+      clipMaxSeconds: maxSeconds,
+    });
+    if (created) {
+      setFile(null);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  return (
+    <section className="upload-panel" aria-labelledby="new-cut-title">
+      <div className="panel-heading">
+        <div>
+          <p className="section-index">01 / NEW CUT</p>
+          <h2 id="new-cut-title">Bring in your source.</h2>
+        </div>
+        <span className="panel-heading__mark"><WandSparkles size={18} /></span>
+      </div>
+
+      <div
+        className={classNames('drop-zone', dragging && 'drop-zone--dragging', file && 'drop-zone--selected')}
+        onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
+        onDragOver={(event) => event.preventDefault()}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          choose(event.dataTransfer.files?.[0]);
+        }}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          accept="video/*"
+          onChange={(event) => choose(event.target.files?.[0])}
+          disabled={busy}
+          tabIndex={-1}
+        />
+        <button type="button" className="drop-zone__target" onClick={() => inputRef.current?.click()} disabled={busy}>
+          <span className="drop-zone__icon"><UploadCloud size={24} /></span>
+          {file ? (
+            <>
+              <strong>{file.name}</strong>
+              <span>{formatBytes(file.size)} · Click to replace</span>
+            </>
+          ) : (
+            <>
+              <strong>Drop a video here</strong>
+              <span>or choose a file from your computer</span>
+            </>
+          )}
+        </button>
+        <div className="drop-zone__film" aria-hidden="true">
+          {Array.from({ length: 6 }).map((_, index) => <i key={index} />)}
+        </div>
+      </div>
+
+      <div className="cut-controls">
+        <label>
+          <span>Number of clips</span>
+          <select value={targetClips} onChange={(event) => setTargetClips(Number(event.target.value))}>
+            {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value} clip{value > 1 ? 's' : ''}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Clip length</span>
+          <select value={duration} onChange={(event) => setDuration(event.target.value)}>
+            <option value="10-30">10 to 30 sec</option>
+            <option value="15-45">15 to 45 sec</option>
+            <option value="30-60">30 to 60 sec</option>
+          </select>
+        </label>
+        <button type="button" className="action-button" onClick={submit} disabled={busy}>
+          {busy ? <LoaderCircle size={17} className="spin" /> : <Sparkles size={17} />}
+          {busy ? 'Sending to studio' : file ? 'Create clips' : 'Choose source'}
+        </button>
+      </div>
+
+      <div className="upload-panel__fineprint">
+        <span><ShieldCheck size={14} /> You confirm you can process this video.</span>
+        <span>{formatBytes(entitlements?.maxUploadBytes)} max</span>
+      </div>
+    </section>
+  );
+}
+
+function CreditPanel({ entitlements, activeJobs }) {
+  const remaining = entitlements?.creditsRemaining ?? 0;
+  const held = entitlements?.creditsHeld ?? 0;
+  const total = Math.max(remaining + (entitlements?.creditsUsed || 0) + held, 1);
+  const angle = Math.min(360, Math.max(24, (remaining / total) * 360));
+
+  return (
+    <aside className="credit-panel" aria-labelledby="credit-title">
+      <div className="panel-heading panel-heading--compact">
+        <div>
+          <p className="section-index">02 / CAPACITY</p>
+          <h2 id="credit-title">Beta allowance</h2>
+        </div>
+        <Gauge size={19} />
+      </div>
+
+      <div className="credit-orbit" style={{ '--credit-angle': `${angle}deg` }}>
+        <div>
+          <strong>{remaining}</strong>
+          <span>credits left</span>
+        </div>
+      </div>
+
+      <div className="capacity-list">
+        <div>
+          <span>In use</span>
+          <strong>{held}</strong>
+        </div>
+        <div>
+          <span>Active cuts</span>
+          <strong>{activeJobs}</strong>
+        </div>
+        <div>
+          <span>Parallel limit</span>
+          <strong>{entitlements?.maxConcurrentJobs || 1}</strong>
+        </div>
+      </div>
+
+      <div className="retention-note">
+        <Clock3 size={16} />
+        <p>
+          <strong>{entitlements?.retentionHours || 24} hour private storage</strong>
+          <span>Download finished clips before they expire.</span>
+        </p>
+      </div>
+    </aside>
+  );
+}
+
+function EmptyQueue() {
+  return (
+    <div className="empty-queue">
+      <div className="empty-queue__art" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </div>
+      <div>
+        <h3>Your first cut starts above.</h3>
+        <p>Upload a recording and choose how many vertical clips you want.</p>
+      </div>
     </div>
   );
 }
 
-// --------------------------------------------------------------------------- //
-// console
-// --------------------------------------------------------------------------- //
-
-function Console({ brand, user, onSignedOut }) {
-  const [ent, setEnt] = useState(null);
+function StudioShell({ config, user, onSignedOut }) {
+  const [entitlements, setEntitlements] = useState(null);
   const [jobs, setJobs] = useState([]);
+  const [clips, setClips] = useState([]);
+  const [view, setView] = useState('studio');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
-  const fileRef = useRef(null);
-  const pollRef = useRef(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [e, j] = await Promise.all([api.entitlements(), api.jobs()]);
-      setEnt(e); setJobs(j.jobs || []);
+      const [nextEntitlements, nextJobs, nextClips] = await Promise.all([
+        api.entitlements(),
+        api.jobs(),
+        api.clips(),
+      ]);
+      setEntitlements(nextEntitlements);
+      setJobs(nextJobs.jobs || []);
+      setClips(nextClips.clips || []);
     } catch (err) {
-      if (err.status === 401) onSignedOut(); else setError(err.message);
+      if (err.status === 401) onSignedOut();
+      else setError(err.message);
     }
   }, [onSignedOut]);
 
   useEffect(() => {
     refresh();
-    // Poll only while something is in flight; a finished list does not need it.
-    pollRef.current = setInterval(() => {
-      setJobs((current) => {
-        if (current.some((j) => !TERMINAL.has(j.status))) refresh();
-        return current;
-      });
-    }, 3000);
-    return () => clearInterval(pollRef.current);
   }, [refresh]);
 
-  const upload = async (file) => {
-    if (!file) return;
-    setError(null); setBusy(true);
+  useEffect(() => {
+    if (!jobs.some((job) => !TERMINAL.has(job.status))) return undefined;
+    const pollId = setInterval(refresh, 3000);
+    return () => clearInterval(pollId);
+  }, [jobs, refresh]);
+
+  const create = async (file, options) => {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
     try {
-      const up = await api.upload(file);
-      // Idempotency key so a double click or a retried request cannot create a
-      // second job or a second credit reservation.
-      await api.createJob(up.uploadId, `${up.uploadId}:1`);
+      if (entitlements && file.size > entitlements.maxUploadBytes) {
+        throw new Error(`That file is larger than your ${formatBytes(entitlements.maxUploadBytes)} limit.`);
+      }
+      const upload = await api.upload(file);
+      await api.createJob(upload.uploadId, `${upload.uploadId}:1`, options);
+      setNotice('Your source is in the queue. The studio will keep this page current.');
       await refresh();
+      return true;
     } catch (err) {
       setError(err.message);
+      return false;
     } finally {
       setBusy(false);
-      if (fileRef.current) fileRef.current.value = '';
     }
   };
 
   const cancel = async (id) => {
-    try { await api.cancel(id); await refresh(); }
-    catch (err) { setError(err.message); }
+    setError(null);
+    try {
+      await api.cancel(id);
+      setNotice('The worker will stop after its current stage.');
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
-  const signOut = async () => { await api.logout(); onSignedOut(); };
+  const signOut = async () => {
+    try {
+      await api.logout();
+    } finally {
+      onSignedOut();
+    }
+  };
+
+  const activeJobs = useMemo(() => jobs.filter((job) => !TERMINAL.has(job.status)).length, [jobs]);
+  const displayName = user.email.split('@')[0].replace(/[._-]+/g, ' ');
+
+  const changeView = (nextView) => {
+    setView(nextView);
+    setMenuOpen(false);
+  };
 
   return (
-    <div className="max-w-2xl mx-auto py-8 px-4">
-      <header className="flex items-start justify-between gap-4 mb-6">
-        <div>
-          <h1 className="text-xl">{brand?.productName || 'Beta'}</h1>
-          <p className="text-xs text-neutral-500">{user.email}</p>
-        </div>
-        <button onClick={signOut} className="text-xs px-2 py-1 rounded bg-neutral-800">
-          Sign out
-        </button>
-      </header>
+    <div className="studio-shell">
+      <a className="skip-link" href="#studio-main">Skip to workspace</a>
+      <div className="studio-shell__texture" aria-hidden="true" />
 
-      {ent && (
-        <div className="border border-neutral-800 rounded-lg p-3 mb-6 text-sm">
-          <div className="flex justify-between">
-            <span className="text-neutral-400">Credits remaining</span>
-            <span>{ent.creditsRemaining}</span>
-          </div>
-          {ent.creditsHeld > 0 && (
-            <div className="flex justify-between text-xs text-neutral-500 mt-1">
-              <span>held by running jobs</span><span>{ent.creditsHeld}</span>
+      <aside className={classNames('studio-sidebar', menuOpen && 'studio-sidebar--open')}>
+        <div className="studio-sidebar__head">
+          <ProductMark name={config?.brand?.productName} compact />
+          <button type="button" className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation">
+            <X size={19} />
+          </button>
+        </div>
+
+        <nav aria-label="Studio navigation">
+          <button type="button" className={view === 'studio' ? 'active' : ''} onClick={() => changeView('studio')}>
+            <LayoutGrid size={18} />
+            <span>Studio</span>
+            <kbd>01</kbd>
+          </button>
+          <button type="button" className={view === 'exports' ? 'active' : ''} onClick={() => changeView('exports')}>
+            <Library size={18} />
+            <span>Exports</span>
+            <kbd>{String(clips.length).padStart(2, '0')}</kbd>
+          </button>
+        </nav>
+
+        <div className="studio-sidebar__process">
+          <p className="section-index">THE CUTTING ROOM</p>
+          <ol>
+            <li className="done"><span><Check size={12} /></span> Upload</li>
+            <li className={activeJobs ? 'active' : ''}><span>2</span> Find moments</li>
+            <li><span>3</span> Reframe</li>
+            <li><span>4</span> Export</li>
+          </ol>
+        </div>
+
+        <div className="studio-sidebar__foot">
+          <div className="user-chip">
+            <span>{user.email.slice(0, 1).toUpperCase()}</span>
+            <div>
+              <strong>{user.email}</strong>
+              <small>{user.role === 'admin' ? 'Studio owner' : 'Beta member'}</small>
             </div>
-          )}
-          <div className="text-xs text-neutral-500 mt-2">
-            Up to {ent.maxConcurrentJobs} job at a time ·
-            uploads to {(ent.maxUploadBytes / 1024 ** 3).toFixed(0)} GB ·
-            files kept {ent.retentionHours}h
           </div>
+          <button type="button" className="signout-button" onClick={signOut}>
+            <LogOut size={16} /> Sign out
+          </button>
         </div>
-      )}
+      </aside>
 
-      <Banner kind="error">{error}</Banner>
+      {menuOpen && <button type="button" className="mobile-scrim" onClick={() => setMenuOpen(false)} aria-label="Close navigation" />}
 
-      <div className="border border-dashed border-neutral-700 rounded-lg p-6 text-center mb-8">
-        <input ref={fileRef} type="file" accept="video/*" disabled={busy}
-          onChange={(e) => upload(e.target.files?.[0])}
-          className="text-sm text-neutral-400" />
-        <p className="text-xs text-neutral-500 mt-2">
-          Upload a video you own or are authorised to process.
-        </p>
-      </div>
+      <main className="studio-main" id="studio-main">
+        <header className="studio-topbar">
+          <button type="button" className="menu-button" onClick={() => setMenuOpen(true)} aria-label="Open navigation">
+            <Menu size={20} />
+          </button>
+          <div className="topbar-state">
+            <span><i /> Studio connected</span>
+            <span className="topbar-state__rule" />
+            <span>Private beta</span>
+          </div>
+          <div className="topbar-account">
+            <span>{entitlements?.creditsRemaining ?? '—'} credits</span>
+            <span className="topbar-avatar">{user.email.slice(0, 1).toUpperCase()}</span>
+          </div>
+        </header>
 
-      <h2 className="text-sm text-neutral-400 mb-2">Your jobs</h2>
-      {jobs.length === 0
-        ? <p className="text-sm text-neutral-500">Nothing yet.</p>
-        : jobs.map((j) => <JobCard key={j.id} job={j} onCancel={cancel} onRefresh={refresh} />)}
+        <div className="studio-content">
+          <div className="studio-intro">
+            <div>
+              <p className="kicker"><span /> {view === 'studio' ? 'Production desk' : 'Private library'}</p>
+              <h1>{view === 'studio' ? `Good to see you, ${displayName}.` : 'Your finished cuts.'}</h1>
+              <p>
+                {view === 'studio'
+                  ? 'Choose a source. We will find the moments and shape them for a vertical feed.'
+                  : 'Preview each clip here, then download it before the retention window closes.'}
+              </p>
+            </div>
+            <div className="studio-intro__stamp" aria-hidden="true">
+              <Scissors size={24} />
+              <span>9:16<br />STUDIO</span>
+            </div>
+          </div>
+
+          <div className="message-stack" aria-live="polite">
+            <Notice kind="error" onDismiss={() => setError(null)}>{error}</Notice>
+            <Notice onDismiss={() => setNotice(null)}>{notice}</Notice>
+          </div>
+
+          {view === 'studio' ? (
+            <>
+              <div className="studio-grid">
+                <UploadPanel entitlements={entitlements} busy={busy} onCreate={create} />
+                <CreditPanel entitlements={entitlements} activeJobs={activeJobs} />
+              </div>
+
+              <section className="queue-section" aria-labelledby="queue-title">
+                <div className="section-heading">
+                  <div>
+                    <p className="section-index">03 / PRODUCTION</p>
+                    <h2 id="queue-title">Recent cuts</h2>
+                  </div>
+                  <span>{jobs.length} project{jobs.length === 1 ? '' : 's'}</span>
+                </div>
+                {jobs.length ? (
+                  <div className="job-list">
+                    {jobs.map((job) => <JobCard key={job.id} job={job} onCancel={cancel} />)}
+                  </div>
+                ) : <EmptyQueue />}
+              </section>
+            </>
+          ) : (
+            <section className="library-section" aria-labelledby="library-title">
+              <div className="section-heading">
+                <div>
+                  <p className="section-index">01 / EXPORTS</p>
+                  <h2 id="library-title">Download room</h2>
+                </div>
+                <span>{clips.length} file{clips.length === 1 ? '' : 's'}</span>
+              </div>
+              {clips.length ? (
+                <div className="library-grid">
+                  {clips.map((clip) => <ClipCard key={clip.id} clip={clip} />)}
+                </div>
+              ) : (
+                <div className="library-empty">
+                  <Film size={26} />
+                  <h3>No exports yet.</h3>
+                  <p>Finished clips will collect here.</p>
+                  <button type="button" className="text-button" onClick={() => changeView('studio')}>
+                    Start a cut <ArrowRight size={15} />
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          <footer className="studio-footer">
+            <span><LockKeyhole size={13} /> Authenticated private files</span>
+            <span><HardDrive size={13} /> {entitlements?.retentionHours || 24}h retention</span>
+            <span><Captions size={13} /> Caption-ready output</span>
+          </footer>
+        </div>
+      </main>
     </div>
   );
 }
 
-// --------------------------------------------------------------------------- //
+function LoadingScreen() {
+  return (
+    <div className="loading-screen">
+      <span className="loading-screen__mark"><Scissors size={22} /></span>
+      <span className="loading-screen__line"><i /></span>
+      <p>Opening studio</p>
+    </div>
+  );
+}
 
 export default function BetaApp() {
-  const [brand, setBrand] = useState(null);
+  const [config, setConfig] = useState(null);
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
 
   const loadSession = useCallback(async () => {
     try {
       const me = await api.me();
-      // Re-arm CSRF after a page reload: the session cookie survives, the
-      // in-memory token does not.
       const { csrfToken } = await api.csrf();
       setCsrfToken(csrfToken);
       setUser(me.user);
     } catch {
+      setCsrfToken(null);
       setUser(null);
     } finally {
       setReady(true);
@@ -364,13 +905,17 @@ export default function BetaApp() {
   }, []);
 
   useEffect(() => {
-    api.config().then((c) => setBrand(c.brand)).catch(() => {});
+    api.config().then(setConfig).catch(() => {});
     loadSession();
   }, [loadSession]);
 
-  if (!ready) return <div className="p-8 text-sm text-neutral-500">Loading…</div>;
+  useEffect(() => {
+    if (config?.brand?.productName) document.title = config.brand.productName;
+  }, [config]);
+
+  if (!ready) return <LoadingScreen />;
 
   return user
-    ? <Console brand={brand} user={user} onSignedOut={() => setUser(null)} />
-    : <AuthPanel brand={brand} onSignedIn={loadSession} />;
+    ? <StudioShell config={config} user={user} onSignedOut={() => setUser(null)} />
+    : <AuthPanel config={config} onSignedIn={loadSession} />;
 }
