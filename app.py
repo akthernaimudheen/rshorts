@@ -1636,6 +1636,14 @@ def _purge_local_jobs_for_user(user_id) -> int:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # The commercial beta uses Postgres-backed jobs and the separately-run
+    # worker.py process. Starting the upstream in-memory queue here would make
+    # the API a second media worker and revive stale files from the legacy
+    # output directory, defeating both durability and tenant isolation.
+    if product_config.BETA_SCOPE_ENFORCED:
+        yield
+        return
+
     # Rehydrate finished jobs from disk before serving (survives restarts).
     _recover_jobs_from_disk()
     # Re-enqueue jobs that were mid-processing when we stopped (redeploy). Their

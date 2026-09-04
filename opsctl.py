@@ -18,6 +18,7 @@ Two rules throughout:
 """
 
 import argparse
+import getpass
 import json
 import logging
 import os
@@ -143,6 +144,61 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_bootstrap_admin(args) -> int:
+    """Create the first administrator without hard-coded credentials."""
+    import accounts
+
+    password = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD")
+    if not password:
+        password = getpass.getpass("Admin password (12+ characters): ")
+    with SessionLocal() as db:
+        try:
+            user = accounts.bootstrap_admin(
+                db, email=args.email, password=password)
+            if args.initial_credits:
+                entitlements.grant_credits(
+                    db, user_id=user.id, credits=args.initial_credits,
+                    reason="operator bootstrap", granted_by=user.id,
+                    external_ref=f"bootstrap-admin:{user.id}")
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
+        _emit({"adminId": user.id, "email": user.email,
+               "credits": entitlements.balance(db, user.id)})
+    return 0
+
+
+def cmd_create_invite(args) -> int:
+    """Issue a single-use invitation as an existing administrator."""
+    import accounts
+    from db import User
+    from sqlalchemy import select
+
+    with SessionLocal() as db:
+        admin = db.execute(select(User).where(
+            User.email_normalised == accounts.normalise_email(args.admin_email)
+        )).scalar_one_or_none()
+        try:
+            accounts.ensure_admin(admin)
+            invitation, code = accounts.create_invitation(
+                db, email=args.email, invited_by=admin.id,
+                initial_credits=args.initial_credits)
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
+        # Invitation plaintext is intentionally shown only by this call.
+        _emit({"invitationId": invitation.id,
+               "email": invitation.email_normalised,
+               "code": code,
+               "initialCredits": invitation.initial_credits,
+               "expiresAt": invitation.expires_at})
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 
 def build_parser() -> argparse.ArgumentParser:
@@ -175,6 +231,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("status", help="queue and policy snapshot")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("bootstrap-admin",
+                       help="create or promote the first administrator")
+    p.add_argument("--email", required=True)
+    p.add_argument("--initial-credits", type=int, default=100)
+    p.set_defaults(func=cmd_bootstrap_admin)
+
+    p = sub.add_parser("create-invite",
+                       help="issue a single-use beta invitation")
+    p.add_argument("--admin-email", required=True)
+    p.add_argument("--email", required=True, help="invited email address")
+    p.add_argument("--initial-credits", type=int, default=50)
+    p.set_defaults(func=cmd_create_invite)
     return parser
 
 

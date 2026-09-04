@@ -110,6 +110,23 @@ def test_no_public_static_mount_over_output_dir():
     assert "/thumbnails" not in mounted
 
 
+def test_beta_api_does_not_start_the_legacy_in_process_worker(monkeypatch):
+    """Media processing belongs to worker.py, never the API lifespan."""
+    import asyncio
+    import app as app_module
+
+    async def forbidden():
+        raise AssertionError("legacy in-process worker started")
+
+    monkeypatch.setattr(app_module, "process_queue", forbidden)
+
+    async def exercise_lifespan():
+        async with app_module.lifespan(app_module.app):
+            pass
+
+    asyncio.run(exercise_lifespan())
+
+
 # --------------------------------------------------------------------------- #
 # scope documentation stays honest
 # --------------------------------------------------------------------------- #

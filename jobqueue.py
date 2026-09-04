@@ -179,7 +179,14 @@ def heartbeat(session, *, job_id: str, progress: int | None = None,
     """Prove the worker is alive. Returns False once the job is terminal or
     cancelled, which is the worker's signal to stop."""
     job = session.get(Job, job_id)
-    if job is None or job.status in TERMINAL_JOB_STATUSES:
+    if job is None:
+        return False
+    # The API and worker use different processes/sessions. With
+    # expire_on_commit=False this session may otherwise keep the version it
+    # loaded when the job was claimed and never observe a cancellation written
+    # by the API.
+    session.refresh(job)
+    if job.status in TERMINAL_JOB_STATUSES:
         return False
     job.heartbeat_at = utcnow()
     if job.status is JobStatus.claimed:

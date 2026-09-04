@@ -266,3 +266,47 @@ def test_cli_builds_no_shell_strings():
     source = inspect.getsource(opsctl)
     assert "shell=True" not in source
     assert "os.system" not in source
+
+
+def test_cli_bootstraps_admin_without_hardcoded_password(session, monkeypatch,
+                                                         capsys):
+    class _Ctx:
+        def __enter__(self_inner): return session
+        def __exit__(self_inner, *a): return False
+
+    monkeypatch.setattr(opsctl, "SessionLocal", lambda: _Ctx())
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_PASSWORD",
+                       "correct-horse-battery-staple")
+    args = opsctl.build_parser().parse_args([
+        "bootstrap-admin", "--email", "owner@example.com",
+        "--initial-credits", "75"])
+    assert opsctl.cmd_bootstrap_admin(args) == 0
+    user = session.query(dbmod.User).filter_by(
+        email_normalised="owner@example.com").one()
+    assert user.role is dbmod.UserRole.admin
+    assert entitlements.balance(session, user.id) == 75
+    assert "owner@example.com" in capsys.readouterr().out
+
+
+def test_cli_admin_can_issue_an_email_bound_invitation(session, monkeypatch,
+                                                        capsys):
+    import accounts
+
+    admin = accounts.bootstrap_admin(
+        session, email="owner@example.com",
+        password="correct-horse-battery-staple")
+    session.commit()
+
+    class _Ctx:
+        def __enter__(self_inner): return session
+        def __exit__(self_inner, *a): return False
+
+    monkeypatch.setattr(opsctl, "SessionLocal", lambda: _Ctx())
+    args = opsctl.build_parser().parse_args([
+        "create-invite", "--admin-email", admin.email,
+        "--email", "guest@example.com", "--initial-credits", "25"])
+    assert opsctl.cmd_create_invite(args) == 0
+    invitation = session.query(dbmod.Invitation).one()
+    assert invitation.email_normalised == "guest@example.com"
+    assert invitation.initial_credits == 25
+    assert '"code"' in capsys.readouterr().out
