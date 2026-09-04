@@ -47,6 +47,20 @@ import source_urls
 import storage
 from db import (Asset, AssetKind, Job, JobStatus, SessionLocal, User, utcnow)
 
+# Load .env exactly as app.py and main.py do. Without this the worker reads
+# a bare environment: llm_configured() is always False, every job silently
+# takes the --skip-analysis path, and the customer gets one full-length
+# vertical conversion instead of short clips. The failure is quiet because
+# the fallback is a legitimate mode - it just is not the product.
+# load_dotenv never overrides an already-exported variable, so an operator
+# setting is still authoritative and tests stay isolated.
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:  # dotenv is optional in minimal environments
+    pass
+
 log = logging.getLogger("worker")
 
 POLL_IDLE_SECONDS = float(os.environ.get("WORKER_POLL_SECONDS", "5"))
