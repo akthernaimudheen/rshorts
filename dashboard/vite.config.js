@@ -1,31 +1,27 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import seo from './vite-plugin-seo'
 
-// Backend target for the dev proxy. Defaults to the docker-compose service
-// name; set VITE_PROXY_TARGET=http://localhost:8000 to run the dev server on
-// the host against a backend reachable at localhost (no CORS, same-origin).
-const backend = process.env.VITE_PROXY_TARGET || 'http://backend:8000'
-const renderer = process.env.VITE_RENDER_TARGET || 'http://renderer:3100'
+// Backend target for the dev proxy. Set VITE_PROXY_TARGET=http://localhost:8000
+// to run the dev server on the host against a backend reachable at localhost.
+const backend = process.env.VITE_PROXY_TARGET || 'http://localhost:8000'
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  // seo() runs on build only. It injects the crawler-visible homepage content
-  // into #root and emits the static /alternatives pages, sitemap.xml and
-  // llms.txt. See vite-plugin-seo.js.
-  plugins: [react(), seo()],
+  // PHASE 2: the upstream seo() plugin is disabled. On build it emitted ~20
+  // static marketing and LEGAL pages under upstream's identity - privacy.html,
+  // terms.html, aviso-legal.html, competitor comparison pages, llms.txt -
+  // which the static mount would then serve as though they were ours.
+  // Upstream attribution belongs in the licence and notices, not in
+  // customer-facing legal text. Re-enable only with pages written for the
+  // real operating entity.
+  plugins: [react()],
   server: {
-    allowedHosts: [
-      'openshorts.app',
-      'www.openshorts.app'
-    ],
     proxy: {
+      // Only the beta API surface is proxied. The upstream /videos,
+      // /thumbnails, /gallery, /video and /render proxies are gone: those
+      // mounts and routes no longer exist, and forwarding them would imply
+      // otherwise.
       '/api': { target: backend, changeOrigin: true },
-      '/videos': { target: backend, changeOrigin: true },
-      '/thumbnails': { target: backend, changeOrigin: true },
-      '/gallery': { target: backend, changeOrigin: true },
-      '/video': { target: backend, changeOrigin: true },
-      '/render': { target: renderer, changeOrigin: true },
-    }
-  }
+    },
+  },
 })

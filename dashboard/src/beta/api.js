@@ -1,0 +1,131 @@
+// Beta API client.
+//
+// FIRST-PARTY. Two things every call needs and no caller should have to
+// remember:
+//   * credentials: 'include' — the session is an httpOnly cookie, so it is not
+//     readable from JS and must be sent by the browser.
+//   * X-CSRF-Token on mutations — the server refuses cookie-authenticated
+//     POST/PUT/DELETE without it.
+//
+// No provider key or secret is ever stored client-side. The CSRF token is not
+// a secret in the same sense: it is session-scoped, useless cross-origin, and
+// exists only to prove the request came from our own page.
+
+let csrfToken = null;
+
+export function setCsrfToken(token) {
+  csrfToken = token || null;
+}
+
+export function getCsrfToken() {
+  return csrfToken;
+}
+
+class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message || 'Request failed');
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request(path, { method = 'GET', body, isForm = false } = {}) {
+  const headers = {};
+  if (!isForm && body !== undefined) headers['Content-Type'] = 'application/json';
+  if (csrfToken && method !== 'GET') headers['X-CSRF-Token'] = csrfToken;
+
+  const res = await fetch(path, {
+    method,
+    headers,
+    credentials: 'include',
+    body: isForm ? body : body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  if (res.status === 204) return null;
+
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!res.ok) {
+    // The server shapes errors as { error: { code, message } }; validation
+    // errors come back as FastAPI's { detail: [...] }.
+    const err = payload?.error;
+    throw new ApiError(
+      res.status,
+      err?.code || 'error',
+      err?.message || (Array.isArray(payload?.detail)
+        ? 'Please check the form and try again.'
+        : payload?.detail) || `Request failed (${res.status})`,
+    );
+  }
+  return payload;
+}
+
+export const api = {
+  config: () => request('/api/config'),
+
+  register: (email, password, invitationCode) =>
+    request('/api/auth/register', {
+      method: 'POST',
+      body: { email, password, invitation_code: invitationCode },
+    }),
+
+  verifyEmail: (token) =>
+    request('/api/auth/verify-email', { method: 'POST', body: { token } }),
+
+  login: async (email, password) => {
+    const out = await request('/api/auth/login', {
+      method: 'POST',
+      body: { email, password },
+    });
+    setCsrfToken(out.csrfToken);
+    return out;
+  },
+
+  logout: async () => {
+    const out = await request('/api/auth/logout', { method: 'POST' });
+    setCsrfToken(null);
+    return out;
+  },
+
+  me: () => request('/api/auth/me'),
+  csrf: () => request('/api/auth/csrf'),
+  entitlements: () => request('/api/entitlements'),
+
+  upload: (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request('/api/uploads', { method: 'POST', body: form, isForm: true });
+  },
+
+  createJob: (uploadId, idempotencyKey) =>
+    request('/api/process', {
+      method: 'POST',
+      body: { upload_id: uploadId, idempotency_key: idempotencyKey },
+    }),
+
+  jobs: () => request('/api/jobs'),
+  status: (jobId) => request(`/api/status/${jobId}`),
+  cancel: (jobId) => request(`/api/jobs/${jobId}/cancel`, { method: 'POST' }),
+  deleteJob: (jobId) => request(`/api/jobs/${jobId}`, { method: 'DELETE' }),
+  clips: () => request('/api/clips'),
+};
+
+// Clips are not public URLs. Both of these hit an authenticated, ownership
+// checked endpoint and hand back a Blob URL, so the bytes never sit behind a
+// guessable path.
+async function fetchClipBlob(clipId, kind) {
+  const res = await fetch(`/api/clips/${clipId}/${kind}`, {
+    credentials: 'include',
+  });
+  if (!res.ok) throw new ApiError(res.status, 'download_failed', 'Could not fetch that clip.');
+  return URL.createObjectURL(await res.blob());
+}
+
+export const clipPreviewUrl = (clipId) => fetchClipBlob(clipId, 'preview');
+export const clipDownloadUrl = (clipId) => fetchClipBlob(clipId, 'download');
+export { ApiError };
