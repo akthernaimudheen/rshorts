@@ -6,6 +6,7 @@ Draining the worker is.
 """
 
 import os
+import sys
 from datetime import timedelta
 
 import pytest
@@ -353,3 +354,45 @@ def test_shutdown_flag_stops_the_loop_claiming_new_work(session, user):
 
 def test_shutdown_starts_unset():
     assert worker.Shutdown().requested is False
+
+
+def test_heartbeat_observes_cancellation_from_another_session(session, user):
+    """The worker session must see cancellation written by the API session."""
+    job = _job(session, user)
+    q.claim(session, worker="w1")
+    other = sessionmaker(bind=session.bind, expire_on_commit=False, future=True)()
+    try:
+        assert q.request_cancel(other, job_id=job.id, user_id=user.id)
+    finally:
+        other.close()
+    assert q.heartbeat(session, job_id=job.id) is False
+
+
+def test_pipeline_subprocess_renews_the_lease(session, user, monkeypatch):
+    job = _job(session, user)
+    q.claim(session, worker="w1")
+    before = session.get(dbmod.Job, job.id).heartbeat_at
+    monkeypatch.setattr(worker, "HEARTBEAT_SECONDS", 0)
+
+    result = worker.run_command_with_heartbeat(
+        session, job_id=job.id,
+        cmd=[sys.executable, "-c",
+             "import time; time.sleep(1.2); print('finished')"],
+        env=dict(os.environ), cwd=os.getcwd(), timeout=10)
+
+    session.refresh(job)
+    assert result.returncode == 0
+    assert result.stdout.strip() == "finished"
+    assert job.heartbeat_at >= before
+    assert job.status is dbmod.JobStatus.running
+
+
+def test_external_llm_is_off_without_a_provider(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert worker.llm_configured() is False
+
+
+def test_external_llm_is_on_with_an_explicit_provider_key(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "configured-for-test")
+    assert worker.llm_configured() is True

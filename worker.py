@@ -72,6 +72,17 @@ STAGE_PROGRESS = dict(STAGES)
 TERMINAL_STAGES = {"completed", "failed", "cancelled"}
 
 
+def llm_configured() -> bool:
+    """Is any external LLM provider configured?
+
+    Transcript text leaves the machine when one is, which is a disclosure
+    obligation, so the absence of a key must mean *off* rather than a default
+    provider quietly taking over.
+    """
+    return bool(os.environ.get("LLM_API_KEY", "").strip()
+                or os.environ.get("GEMINI_API_KEY", "").strip())
+
+
 class Cancelled(Exception):
     """Raised when the owner cancelled mid-flight. Not a failure."""
 
@@ -186,6 +197,62 @@ def validate_output(path: str, *, min_bytes: int = 50_000,
     return duration
 
 
+def _stop_process(proc: subprocess.Popen) -> None:
+    """Stop the pipeline and any ffmpeg children it started."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (AttributeError, ProcessLookupError, PermissionError, OSError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (AttributeError, ProcessLookupError, PermissionError, OSError):
+            proc.kill()
+        proc.wait(timeout=10)
+
+
+def run_command_with_heartbeat(db, *, job_id: str, cmd: list[str], env: dict,
+                               cwd: str, timeout: int) -> subprocess.CompletedProcess:
+    """Run the media pipeline while renewing its durable job lease.
+
+    ``subprocess.run`` can remain blocked for an hour-long encode. During that
+    time a second worker would reasonably conclude that the first worker died.
+    Polling also lets a cancellation written by the API stop the process tree
+    instead of waiting for the complete encode.
+    """
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env=env, cwd=cwd, start_new_session=True)
+    deadline = time.monotonic() + timeout
+    next_heartbeat = time.monotonic()
+
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            _stop_process(proc)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        try:
+            stdout, stderr = proc.communicate(
+                timeout=min(1.0, max(0.05, deadline - now)))
+            return subprocess.CompletedProcess(
+                cmd, proc.returncode, stdout=stdout, stderr=stderr)
+        except subprocess.TimeoutExpired:
+            check_cancelled(db, job_id)
+            if time.monotonic() >= next_heartbeat:
+                if not jobqueue.heartbeat(db, job_id=job_id):
+                    _stop_process(proc)
+                    raise Cancelled("cancelled by owner")
+                next_heartbeat = time.monotonic() + max(1, HEARTBEAT_SECONDS)
+        except BaseException:
+            _stop_process(proc)
+            raise
+
+
 # --------------------------------------------------------------------------- #
 # artifacts — idempotent
 # --------------------------------------------------------------------------- #
@@ -290,16 +357,25 @@ def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
         "-o", workdir,
         "--format", "vertical",
     ]
+
+    # External LLM use is optional and must be off when nothing is configured.
+    # Without a provider there is no moment picker, so rather than fail we
+    # convert the whole video instead of selecting highlights from it. This
+    # fallback is deliberately basic: one vertical clip without AI selection.
+    if not llm_configured():
+        cmd.append("--skip-analysis")
+        log.info("no LLM provider configured; converting without selection",
+                 extra={"job_id": job.id})
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
 
     check_cancelled(db, job.id)
     stage("selecting")
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
-                          cwd=os.path.dirname(os.path.abspath(__file__)),
-                          timeout=int(os.environ.get("WORKER_JOB_TIMEOUT",
-                                                     "5400")))
+    proc = run_command_with_heartbeat(
+        db, job_id=job.id, cmd=cmd, env=env,
+        cwd=os.path.dirname(os.path.abspath(__file__)),
+        timeout=int(os.environ.get("WORKER_JOB_TIMEOUT", "5400")))
     if proc.returncode != 0:
         tail = (proc.stdout or "")[-4000:] + (proc.stderr or "")[-2000:]
         raise RuntimeError(tail or "pipeline exited non-zero")
