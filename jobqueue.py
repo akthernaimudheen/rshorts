@@ -33,7 +33,7 @@ from datetime import timedelta
 
 from sqlalchemy import and_, func, or_, select, update
 
-from db import (Job, JobAttempt, JobStatus, TERMINAL_JOB_STATUSES, as_aware,
+from db import (JobKind, Job, JobAttempt, JobStatus, TERMINAL_JOB_STATUSES, as_aware,
                 utcnow)
 
 log = logging.getLogger("jobqueue")
@@ -89,6 +89,7 @@ def set_accepting_jobs(redis_client, accepting: bool) -> None:
 def enqueue(session, *, user_id: str, params: dict | None = None,
             source_asset_id: str | None = None,
             idempotency_key: str | None = None,
+            kind: JobKind = JobKind.clip,
             max_attempts: int = 3, redis_client=None) -> tuple[Job, bool]:
     """Create a queued job. Returns (job, created).
 
@@ -105,7 +106,7 @@ def enqueue(session, *, user_id: str, params: dict | None = None,
 
     job = Job(user_id=user_id, params=params, source_asset_id=source_asset_id,
               idempotency_key=idempotency_key, status=JobStatus.queued,
-              max_attempts=max_attempts)
+              kind=kind, max_attempts=max_attempts)
     session.add(job)
     session.flush()
 

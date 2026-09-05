@@ -138,6 +138,23 @@ class UserStatus(str, enum.Enum):
     deletion_requested = "deletion_requested"
 
 
+class JobKind(str, enum.Enum):
+    """What a job produces.
+
+    A discriminator column rather than a flag inside `params`, because the
+    worker routes on it and the queue filters on it: both want an indexed
+    column, and a JSON probe would make "how many faceless jobs are queued?"
+    a table scan.
+
+    `clip` is the default so every existing row keeps its meaning without a
+    data migration.
+    """
+
+    clip = "clip"            # long source -> short vertical clips
+    faceless = "faceless"    # topic -> narrated short, no source upload
+    ranking = "ranking"      # several sources -> one countdown
+
+
 class JobStatus(str, enum.Enum):
     """`queued -> claimed -> running -> (succeeded | failed | cancelled)`.
 
@@ -361,6 +378,9 @@ class Job(Base, TimestampMixin):
     id: Mapped[str] = _uuid_col(primary_key=True, default=uid)
     user_id: Mapped[str] = _uuid_col(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[JobKind] = mapped_column(
+        Enum(JobKind, name="job_kind"), default=JobKind.clip,
+        server_default=JobKind.clip.value, nullable=False, index=True)
     status: Mapped[JobStatus] = mapped_column(
         Enum(JobStatus, name="job_status"), default=JobStatus.queued,
         nullable=False)

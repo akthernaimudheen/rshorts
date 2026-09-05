@@ -109,6 +109,8 @@ BETA_ALLOWED_ROUTES = frozenset({
     "GET /api/status/{job_id}",
     "POST /api/jobs/{job_id}/cancel",
     "GET /api/jobs",
+    "POST /api/faceless/generate",
+    "GET /api/faceless/capability",
     "GET /api/clips",
     "GET /api/clips/{clip_id}/download",
     "GET /api/clips/{clip_id}/preview",
@@ -116,6 +118,34 @@ BETA_ALLOWED_ROUTES = frozenset({
 })
 
 # Documented reasons, surfaced in the handoff and in docs/BETA_SCOPE.md.
+# Features whose CODE is ready but whose DEPENDENCIES are not cleared for
+# commercial use. Kept separate from BETA_DISABLED_FEATURES (scope decisions)
+# and from provider configuration (operational), because these three unblock
+# in completely different ways: scope is a product call, providers are a
+# config change, and these need a lawyer or a different dependency.
+#
+# A feature listed here MUST refuse at the API boundary even when its code
+# path works and its providers are configured. Working code is not permission.
+LICENCE_BLOCKED_FEATURES = {
+    "faceless_video": {
+        "blocker": "Piper TTS is GPL-3.0-or-later, which is incompatible with "
+                   "closed commercial distribution. Its voice models are "
+                   "separately licensed (commonly CC BY 4.0 or CC BY-SA 4.0); "
+                   "share-alike would attach to every audio file a customer "
+                   "generates.",
+        "unblock": "Replace Piper with a TTS engine cleared for commercial "
+                   "use and confirm the licence of each voice model "
+                   "individually, or obtain a commercial Piper licence.",
+        "owner": "legal",
+    },
+}
+
+
+def licence_blocked(feature: str) -> dict | None:
+    """The blocker for a feature, or None when it is clear to ship."""
+    return LICENCE_BLOCKED_FEATURES.get(feature)
+
+
 BETA_DISABLED_FEATURES = {
     "arbitrary_url_ingestion": "Only canonical YouTube video pages are accepted; "
                                "other remote URLs stay blocked to prevent SSRF.",

@@ -42,7 +42,9 @@ def test_unknown_provider_is_not_configured():
 # the value must never escape
 # --------------------------------------------------------------------------- #
 
-SECRET = "gsk_thisIsTheActualSecretValue0123456789"
+# Prefixed FAKE so the committed-secret scanner recognises it as a
+# placeholder. A guard that flags its own fixtures gets disabled.
+SECRET = "gsk_FAKEthisIsNotARealValue0123456789abcd"
 
 
 def test_status_never_contains_the_value(monkeypatch):

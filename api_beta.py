@@ -30,6 +30,7 @@ from sqlalchemy import desc, select
 import accounts
 import api_security
 import entitlements
+import faceless_service
 import jobqueue
 import product_config
 import provider_config
@@ -39,7 +40,8 @@ from api_deps import (clear_session_cookie, get_db, owned_clip, owned_job,
                       owned_upload, require_admin, require_csrf, require_user,
                       set_session_cookie)
 from api_security import SafeError, check_rate_limit, client_ip
-from db import (Asset, AssetKind, Job, JobStatus, TERMINAL_JOB_STATUSES,
+from db import (Asset, AssetKind, Job, JobKind, JobStatus,
+                TERMINAL_JOB_STATUSES,
                 as_aware, utcnow)
 
 log = logging.getLogger("api.beta")
@@ -95,6 +97,13 @@ class YoutubeSourceBody(BaseModel):
     acknowledged: bool = False
 
 
+class FacelessBody(BaseModel):
+    topic: str = Field(min_length=1, max_length=400)
+    beats: int = Field(default=5, ge=3, le=8)
+    voice: str = Field(default="amy", max_length=40)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
 class ProcessBody(BaseModel):
     upload_id: str
     target_clips: int = Field(default=3, ge=1, le=10)
@@ -116,6 +125,7 @@ def _user_json(user):
 def _job_json(job: Job):
     return {
         "id": job.id,
+        "kind": getattr(job, "kind", None).value if getattr(job, "kind", None) else "clip",
         "status": job.status.value,
         "progress": job.progress,
         "stage": job.stage,
@@ -542,6 +552,82 @@ def delete_job(job_id: str, request: Request, user=Depends(require_user),
     db.delete(job)
     db.commit()
     return {"ok": True, "assetsDeleted": len(assets), "bytesFreed": freed}
+
+
+# --------------------------------------------------------------------------- #
+# faceless video — topic in, narrated short out
+# --------------------------------------------------------------------------- #
+
+@router.get("/api/faceless/capability")
+def faceless_capability(user=Depends(require_user)):
+    """What this tool can do with the providers currently configured.
+
+    Returned before the user commits, so the UI can say "visuals will be
+    placeholder cards" up front rather than explaining it after a credit has
+    been spent."""
+    return faceless_service.describe_capability()
+
+
+@router.post("/api/faceless/generate")
+def faceless_generate(body: FacelessBody, request: Request,
+                      user=Depends(require_user), _csrf=Depends(require_csrf),
+                      db=Depends(get_db)):
+    """Same ordered sequence as clip generation: validate, check limits,
+    reserve atomically, create the durable job, respond idempotently.
+
+    The only difference is that there is no source upload to own - the input
+    is a topic - so the ownership question is answered by the session alone.
+    """
+    check_rate_limit("job_create", user.id)
+
+    if not jobqueue.accepting_jobs():
+        raise SafeError(503, "New jobs are paused. Try again shortly.",
+                        code="intake_paused")
+
+    # 1. validate everything that can be rejected before charging
+    try:
+        clean = faceless_service.validate_request(
+            topic=body.topic, beats=body.beats, voice=body.voice)
+    except faceless_service.FacelessError as exc:
+        raise SafeError(400, str(exc), code="invalid_request")
+
+    # Idempotency before reservation: a replayed request must not re-reserve.
+    if body.idempotency_key:
+        existing = db.execute(
+            select(Job).where(Job.user_id == user.id,
+                              Job.idempotency_key == body.idempotency_key)
+        ).scalar_one_or_none()
+        if existing is not None:
+            return {"job": _job_json(existing), "created": False}
+
+    # 2. account limits
+    try:
+        entitlements.check_concurrent_jobs(db, user.id)
+    except entitlements.LimitExceeded as exc:
+        raise SafeError(429, str(exc), code="concurrency_limit")
+
+    # 3+4. reserve and create in one transaction
+    cost = faceless_service.credits_for(clean["beats"])
+    try:
+        job, created = jobqueue.enqueue(
+            db, user_id=user.id, kind=JobKind.faceless,
+            idempotency_key=body.idempotency_key,
+            params={"topic": clean["topic"], "beats": clean["beats"],
+                    "voice": clean["voice"]})
+        entitlements.reserve(db, user_id=user.id, job_id=job.id, credits=cost)
+    except entitlements.InsufficientCredits as exc:
+        db.rollback()
+        raise SafeError(402, f"Not enough credits: this needs {exc.required}, "
+                             f"you have {exc.available}.",
+                        code="insufficient_credits")
+
+    accounts.audit(db, action="faceless.created", actor_user_id=user.id,
+                   subject_user_id=user.id, object_type="job",
+                   object_id=job.id, detail={"credits": cost,
+                                             "beats": clean["beats"]},
+                   ip=client_ip(request))
+    db.commit()
+    return {"job": _job_json(job), "created": created, "creditsReserved": cost}
 
 
 # --------------------------------------------------------------------------- #

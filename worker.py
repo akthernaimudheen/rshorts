@@ -46,7 +46,8 @@ import jobqueue
 import provider_config
 import source_urls
 import storage
-from db import (Asset, AssetKind, Job, JobStatus, SessionLocal, User, utcnow)
+from db import (Asset, AssetKind, Job, JobKind, JobStatus, SessionLocal,
+                User, utcnow)
 
 # Load .env exactly as app.py and main.py do. Without this the worker reads
 # a bare environment: llm_configured() is always False, every job silently
@@ -282,7 +283,8 @@ def artifact_key(job_id: str, index: int) -> str:
 
 def attach_clip(db, *, job: Job, index: int, source_path: str,
                 display_name: str, duration: float,
-                retention_hours: int | None = None) -> Asset:
+                retention_hours: int | None = None,
+                meta: dict | None = None) -> Asset:
     """Promote a validated render into private storage and record it.
 
     Idempotent on (job, index): if the row already exists the render is
@@ -305,7 +307,7 @@ def attach_clip(db, *, job: Job, index: int, source_path: str,
         content_type="video/mp4", size_bytes=stored.size_bytes,
         duration_seconds=duration, completed_at=utcnow(),
         expires_at=utcnow() + timedelta(hours=hours),
-        meta={"index": index})
+        meta={"index": index, **(meta or {})})
     db.add(asset)
     db.commit()
     return asset
@@ -504,18 +506,45 @@ def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
 # one job
 # --------------------------------------------------------------------------- #
 
+def dispatch_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
+    """Route a job to the pipeline for its kind.
+
+    Every kind returns the same shape - [{path, name, duration, meta?}] - so
+    everything after this point (validation, promotion to private storage,
+    credit settlement, retention) is identical regardless of which tool
+    produced the file. That uniformity is the whole point of the discriminator:
+    a new tool inherits the guarantees instead of reimplementing them.
+    """
+    kind = getattr(job, "kind", None) or JobKind.clip
+
+    if kind is JobKind.faceless:
+        import faceless_service
+        return faceless_service.run(
+            db, job, workdir, on_stage=on_stage,
+            check_cancelled=lambda: check_cancelled(db, job.id))
+
+    if kind is JobKind.ranking:
+        import ranking_service
+        return ranking_service.run(
+            db, job, workdir, on_stage=on_stage,
+            check_cancelled=lambda: check_cancelled(db, job.id))
+
+    return run_pipeline(db, job, workdir, on_stage=on_stage)
+
+
 def process_job(db, job: Job, *, redis_client=None) -> str:
     """Run one claimed job to a terminal state. Returns the final status."""
     workdir = tempfile.mkdtemp(prefix=f"job-{job.id[:8]}-")
     started = time.time()
     try:
-        clips = run_pipeline(db, job, workdir,
-                             on_stage=lambda s: set_stage(db, job.id, s))
+        clips = dispatch_pipeline(db, job, workdir,
+                                  on_stage=lambda s: set_stage(db, job.id, s))
 
         set_stage(db, job.id, "storing")
         for i, clip in enumerate(clips):
             attach_clip(db, job=job, index=i, source_path=clip["path"],
-                        display_name=clip["name"], duration=clip["duration"])
+                        display_name=clip["name"], duration=clip["duration"],
+                        meta=clip.get("meta"))
 
         jobqueue.succeed(db, job_id=job.id)
         # Exactly once: commit_for_job is a no-op on an already-settled

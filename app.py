@@ -6176,12 +6176,18 @@ class FacelessRequest(BaseModel):
     music: bool = True
 
 
-@app.get("/api/faceless/voices")
+# PHASE 4: route registration removed. api_beta.py owns this path with
+# authentication, CSRF, credits and owner-scoped access. The function
+# below is kept only so its pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.get("/api/faceless/voices")
 async def faceless_voices():
     return {"voices": list(faceless_local.VOICES.keys())}
 
 
-@app.post("/api/faceless/generate")
+# PHASE 4: route registration removed. api_beta.py owns this path with
+# authentication, CSRF, credits and owner-scoped access. The function
+# below is kept only so its pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.post("/api/faceless/generate")
 async def faceless_generate(req: FacelessRequest, request: Request):
     """Kick off a faceless-video job. Returns job_id for polling."""
     if not (llm_backend.active() and not BILLING_ENABLED) and not await resolve_gemini(request):
@@ -6236,7 +6242,10 @@ async def faceless_generate(req: FacelessRequest, request: Request):
     return {"job_id": job_id, "status": "processing"}
 
 
-@app.get("/api/faceless/status/{job_id}")
+# PHASE 4: route registration removed. api_beta.py owns this path with
+# authentication, CSRF, credits and owner-scoped access. The function
+# below is kept only so its pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.get("/api/faceless/status/{job_id}")
 async def faceless_status(job_id: str, request: Request):
     job = faceless_jobs.get(job_id)
     if not job:
@@ -6262,7 +6271,10 @@ class RankingRequest(BaseModel):
     music: bool = True
 
 
-@app.post("/api/ranking/generate")
+# PHASE 4: route registration removed. api_beta.py owns this path with
+# authentication, CSRF, credits and owner-scoped access. The function
+# below is kept only so its pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.post("/api/ranking/generate")
 async def ranking_generate(req: RankingRequest, request: Request):
     if not (llm_backend.active() and not BILLING_ENABLED) and not await resolve_gemini(request):
         raise gemini_missing_error()
@@ -6313,7 +6325,10 @@ async def ranking_generate(req: RankingRequest, request: Request):
     return {"job_id": job_id, "status": "processing"}
 
 
-@app.get("/api/ranking/status/{job_id}")
+# PHASE 4: route registration removed. api_beta.py owns this path with
+# authentication, CSRF, credits and owner-scoped access. The function
+# below is kept only so its pipeline helpers stay importable; it is no
+# longer reachable over HTTP. Was: @app.get("/api/ranking/status/{job_id}")
 async def ranking_status(job_id: str, request: Request):
     job = ranking_jobs.get(job_id)
     if not job:

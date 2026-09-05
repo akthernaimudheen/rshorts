@@ -434,7 +434,7 @@ def test_no_in_memory_job_dict_backs_the_beta_routes(env):
 # --------------------------------------------------------------------------- #
 
 DISABLED = [
-    ("POST", "/api/faceless/generate"), ("POST", "/api/ranking/generate"),
+    ("POST", "/api/ranking/generate"),
     ("POST", "/api/saasshorts/generate"), ("POST", "/api/social/post"),
     ("GET", "/gallery"), ("POST", "/api/thumbnail/generate"),
     ("POST", "/api/render"), ("POST", "/api/translate"),
