@@ -95,6 +95,9 @@ export const api = {
   me: () => request('/api/auth/me'),
   csrf: () => request('/api/auth/csrf'),
   entitlements: () => request('/api/entitlements'),
+  toolCapability: (kind) => request(`/api/${kind}/capability`),
+  createTool: (kind, body) => request(`/api/${kind}/generate`, { method: 'POST', body }),
+  resetOwnCredits: () => request('/api/admin/credits/reset-self', { method: 'POST' }),
 
   upload: (file) => {
     const form = new FormData();

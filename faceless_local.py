@@ -45,6 +45,32 @@ MUSIC_DIR = os.path.join(REPO_DIR, "assets", "music")
 FPS = 30
 W, H = 1080, 1920
 
+# Faceless narration needs a quiet caption treatment. Keep the clip generator's
+# animated preset unchanged; only colour changes within a faceless phrase.
+FACELESS_CAPTION_STYLE = {
+    **_subs.AUTO_CAPTION_STYLE,
+    "font_name": "DejaVu Sans",
+    "font_size": 18,
+    "border_width": 1,
+    "highlight_color": "#F4D77A",
+    "effect": "none",
+    "uppercase": False,
+    "max_chars": 30,
+    "max_duration": 2.4,
+}
+
+# The new delivery is opt-in until the creator approves a sample. Ranking keeps
+# the existing timing contract, including its minimum video-slot durations.
+VOICE_DELIVERIES = {
+    "standard": {"length_scale": 1.0, "sentence_silence": 0.2, "pause": 0.35},
+    "calm": {"length_scale": 1.06, "sentence_silence": 0.16, "pause": 0.18},
+}
+
+
+def faceless_audio_args():
+    """Use one explicit delivery format after loudness normalisation."""
+    return [*audio_encode_args(), "-ar", "48000", "-b:a", "128k"]
+
 # Bundled Piper voices (name -> onnx filename). Add more by dropping the
 # <voice>.onnx + <voice>.onnx.json pair into assets/piper_voices/.
 VOICES = {
@@ -108,31 +134,43 @@ def _probe_duration(path: str) -> float:
         return 0.0
 
 
-def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print):
+def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
+                *, minimum_durations: list[float] | None = None,
+                delivery: str = "standard"):
     """One Piper wav per beat + a concatenated vo.wav. Returns (vo_path, per_beat_seconds)."""
-    model = os.path.join(VOICES_DIR, VOICES.get(voice, VOICES["amy"]))
-    if not os.path.isfile(model):
-        raise FileNotFoundError(
-            f"Piper voice missing: {model}. Download the <voice>.onnx + .onnx.json "
-            f"pair from huggingface.co/rhasspy/piper-voices into {VOICES_DIR}.")
+    import voice_config
+    if delivery not in VOICE_DELIVERIES:
+        raise ValueError("Unknown narration delivery")
+    settings = VOICE_DELIVERIES[delivery]
+    refusal = voice_config.voice_refusal(voice)
+    if refusal:
+        raise RuntimeError(f"Narration unavailable: {refusal}")
+    model, config = voice_config.model_files(voice)
 
     use_cuda = os.environ.get("PIPER_CUDA", "").strip() == "1"
     wavs, durations = [], []
     for i, beat in enumerate(beats):
         wav = os.path.join(out_dir, f"vo_{i:02d}.wav")
-        cmd = ["piper", "-m", model, "-f", wav]
+        cmd = [voice_config.executable(), "-m", model, "--config", config, "-f", wav]
+        if delivery != "standard":
+            cmd += ["--length-scale", str(settings["length_scale"]),
+                    "--sentence-silence", str(settings["sentence_silence"])]
         if use_cuda:
             cmd.append("--cuda")
         proc = subprocess.run(cmd, input=beat.narration, text=True,
-                              capture_output=True)
+                              capture_output=True, timeout=180)
         if proc.returncode != 0 or not os.path.isfile(wav):
             raise RuntimeError(f"Piper failed on beat {i}: {proc.stderr[:300]}")
-        d = _probe_duration(wav)
+        spoken_duration = _probe_duration(wav)
+        if spoken_duration <= 0:
+            raise RuntimeError("Piper failed: narration produced no audio")
         # A hair of breathing room after each beat so cuts don't clip the tail.
         pad = os.path.join(out_dir, f"vo_{i:02d}_p.wav")
+        minimum = minimum_durations[i] if minimum_durations is not None else 0
+        padding = max(settings["pause"], minimum - spoken_duration)
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", wav,
-             "-af", "apad=pad_dur=0.35", pad], check=True)
+             "-af", f"apad=pad_dur={padding:.4f}", pad], check=True)
         wavs.append(pad)
         durations.append(_probe_duration(pad))
         log(f"   🎙️ beat {i+1}: {durations[-1]:.1f}s")
@@ -319,18 +357,18 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
              "[1:a]apad[vo];[2:a][vo]sidechaincompress=threshold=0.03:ratio=6:"
              "attack=20:release=300[duck];[vo][duck]amix=inputs=2:duration=first[a]",
              "-map", "0:v", "-map", "[a]", "-shortest",
-             *audio_encode_args(), "-c:v", "copy", voiced], check=True)
+             *faceless_audio_args(), "-c:v", "copy", voiced], check=True)
     else:
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", silent, "-i", vo_wav,
              "-map", "0:v", "-map", "1:a", "-shortest",
-             *audio_encode_args(), "-c:v", "copy", voiced], check=True)
+             *faceless_audio_args(), "-c:v", "copy", voiced], check=True)
 
     # Captions: whisper the finished voiceover, then reuse the clip pipeline's
     # karaoke ASS + burn.
     log("   💬 timing captions...")
     transcript = transcribe_backends.transcribe_media(vo_wav)
-    style = _subs.AUTO_CAPTION_STYLE
+    style = FACELESS_CAPTION_STYLE
     ass = os.path.join(out_dir, "captions.ass")
     final = os.path.join(out_dir, f"{_slug(script.title)}.mp4")
     made = _subs.generate_ass(
@@ -350,7 +388,7 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
     else:
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", voiced,
-             *video_encode_args(QUALITY), *audio_encode_args(),
+             *video_encode_args(QUALITY), *faceless_audio_args(),
              *METADATA_SCRUB, "-movflags", "+faststart", final], check=True)
     log(f"✅ {final}")
     return final

@@ -95,8 +95,8 @@ def test_capability_says_narration_is_off_and_why():
     """A silent countdown should be expected, not a surprise."""
     cap = rs.describe_capability()
     assert cap["narration"]["available"] is False
-    assert cap["narration"]["reason"] == "licence"
-    assert "licence" in cap["narration"]["detail"].lower()
+    assert cap["narration"]["defaultOn"] is False
+    assert "switched off" in cap["narration"]["voices"][0]["reason"]
 
 
 def test_the_tool_itself_is_available(monkeypatch):
@@ -114,10 +114,9 @@ def test_validation_records_narration_off(monkeypatch):
 def test_worker_will_not_narrate_even_if_params_say_so(monkeypatch):
     """A job row can outlive the policy that created it, and params are
     persisted data. The worker re-checks rather than trusting them."""
-    import inspect
-    source = inspect.getsource(rs.run)
-    assert "narration_blocker() is None" in source, \
-        "run() must re-check the licence gate, not trust stored params"
+    from types import SimpleNamespace
+    with pytest.raises(rs.RankingError, match="Narration unavailable"):
+        rs.run(None, SimpleNamespace(params={"urls": [A, B], "narration": True}), "/unused")
 
 
 def test_ranking_pipeline_accepts_narrate_false():
@@ -263,4 +262,4 @@ def test_worker_routes_ranking_jobs_to_the_ranking_service():
 
     import worker
     source = inspect.getsource(worker.dispatch_pipeline)
-    assert "JobKind.ranking" in source and "ranking_service" in source
+    assert "JobKind.ranking" in source and "run_tool_pipeline" in source

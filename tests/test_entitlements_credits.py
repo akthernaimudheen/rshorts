@@ -226,3 +226,37 @@ def test_storage_limit_enforced(session, user):
 
 def test_summary_never_advertises_active_billing(session, user):
     assert ent.summary(session, user.id)["billingActive"] is False
+@pytest.mark.parametrize("status,expected_released,expected_used", [
+    (db.JobStatus.failed, 1, 0),
+    (db.JobStatus.cancelled, 1, 0),
+    (db.JobStatus.succeeded, 0, 4),
+    (db.JobStatus.queued, 0, 0),
+    (db.JobStatus.running, 0, 0),
+])
+def test_reset_settles_only_finished_jobs(session, user, status, expected_released, expected_used):
+    ent.grant_credits(session, user_id=user.id, credits=10, reason="test")
+    job = _job(session, user)
+    ent.reserve(session, user_id=user.id, job_id=job.id, credits=4)
+    job.status = status
+    session.flush()
+    result = ent.reset_account(session, user_id=user.id, target_credits=20, reason="test")
+    session.commit()
+    assert result["released"] == expected_released
+    assert result["balance"] == 20
+    assert ent.summary(session, user.id)["creditsUsed"] == expected_used
+    if status in (db.JobStatus.running, db.JobStatus.queued):
+        assert ent.summary(session, user.id)["creditsHeld"] == 4
+        assert job.status == status
+    replay = ent.reset_account(session, user_id=user.id, target_credits=20, reason="test")
+    assert replay["granted"] == 0 and replay["released"] == 0
+
+
+def test_reset_does_not_reduce_existing_balance(session, user):
+    ent.grant_credits(session, user_id=user.id, credits=395, reason="test")
+    result = ent.reset_account(session, user_id=user.id, target_credits=200, reason="test")
+    assert result == {"granted": 0, "released": 0, "balance": 395}
+
+
+def test_reset_refuses_unknown_account(session):
+    with pytest.raises(ValueError, match="account not found"):
+        ent.reset_account(session, user_id="missing", target_credits=200, reason="test")

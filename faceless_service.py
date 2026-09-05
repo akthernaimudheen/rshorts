@@ -32,6 +32,8 @@ import shutil
 import entitlements
 import product_config
 import provider_config
+import voice_config
+import job_errors
 import storage
 from db import JobKind
 
@@ -90,11 +92,13 @@ def credits_for(beats: int) -> int:
 
 
 def licence_blocker() -> dict | None:
-    """Why this tool cannot be sold yet, if it cannot.
+    """Why this tool cannot be SOLD, if it cannot.
 
-    Checked separately from provider configuration because the two unblock
-    differently: a missing key is a config change, this needs a different
-    dependency or a licence."""
+    Distinct from whether it can RUN. Amy is enabled for private testing, so
+    the tool runs; its voice is still commercially unverified, so the blocker
+    stays recorded and the interface keeps saying so. Conflating "usable in a
+    private beta" with "cleared to sell" is the mistake this separation
+    exists to prevent."""
     return product_config.licence_blocked("faceless_video")
 
 
@@ -103,21 +107,27 @@ def describe_capability() -> dict:
 
     Surfaced to the client so the UI can be honest before the user spends a
     credit, rather than explaining afterwards."""
-    blocker = licence_blocker()
-    if blocker:
-        return {
-            "available": False,
-            "reason": "licence",
-            "detail": blocker["blocker"],
-            "voices": [], "stockFootage": False,
-            "creditsPerBeat": CREDITS_PER_BEAT,
-            "minBeats": MIN_BEATS, "maxBeats": MAX_BEATS,
-        }
+    voices = voice_config.catalogue()
+    usable = [v for v in voices if v["available"]]
+    script_ok = provider_config.feature_available("moment_selection")
+
+    reason = None
+    if not usable:
+        reason = "voice"
+    elif not script_ok:
+        reason = "provider"
+
     return {
-        "available": provider_config.feature_available("moment_selection"),
-        "reason": None,
+        "available": bool(usable) and script_ok,
+        "reason": reason,
+        # Present even when unusable, so the interface can say WHY rather
+        # than showing an empty dropdown.
+        "voices": voices,
+        "defaultVoice": voice_config.default_voice(),
         "stockFootage": provider_config.feature_available("stock_footage"),
-        "voices": available_voices(),
+        # Recorded, not hidden: the tool runs in the private beta but its
+        # voice is not cleared for commercial use.
+        "commercialBlocker": (licence_blocker() or {}).get("blocker"),
         "creditsPerBeat": CREDITS_PER_BEAT,
         "minBeats": MIN_BEATS,
         "maxBeats": MAX_BEATS,
@@ -125,46 +135,30 @@ def describe_capability() -> dict:
 
 
 def available_voices() -> list:
-    """Only voices whose model files are actually present.
+    """Voices that may actually be used right now.
 
-    Offering a voice whose .onnx was never downloaded produces a job that
-    fails after the credits are reserved."""
-    try:
-        import faceless_local
-    except Exception:
-        return []
-    out = []
-    for name, filename in getattr(faceless_local, "VOICES", {}).items():
-        path = os.path.join(faceless_local.VOICES_DIR, filename)
-        if os.path.isfile(path):
-            out.append(name)
-    return out
+    Delegates to voice_config so exactly one module decides. A model file on
+    disk is necessary but not sufficient: possessing the weights is not
+    permission to use them."""
+    return voice_config.available_voices()
 
 
 def validate_request(*, topic: str, beats, voice: str) -> dict:
     """Everything that can be rejected before a credit is reserved.
 
-    The licence check is first and unconditional. A dependency that is not
-    cleared for commercial use must refuse even when the code works and the
-    providers are configured - otherwise "temporarily disabled" quietly
-    becomes "shipped" the day someone sets an API key.
+    Check the provider and selected voice's environment, model and executable
+    before creating a job or reserving credits.
     """
-    blocker = licence_blocker()
-    if blocker:
-        raise FacelessError(
-            "Faceless Video is not available in this beta. "
-            "It is pending a dependency licence review.")
-
     if not provider_config.feature_available("moment_selection"):
         raise FacelessError(
             "Script generation is unavailable right now. Please try later.")
 
-    voices = available_voices()
-    if not voices:
-        raise FacelessError(
-            "No narration voice is installed. Please try later.")
-    if voice not in voices:
-        raise FacelessError(f"Choose one of: {', '.join(voices)}.")
+    # The voice gate carries its own reason, so a tester is told to set
+    # PIPER_ENABLED rather than just "unavailable". In production with an
+    # unverified voice this refuses regardless of any other setting.
+    refusal = voice_config.voice_refusal(voice)
+    if refusal:
+        raise FacelessError(refusal)
 
     return {"topic": clean_topic(topic), "beats": clamp_beats(beats),
             "voice": voice}
@@ -193,6 +187,9 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     stage("validating")
     if not topic:
         raise FacelessError("This job has no topic.")
+    refusal = voice_config.voice_refusal(voice)
+    if refusal:
+        raise FacelessError(f"Narration unavailable: {refusal}")
 
     stage("selecting")            # script generation
     script = faceless_local.write_script(topic, beats, log=_relay(stage))
@@ -225,6 +222,8 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         "duration": sum(durations),
         "meta": {"title": script.title, "hook": script.hook,
                  "topic": topic, "beats": len(script.beats),
+                 "narrated": True, "voice": voice,
+                 "voiceCommercialStatus": voice_config.VOICES[voice]["commercial_status"],
                  # Recorded so the UI can say the visuals are placeholders
                  # rather than letting the customer wonder.
                  "stockFootage": provider_config.feature_available(
@@ -238,7 +237,7 @@ def _relay(stage):
     Rather than re-plumb the legacy module, swallow its text into the log and
     let the caller drive stages explicitly."""
     def _log(message):
-        log.info("faceless: %s", str(message)[:200])
+        log.info("faceless: %s", job_errors.redact(str(message))[:200])
     return _log
 
 

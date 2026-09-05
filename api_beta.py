@@ -87,6 +87,12 @@ class InviteBody(BaseModel):
     initial_credits: int = Field(default=0, ge=0, le=100_000)
 
 
+class CreditResetBody(BaseModel):
+    user_id: str
+    target_credits: int = Field(default=200, ge=0, le=100_000)
+    reason: str = Field(default="beta test reset", max_length=200)
+
+
 class GrantBody(BaseModel):
     user_id: str
     credits: int = Field(gt=0, le=100_000)
@@ -108,6 +114,8 @@ class FacelessBody(BaseModel):
 class RankingBody(BaseModel):
     urls: list[str] = Field(min_length=2, max_length=6)
     criterion: str = Field(min_length=1, max_length=200)
+    narrate: bool = False
+    voice: str | None = Field(default=None, max_length=40)
     idempotency_key: str | None = Field(default=None, max_length=120)
 
 
@@ -157,6 +165,8 @@ def _clip_json(clip: Asset):
         "durationSeconds": clip.duration_seconds,
         "title": meta.get("title"),
         "score": meta.get("score"),
+        "narrated": bool(meta.get("narrated")),
+        "voiceCommercialStatus": meta.get("voiceCommercialStatus"),
         "expiresAt": (as_aware(clip.expires_at).isoformat()
                       if clip.expires_at else None),
         # Deliberately NOT a file URL. Clips are reachable only through the
@@ -643,8 +653,7 @@ def faceless_generate(body: FacelessBody, request: Request,
 
 @router.get("/api/ranking/capability")
 def ranking_capability(user=Depends(require_user)):
-    """States plainly that narration is off and why, so the customer is not
-    surprised by a silent countdown."""
+    """Expose optional narration availability before a user spends credits."""
     return ranking_service.describe_capability()
 
 
@@ -665,8 +674,9 @@ def ranking_generate(body: RankingBody, request: Request,
                         code="intake_paused")
 
     try:
-        clean = ranking_service.validate_request(urls=body.urls,
-                                                 criterion=body.criterion)
+        clean = ranking_service.validate_request(
+            urls=body.urls, criterion=body.criterion,
+            narrate=body.narrate, voice=body.voice)
     except ranking_service.RankingError as exc:
         raise SafeError(400, str(exc), code="invalid_request")
 
@@ -815,6 +825,45 @@ def grant_credits(body: GrantBody, admin=Depends(require_admin),
                    detail={"credits": body.credits, "reason": body.reason})
     db.commit()
     return {"ok": True, "balance": entitlements.balance(db, body.user_id)}
+
+
+@router.post("/api/admin/credits/reset")
+def reset_credits(body: CreditResetBody, admin=Depends(require_admin),
+                  _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Make a test account usable again in one action.
+
+    Releases holds left behind by jobs that will never finish, then tops the
+    balance up to the target. Only grants, never revokes: usage history is
+    what a future invoice is built from.
+    """
+    try:
+        result = entitlements.reset_account(
+            db, user_id=body.user_id, target_credits=body.target_credits,
+            reason=body.reason, granted_by=admin.id)
+    except ValueError:
+        raise SafeError(404, "Account not found.", code="not_found")
+    accounts.audit(db, action="credits.reset", actor_user_id=admin.id,
+                   subject_user_id=body.user_id, detail=result)
+    db.commit()
+    return result
+
+
+@router.post("/api/admin/credits/reset-self")
+def reset_own_credits(request: Request, admin=Depends(require_admin),
+                      _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """The one-click version for the operator's own account.
+
+    Same operation scoped to the caller, so the premium interface can offer a
+    button without the operator pasting their own user id.
+    """
+    result = entitlements.reset_account(
+        db, user_id=admin.id, target_credits=200,
+        reason="operator self reset", granted_by=admin.id)
+    accounts.audit(db, action="credits.reset_self", actor_user_id=admin.id,
+                   subject_user_id=admin.id, detail=result,
+                   ip=client_ip(request))
+    db.commit()
+    return result
 
 
 @router.get("/api/admin/users")

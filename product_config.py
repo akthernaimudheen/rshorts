@@ -29,9 +29,8 @@ import os
 # Brand
 # --------------------------------------------------------------------------- #
 
-# Deliberately bracketed so an unreplaced placeholder is obvious in any UI,
-# email or page it reaches, and greppable in CI.
-PRODUCT_NAME = os.environ.get("PRODUCT_NAME", "[NEW_PRODUCT_NAME]")
+# Product name selected by the owner. The legal identity remains unconfigured.
+PRODUCT_NAME = os.environ.get("PRODUCT_NAME", "rshorts")
 LEGAL_OPERATOR_NAME = os.environ.get("LEGAL_OPERATOR_NAME", "[LEGAL_OPERATOR_NAME]")
 PRODUCT_DOMAIN = os.environ.get("PRODUCT_DOMAIN", "[PRODUCT_DOMAIN]")
 SUPPORT_EMAIL = os.environ.get("SUPPORT_EMAIL", "[SUPPORT_EMAIL]")
@@ -91,6 +90,8 @@ BETA_ALLOWED_ROUTES = frozenset({
 
     # admin credit grants + operator controls
     "POST /api/admin/credits/grant",
+    "POST /api/admin/credits/reset",
+    "POST /api/admin/credits/reset-self",
     "GET  /api/admin/users",
     "POST /api/admin/kill-switch",
     "GET  /api/admin/kill-switch",
@@ -148,14 +149,13 @@ LICENCE_BLOCKED_FEATURES = {
         "owner": "product + legal + billing",
     },
     "faceless_video": {
-        "blocker": "Piper TTS is GPL-3.0-or-later, which is incompatible with "
-                   "closed commercial distribution. Its voice models are "
-                   "separately licensed (commonly CC BY 4.0 or CC BY-SA 4.0); "
-                   "share-alike would attach to every audio file a customer "
-                   "generates.",
-        "unblock": "Replace Piper with a TTS engine cleared for commercial "
-                   "use and confirm the licence of each voice model "
-                   "individually, or obtain a commercial Piper licence.",
+        "blocker": "Amy's commercial status is unverified. Review the exact "
+                   "Piper engine version (including GPL obligations where applicable), "
+                   "voice model, referenced dataset terms and intended output use. "
+                   "A separate executable does not itself settle licensing.",
+        "unblock": "Record a review of the engine, Amy model card and referenced "
+                   "terms for the intended deployment, or select a cleared replacement. "
+                   "Private-test availability is not commercial clearance.",
         "owner": "legal",
     },
 }
@@ -173,9 +173,9 @@ BETA_DISABLED_FEATURES = {
     "ai_spokesperson": "Out of beta scope (upstream saasshorts); needs "
                        "third-party model licensing review.",
     "public_gallery": "Beta has no public file URLs or public pages.",
-    "faceless_video": "Secondary mode. Depends on Piper voice models and "
-                      "stock-media provider terms that are not cleared, and "
-                      "does not yet use the durable job store.",
+    "faceless_video": "Available only through the protected worker when its "
+                      "voice and provider gates pass. Amy remains commercially "
+                      "unverified and is restricted to explicitly enabled private tests.",
     "thumbnail_studio": "Out of beta scope; depends on image-generation terms.",
     "clip_editing_suite": "Re-render / reframe / hooks / effects / translate are "
                           "deferred until they run through the durable job "

@@ -37,8 +37,9 @@ def test_capability_reports_the_licence_reason_not_a_vague_outage():
     """A user told 'temporarily unavailable' will retry forever."""
     cap = fs.describe_capability()
     assert cap["available"] is False
-    assert cap["reason"] == "licence"
-    assert "GPL" in cap["detail"]
+    assert cap["reason"] == "voice"
+    assert "switched off" in cap["voices"][0]["reason"]
+    assert cap["voices"][0]["commercialStatus"] == "unverified"
 
 
 def test_validation_refuses_even_with_every_provider_configured(monkeypatch):
@@ -48,7 +49,7 @@ def test_validation_refuses_even_with_every_provider_configured(monkeypatch):
         monkeypatch.setenv(var, "configured")
     with pytest.raises(fs.FacelessError) as exc:
         fs.validate_request(topic="why the sky is blue", beats=5, voice="amy")
-    assert "licence review" in str(exc.value)
+    assert "switched off" in str(exc.value)
 
 
 def test_the_gate_lives_in_config_not_in_a_docstring():
@@ -183,7 +184,7 @@ def test_generate_refuses_and_charges_nothing(env):
 def test_capability_endpoint_tells_a_signed_in_user_why(env):
     client = _signup(env)
     body = client.get("/api/faceless/capability").json()
-    assert body["available"] is False and body["reason"] == "licence"
+    assert body["available"] is False and body["reason"] == "voice"
 
 
 # --------------------------------------------------------------------------- #
@@ -222,4 +223,47 @@ def test_worker_routes_faceless_jobs_to_the_faceless_service():
     import worker
     source = inspect.getsource(worker.dispatch_pipeline)
     assert "JobKind.faceless" in source
-    assert "faceless_service" in source
+    assert "run_tool_pipeline" in source
+
+
+def test_private_amy_request_is_durable_and_idempotent(env, monkeypatch):
+    import voice_config
+    monkeypatch.setenv("LLM_API_KEY", "configured")
+    monkeypatch.setattr(voice_config, "voice_refusal", lambda voice: None)
+    client = _signup(env)
+    body = {"topic": "Sunset", "beats": 3, "voice": "amy", "idempotency_key": "faceless-once"}
+    first = client.post("/api/faceless/generate", json=body)
+    assert first.status_code == 200
+    again = client.post("/api/faceless/generate", json=body)
+    assert again.json()["created"] is False
+    with env["Maker"]() as session:
+        assert session.query(dbmod.Job).count() == 1
+        assert session.query(dbmod.CreditReservation).one().credits == 3
+        assert session.query(dbmod.Job).one().params["voice"] == "amy"
+
+
+def test_credit_reset_cannot_shadow_password_reset_schema():
+    import api_beta
+    assert set(api_beta.ResetBody.model_fields) == {"token", "new_password"}
+    assert "target_credits" in api_beta.CreditResetBody.model_fields
+
+
+def test_member_cannot_reset_credits(env):
+    client = _signup(env)
+    assert client.post("/api/admin/credits/reset-self").status_code == 403
+    assert client.post("/api/admin/credits/reset", json={"user_id": "anything"}).status_code == 403
+
+
+def test_admin_reset_requires_csrf_and_handles_unknown_user(env):
+    with env["Maker"]() as session:
+        accounts.bootstrap_admin(session, email="admin@example.com", password=GOOD_PASSWORD)
+        session.commit()
+    client = TestClient(env["app"])
+    login = client.post("/api/auth/login", json={"email": "admin@example.com", "password": GOOD_PASSWORD})
+    assert login.status_code == 200
+    assert client.post("/api/admin/credits/reset-self").status_code == 403
+    client.headers.update({"X-CSRF-Token": login.json()["csrfToken"]})
+    reset = client.post("/api/admin/credits/reset-self")
+    assert reset.status_code == 200 and reset.json()["balance"] == 200
+    assert client.post("/api/admin/credits/reset-self").json()["granted"] == 0
+    assert client.post("/api/admin/credits/reset", json={"user_id": "unknown"}).status_code == 404

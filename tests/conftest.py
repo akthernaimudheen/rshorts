@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # variable, so this must be set here — before any test module imports app — or
 # the suite's behavior would depend on the developer's personal .env.
 os.environ["BILLING_ENABLED"] = "0"
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
 # Provider credentials must not leak from the developer's .env into the suite.
 # Two concrete reasons: a test asserting the documented no-key placeholder
@@ -24,6 +25,8 @@ _PROVIDER_ENV = [
     "PEXELS_API_KEY", "PIXABAY_API_KEY",
     "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+    "PIPER_ENABLED", "PIPER_BINARY", "PIPER_VOICES_DIR",
+    "PIPER_DEFAULT_VOICE", "VOICE_COMMERCIAL_CLEARANCE",
 ]
 for _name in _PROVIDER_ENV:
     os.environ.pop(_name, None)

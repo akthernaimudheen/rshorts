@@ -1636,6 +1636,8 @@ def _purge_local_jobs_for_user(user_id) -> int:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    import voice_config
+    voice_config.assert_startup_safe()
     # The commercial beta uses Postgres-backed jobs and the separately-run
     # worker.py process. Starting the upstream in-memory queue here would make
     # the API a second media worker and revive stale files from the legacy

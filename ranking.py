@@ -136,7 +136,7 @@ SOURCES:
 # --------------------------------------------------------------------------- #
 
 def _cut_and_frame(src: str, start: float, end: float, rank: int, label: str,
-                   out: str):
+                   out: str, *, keep_audio: bool = False):
     span = max(2.0, end - start)
     badge = f"#{rank}"
     safe_label = escape_filter_value(label.upper())
@@ -153,7 +153,8 @@ def _cut_and_frame(src: str, start: float, end: float, rank: int, label: str,
     )
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.2f}",
-         "-i", src, "-t", f"{span:.2f}", "-vf", vf, "-an",
+         "-i", src, "-t", f"{span:.2f}", "-vf", vf,
+         *(["-c:a", "aac", "-ar", "48000", "-ac", "2"] if keep_audio else ["-an"]),
          *video_encode_args(QUALITY), out],
         check=True)
     return span
@@ -163,7 +164,7 @@ def _cut_and_frame(src: str, start: float, end: float, rank: int, label: str,
 # assemble
 # --------------------------------------------------------------------------- #
 
-def _intro_card(text: str, seconds: float, out: str):
+def _intro_card(text: str, seconds: float, out: str, *, with_audio: bool = False):
     label = escape_filter_value(text.upper())
     dur = max(1, math.ceil(seconds))
     src = (f"gradients=s={W}x{H}:c0=0x0f172a:c1=0x312e81:d={dur}:r={FPS}:speed=0.01")
@@ -171,7 +172,9 @@ def _intro_card(text: str, seconds: float, out: str):
           f"bordercolor=black:x=(w-text_w)/2:y=(h-text_h)/2:line_spacing=16")
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", src,
-         "-vf", vf, "-an", "-t", f"{dur}", out], check=True)
+         *(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-c:a", "aac"] if with_audio else ["-an"]),
+         "-vf", vf, "-t", f"{dur}", out], check=True)
 
 
 def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
@@ -207,7 +210,7 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
     log("✂️  Cutting ranked moments...")
     segs, seg_durs, narration_lines = [], [], [res.intro]
     intro_seg = os.path.join(out_dir, "seg_intro.mp4")
-    _intro_card(res.title, 3.2, intro_seg)
+    _intro_card(res.title, 3.2, intro_seg, with_audio=not narrate)
     segs.append(intro_seg)
     seg_durs.append(3.2)
 
@@ -215,13 +218,13 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
         rank_num = len(order) - pos
         seg = os.path.join(out_dir, f"seg_{rank_num:02d}.mp4")
         span = _cut_and_frame(srcs[r.source_index], r.best_start, r.best_end,
-                              rank_num, r.label, seg)
+                              rank_num, r.label, seg, keep_audio=not narrate)
         segs.append(seg)
         seg_durs.append(span)
         narration_lines.append(f"Number {rank_num}. {r.label}. {r.one_liner}")
 
     outro_seg = os.path.join(out_dir, "seg_outro.mp4")
-    _intro_card(res.outro, 2.6, outro_seg)
+    _intro_card(res.outro, 2.6, outro_seg, with_audio=not narrate)
     segs.append(outro_seg)
     seg_durs.append(2.6)
     narration_lines.append(res.outro)
@@ -238,7 +241,8 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
         class _Beat:
             def __init__(self, text): self.narration = text
         beats = [_Beat(t) for t in narration_lines]
-        vo_wav, vo_durs = _fl.synth_voice(beats, voice, out_dir, log)
+        vo_wav, vo_durs = _fl.synth_voice(
+            beats, voice, out_dir, log, minimum_durations=seg_durs)
     else:
         vo_wav, vo_durs = None, list(seg_durs)
         log("narration disabled; using on-screen labels only")
@@ -247,11 +251,15 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
     # never runs into the next rank.
     padded = []
     for seg, vdur, ndur in zip(segs, seg_durs, vo_durs):
-        target = max(vdur, ndur + 0.3)
+        # Each spoken line was padded to its source segment above. Match the
+        # video to that exact slot; stretching only the video made later lines
+        # drift onto earlier ranks and -shortest cut the countdown off early.
+        target = ndur if narrate else vdur
         p = seg.replace(".mp4", "_pad.mp4")
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1",
-             "-i", seg, "-t", f"{target:.2f}", "-an",
+             "-i", seg, "-t", f"{target:.2f}",
+             *(["-an"] if narrate else ["-c:a", "aac", "-ar", "48000", "-ac", "2"]),
              *video_encode_args(QUALITY), p], check=True)
         padded.append(p)
 

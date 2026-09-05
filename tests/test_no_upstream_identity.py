@@ -58,10 +58,10 @@ def test_no_upstream_legal_pages_are_shipped():
         f"upstream legal/marketing pages present: {sorted(shipped & forbidden)}"
 
 
-def test_index_title_is_the_placeholder_not_a_real_claim():
-    """An unbranded build should be obvious, not quietly shipped."""
+def test_index_title_uses_owner_selected_product_name():
+    """The selected product name does not assert a legal operator identity."""
     html = (_built() / "index.html").read_text(encoding="utf-8")
-    assert "[NEW_PRODUCT_NAME]" in html
+    assert "<title>rshorts · Private beta</title>" in html
 
 
 def test_beta_is_not_indexable():
@@ -76,7 +76,8 @@ def test_placeholders_are_still_flagged_as_unresolved():
     import product_config
     unresolved = product_config.unresolved_placeholders()
     assert "LEGAL_OPERATOR_NAME" in unresolved
-    assert "PRODUCT_NAME" in unresolved
+    assert "PRODUCT_NAME" not in unresolved
+    assert product_config.PRODUCT_NAME == "rshorts"
 
 
 def test_license_still_credits_upstream():

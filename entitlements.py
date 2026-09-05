@@ -157,6 +157,73 @@ def summary(session, user_id: str) -> dict:
 # grants
 # --------------------------------------------------------------------------- #
 
+def release_stale_holds(session, *, user_id: str) -> int:
+    """Release reservations whose job is finished or gone.
+
+    Active jobs keep their reservations. Successful jobs are charged, not
+    refunded. Concurrency limits count active jobs, not credit holds; this
+    operation does not cancel queued work or replace a running worker."""
+    from db import Job, TERMINAL_JOB_STATUSES
+
+    released = 0
+    rows = session.execute(
+        select(CreditReservation).where(
+            CreditReservation.user_id == user_id,
+            CreditReservation.status == ReservationStatus.held)
+    ).scalars().all()
+
+    for row in rows:
+        job = session.get(Job, row.job_id) if row.job_id else None
+        if job is not None and job.status == JobStatus.succeeded:
+            commit_for_job(session, job_id=job.id)
+        elif job is None or job.status in TERMINAL_JOB_STATUSES:
+            row.status = ReservationStatus.released
+            row.settled_at = utcnow()
+            released += 1
+    return released
+
+
+def reset_account(session, *, user_id: str, target_credits: int,
+                  reason: str, granted_by: str | None = None) -> dict:
+    """Bring an account's usable balance to `target_credits`.
+
+    Written for private-beta testing, where an account runs dry mid-session and
+    the operator wants it usable again in one action.
+
+    Two things happen, because either alone leaves the account stuck:
+      * stale holds are released - a hold from a job that will never finish
+        blocks new submissions regardless of balance;
+      * a grant tops the balance up to the target.
+
+    It only ever grants. Deliberately: revoking already-consumed credits would
+    rewrite usage history, and usage is what a future invoice is built from.
+    An account already above the target is left alone rather than reduced.
+    """
+    if target_credits < 0 or target_credits > 100_000:
+        raise ValueError("invalid credit target")
+    # Acquire SQLite's write lock before reading the ledger so concurrent
+    # resets cannot both calculate and grant the same shortfall.
+    if session.bind.dialect.name == "sqlite":
+        from sqlalchemy import update
+        session.execute(update(User).where(User.id == user_id).values(id=User.id))
+    else:
+        _lock_user(session, user_id)
+    if session.get(User, user_id) is None:
+        raise ValueError("account not found")
+    released = release_stale_holds(session, user_id=user_id)
+    session.flush()
+    current = balance(session, user_id)
+
+    granted = 0
+    if current < target_credits:
+        granted = target_credits - current
+        grant_credits(session, user_id=user_id, credits=granted,
+                      reason=reason, granted_by=granted_by)
+
+    return {"released": released, "granted": granted,
+            "balance": balance(session, user_id)}
+
+
 def grant_credits(session, *, user_id: str, credits: int, reason: str,
                   granted_by: str | None = None, expires_at=None,
                   external_ref: str | None = None) -> CreditGrant:

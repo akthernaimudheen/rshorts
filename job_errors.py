@@ -30,6 +30,10 @@ PERMANENT = "permanent"
 # (code, category, user-facing message). Order matters: first match wins, so
 # the more specific patterns come first.
 _RULES = [
+    ("narration_unavailable", PERMANENT,
+     "Narration could not be created. Ask the studio owner to check the voice setup. "
+     "Your credits were not charged.",
+     [r"narration unavailable", r"piper failed", r"refusing to start: piper"]),
     # -- permanent: something about the input cannot be fixed by retrying ----
     ("youtube_access_blocked", PERMANENT,
      "YouTube blocked this server request. Try the link later or upload the "

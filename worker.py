@@ -40,6 +40,13 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
+# Read operator settings before modules freeze database/storage configuration.
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 import entitlements
 import job_errors
 import jobqueue
@@ -48,20 +55,6 @@ import source_urls
 import storage
 from db import (Asset, AssetKind, Job, JobKind, JobStatus, SessionLocal,
                 User, utcnow)
-
-# Load .env exactly as app.py and main.py do. Without this the worker reads
-# a bare environment: llm_configured() is always False, every job silently
-# takes the --skip-analysis path, and the customer gets one full-length
-# vertical conversion instead of short clips. The failure is quiet because
-# the fallback is a legitimate mode - it just is not the product.
-# load_dotenv never overrides an already-exported variable, so an operator
-# setting is still authoritative and tests stay isolated.
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:  # dotenv is optional in minimal environments
-    pass
 
 log = logging.getLogger("worker")
 
@@ -234,7 +227,8 @@ def _stop_process(proc: subprocess.Popen) -> None:
 
 
 def run_command_with_heartbeat(db, *, job_id: str, cmd: list[str], env: dict,
-                               cwd: str, timeout: int) -> subprocess.CompletedProcess:
+                               cwd: str, timeout: int,
+                               on_tick=None) -> subprocess.CompletedProcess:
     """Run the media pipeline while renewing its durable job lease.
 
     ``subprocess.run`` can remain blocked for an hour-long encode. During that
@@ -260,12 +254,17 @@ def run_command_with_heartbeat(db, *, job_id: str, cmd: list[str], env: dict,
             return subprocess.CompletedProcess(
                 cmd, proc.returncode, stdout=stdout, stderr=stderr)
         except subprocess.TimeoutExpired:
-            check_cancelled(db, job_id)
-            if time.monotonic() >= next_heartbeat:
-                if not jobqueue.heartbeat(db, job_id=job_id):
-                    _stop_process(proc)
-                    raise Cancelled("cancelled by owner")
-                next_heartbeat = time.monotonic() + max(1, HEARTBEAT_SECONDS)
+            try:
+                check_cancelled(db, job_id)
+                if on_tick:
+                    on_tick()
+                if time.monotonic() >= next_heartbeat:
+                    if not jobqueue.heartbeat(db, job_id=job_id):
+                        raise Cancelled("cancelled by owner")
+                    next_heartbeat = time.monotonic() + max(1, HEARTBEAT_SECONDS)
+            except BaseException:
+                _stop_process(proc)
+                raise
         except BaseException:
             _stop_process(proc)
             raise
@@ -517,19 +516,53 @@ def dispatch_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
     """
     kind = getattr(job, "kind", None) or JobKind.clip
 
-    if kind is JobKind.faceless:
-        import faceless_service
-        return faceless_service.run(
-            db, job, workdir, on_stage=on_stage,
-            check_cancelled=lambda: check_cancelled(db, job.id))
-
-    if kind is JobKind.ranking:
-        import ranking_service
-        return ranking_service.run(
-            db, job, workdir, on_stage=on_stage,
-            check_cancelled=lambda: check_cancelled(db, job.id))
+    if kind in (JobKind.faceless, JobKind.ranking):
+        return run_tool_pipeline(db, job, workdir, on_stage=on_stage)
 
     return run_pipeline(db, job, workdir, on_stage=on_stage)
+
+
+def run_tool_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
+    """Keep leases and cancellation live throughout TTS/download/encoding."""
+    payload = os.path.join(workdir, "tool-input.json")
+    report = os.path.join(workdir, "tool-stage.txt")
+    manifest = os.path.join(workdir, "tool-result.json")
+    with open(payload, "w", encoding="utf-8") as handle:
+        json.dump({"kind": job.kind.value, "params": job.params}, handle)
+    last_stage = None
+
+    def progress():
+        nonlocal last_stage
+        try:
+            with open(report, encoding="utf-8") as handle:
+                stage = handle.read(64).strip()
+        except FileNotFoundError:
+            return
+        if stage in STAGE_PROGRESS and stage != last_stage:
+            on_stage(stage)
+            last_stage = stage
+
+    proc = run_command_with_heartbeat(
+        db, job_id=job.id,
+        cmd=[sys.executable, "-u", "tool_runner.py", workdir],
+        env=dict(os.environ), cwd=os.path.dirname(os.path.abspath(__file__)),
+        timeout=int(os.environ.get("WORKER_JOB_TIMEOUT", "5400")),
+        on_tick=progress)
+    if proc.returncode:
+        raise RuntimeError((proc.stderr or proc.stdout or "tool render failed")[-6000:])
+    check_cancelled(db, job.id)
+    progress()
+    with open(manifest, encoding="utf-8") as handle:
+        clips = json.load(handle)
+    if not isinstance(clips, list) or not clips:
+        raise PermanentFailure("no clips could be made")
+    for clip in clips:
+        path = os.path.realpath(clip["path"])
+        if os.path.commonpath([path, os.path.realpath(workdir)]) != os.path.realpath(workdir):
+            raise PermanentFailure("render path outside job workspace")
+        clip["duration"] = validate_output(path)
+        clip["path"] = path
+    return clips
 
 
 def process_job(db, job: Job, *, redis_client=None) -> str:
@@ -622,6 +655,8 @@ def run_forever(*, redis_client=None, once: bool = False,
     # Say it once at startup rather than leaving a credentials file
     # readable by every account on the box.
     provider_config.warn_on_insecure_env_file(log=log)
+    import voice_config
+    voice_config.assert_startup_safe(log=log)
     log.info("worker started", extra={
         "worker": worker,
         # Presence only. Never the value, and never the fingerprint

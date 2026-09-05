@@ -485,3 +485,74 @@ def test_external_llm_is_off_without_a_provider(monkeypatch):
 def test_external_llm_is_on_with_an_explicit_provider_key(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "configured-for-test")
     assert worker.llm_configured() is True
+def test_faceless_disabled_voice_refunds_without_retry(session, user):
+    job, _ = q.enqueue(session, user_id=user.id, kind=dbmod.JobKind.faceless,
+                       params={"topic": "A private test", "voice": "amy", "beats": 3})
+    ent.reserve(session, user_id=user.id, job_id=job.id, credits=3)
+    session.commit()
+    claimed = q.claim(session, worker="voice-test")
+    assert worker.process_job(session, claimed) == "failed"
+    session.refresh(job)
+    assert job.error_code == "narration_unavailable"
+    assert job.attempt_count == 1
+    assert ent.balance(session, user.id) == 100
+    assert session.query(dbmod.Asset).count() == 0
+
+
+def test_poll_cancellation_stops_the_child_process(session, user, monkeypatch, tmp_path):
+    job = _job(session, user)
+    q.claim(session, worker="cancel-test")
+    children = []
+    real_popen = subprocess.Popen
+    def record(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        children.append(proc)
+        return proc
+    monkeypatch.setattr(worker.subprocess, "Popen", record)
+    def cancel(*args):
+        raise worker.Cancelled("test cancellation")
+    monkeypatch.setattr(worker, "check_cancelled", cancel)
+    with pytest.raises(worker.Cancelled):
+        worker.run_command_with_heartbeat(
+            session, job_id=job.id, cmd=[sys.executable, "-c", "import time; time.sleep(30)"],
+            env=dict(os.environ), cwd=str(tmp_path), timeout=10)
+    assert children and children[0].poll() is not None
+
+
+@pytest.mark.skipif(os.environ.get("RUN_AMY_SMOKE") != "1", reason="opt-in installed Piper/FFmpeg smoke")
+def test_real_amy_render_settles_private_job(session, user, monkeypatch):
+    """Real local voice, cards, encoding, subtitles and worker settlement.
+
+    Only script writing is substituted; no developer keys or provider calls.
+    """
+    import pathlib
+    import voice_config
+    root = pathlib.Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("PIPER_ENABLED", "true")
+    monkeypatch.setenv("APP_ENV", "private_preview")
+    monkeypatch.setenv("PIPER_VOICES_DIR", str(root / "assets/piper_voices"))
+    monkeypatch.setenv("WHISPER_DEVICE", "cpu")
+    monkeypatch.setenv("WHISPER_MODEL", "tiny")
+    assert voice_config.voice_available("amy"), voice_config.voice_refusal("amy")
+    job, _ = q.enqueue(session, user_id=user.id, kind=dbmod.JobKind.faceless,
+                       params={"topic": "Private Amy smoke", "voice": "amy", "beats": 3})
+    ent.reserve(session, user_id=user.id, job_id=job.id, credits=3)
+    session.commit()
+    claimed = q.claim(session, worker="real-voice-smoke")
+    real_run = worker.run_command_with_heartbeat
+    def synthetic_script(db, **kwargs):
+        kwargs["cmd"] = [sys.executable, "-u", "tests/amy_smoke_runner.py", kwargs["cmd"][-1]]
+        return real_run(db, **kwargs)
+    monkeypatch.setattr(worker, "run_command_with_heartbeat", synthetic_script)
+    assert worker.process_job(session, claimed) == "succeeded", job.internal_error
+    clips = session.query(dbmod.Asset).filter_by(kind=dbmod.AssetKind.clip).all()
+    assert len(clips) == 1 and clips[0].meta["voice"] == "amy"
+    assert clips[0].user_id == user.id and clips[0].expires_at
+    path = storage.backend().local_path(clips[0].storage_key)
+    assert worker.validate_output(path) > 2
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-of", "json", path],
+                           capture_output=True, text=True, check=True)
+    streams = json.loads(probe.stdout)["streams"]
+    assert any(stream["codec_type"] == "audio" for stream in streams)
+    assert ent.balance(session, user.id) == 97
+    assert session.query(dbmod.UsageEvent).count() == 1

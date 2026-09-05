@@ -12,12 +12,10 @@ generator uses. Exact host matching, one video per link, no channels or
 playlists, no arbitrary fetch. It is not "third-party URLs" any more; it is
 the ingestion path the beta already permits.
 
-**Narration — still blocked.** Piper is GPL-3.0-or-later with separately
-licensed voice models. So narration is *optional* here rather than load-bearing:
-the countdown carries rank badges, per-item labels and captions burned from the
-sources' own audio, which is a complete video without a synthetic voice. The
-narration switch stays off behind the same licence gate, and the tool ships
-without it.
+**Narration — optional private testing.** Off by default, with Amy behind the
+shared voice gate. Without narration the countdown keeps source audio, rank
+badges and labels. Narrated output also gains voice-timed captions. Amy's
+commercial status remains unverified.
 
 That split is deliberate. A tool blocked on one component should lose that
 component, not be withheld entirely — provided what remains is honest about
@@ -29,6 +27,8 @@ import logging
 import entitlements
 import product_config
 import provider_config
+import voice_config
+import job_errors
 import source_urls
 import storage
 from db import JobKind
@@ -52,8 +52,13 @@ class RankingError(Exception):
 # --------------------------------------------------------------------------- #
 
 def narration_blocker() -> dict | None:
-    """Narration is the only licence-blocked part of this tool."""
+    """Why narration cannot be SOLD. Separate from whether it can RUN."""
     return product_config.licence_blocked("faceless_video")
+
+
+def narration_refusal(voice: str) -> str | None:
+    """Why this narrator cannot run right now, or None."""
+    return voice_config.voice_refusal(voice)
 
 
 def describe_capability() -> dict:
@@ -65,13 +70,16 @@ def describe_capability() -> dict:
         "acceptedSources": "YouTube video links",
         # Stated plainly so the UI does not have to guess, and so a customer
         # is not surprised by a silent countdown.
+        # Narration is OPTIONAL here, and off by default. A countdown reads
+        # without it, using rank badges, labels and each source's own audio.
+        # A requested narrator must run or fail explicitly; never silently drop it.
         "narration": {
-            "available": narration_blocker() is None,
-            "reason": "licence" if narration_blocker() else None,
-            "detail": ("Synthetic narration is unavailable pending a voice "
-                       "licence review. Countdowns use on-screen labels and "
-                       "captions from each source instead."
-                       if narration_blocker() else None),
+            "optional": True,
+            "defaultOn": False,
+            "voices": voice_config.catalogue(),
+            "defaultVoice": voice_config.default_voice(),
+            "available": bool(voice_config.available_voices()),
+            "commercialBlocker": (narration_blocker() or {}).get("blocker"),
         },
     }
 
@@ -122,16 +130,27 @@ def credits_for(source_count: int) -> int:
     return max(1, source_count * CREDITS_PER_SOURCE)
 
 
-def validate_request(*, urls, criterion: str) -> dict:
-    """Everything rejectable before a credit is reserved."""
+def validate_request(*, urls, criterion: str, narrate: bool = False,
+                     voice: str | None = None) -> dict:
+    """Everything rejectable before a credit is reserved.
+
+    Narration is opt-in. Asking for a narrator that cannot run is an error
+    rather than a silent downgrade: a user who ticked the box should be told
+    why it did not happen, not handed a silent video."""
     if not provider_config.feature_available("moment_selection"):
         raise RankingError(
             "Ranking is unavailable right now. Please try later.")
+
+    chosen = voice or voice_config.default_voice()
+    if narrate:
+        refusal = narration_refusal(chosen)
+        if refusal:
+            raise RankingError(refusal)
+
     return {"urls": clean_sources(urls),
             "criterion": clean_criterion(criterion),
-            # Recorded on the job so the worker cannot be talked into
-            # narrating by a crafted params payload.
-            "narration": narration_blocker() is None}
+            "narration": bool(narrate),
+            "voice": chosen}
 
 
 # --------------------------------------------------------------------------- #
@@ -145,9 +164,14 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     urls = params.get("urls") or []
     criterion = params.get("criterion") or "most interesting"
 
-    # Re-validate rather than trust stored params: a job row can outlive the
-    # policy that created it, and narration must not switch itself back on.
-    narrate = bool(params.get("narration")) and narration_blocker() is None
+    # Re-check stored requests against current policy. A selected narrator
+    # that became unavailable must fail safely, never become a silent output.
+    chosen_voice = params.get("voice") or voice_config.default_voice()
+    narrate = bool(params.get("narration"))
+    if narrate:
+        refusal = narration_refusal(chosen_voice)
+        if refusal:
+            raise RankingError(f"Narration unavailable: {refusal}")
 
     stage("validating")
     urls = clean_sources(urls)
@@ -157,7 +181,7 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     stage("probing")
     result = legacy.generate_ranking_short(
         urls, criterion, workdir,
-        voice=params.get("voice") or "amy",
+        voice=chosen_voice,
         music=False,
         narrate=narrate,
         log=_relay(),
@@ -174,13 +198,16 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         "duration": result.get("duration") or 0,
         "meta": {"title": result.get("title"), "criterion": criterion,
                  "ranking": result.get("ranking"), "sources": len(urls),
-                 "narrated": narrate},
+                 "narrated": narrate,
+                 "voice": chosen_voice if narrate else None,
+                 "voiceCommercialStatus": (voice_config.VOICES[chosen_voice]["commercial_status"]
+                                            if narrate else None)},
     }]
 
 
 def _relay():
     def _log(message):
-        log.info("ranking: %s", str(message)[:200])
+        log.info("ranking: %s", job_errors.redact(str(message))[:200])
     return _log
 
 

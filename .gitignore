@@ -38,7 +38,11 @@
 .worktrees
 __pycache__/
 assets/music/
+# Voice weights AND their configs stay out of Git pending licence review. The
+# commercial status of en_US-amy-medium is unverified. Fetch them with
+# local/fetch_voices.sh instead.
 assets/piper_voices/*.onnx
+assets/piper_voices/*.onnx.json
 assets/stock_cache/
 dashboard/dist/
 downloads/
@@ -49,6 +53,7 @@ logs/
 output/
 output/_interrupted/
 preview.sqlite3
+preview.sqlite3-*
 preview_storage/
 private_storage/
 skills-lock.json

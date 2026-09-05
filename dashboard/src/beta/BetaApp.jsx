@@ -26,13 +26,16 @@ import {
 } from 'lucide-react';
 import { api, clipDownloadUrl, clipPreviewUrl, setCsrfToken } from './api';
 import './beta-premium.css';
+import CreationPanel from './CreationPanel';
+import { Button, Tabs, TabsList, TabsTrigger, TabsContent } from './UIControls';
+import * as Dialog from '@radix-ui/react-dialog';
 
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);
 
 const STATUS_META = {
   queued: { label: 'In queue', tone: 'queued' },
   claimed: { label: 'Starting', tone: 'active' },
-  running: { label: 'In production', tone: 'active' },
+  running: { label: 'Processing', tone: 'active' },
   succeeded: { label: 'Ready', tone: 'ready' },
   failed: { label: 'Needs attention', tone: 'failed' },
   cancelled: { label: 'Cancelled', tone: 'muted' },
@@ -84,8 +87,19 @@ function shortId(value = '') {
   return value.slice(0, 8).toUpperCase();
 }
 
+function clipTitle(clip) {
+  return clip.title || clip.name?.replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ') || 'Vertical export';
+}
+
+function displayProductName(name) {
+  const configured = name?.replace(/[-\s]?beta$/i, '').trim();
+  // Keep the new identity visible while an existing local API awaits restart.
+  return !configured || configured.startsWith('[') || /^shortsmith$/i.test(configured)
+    ? 'rshorts' : configured;
+}
+
 function ProductMark({ name, compact = false }) {
-  const productName = (name || 'ShortSmith').replace(/[-\s]?beta$/i, '');
+  const productName = displayProductName(name);
   return (
     <div className={classNames('product-mark', compact && 'product-mark--compact')}>
       <span className="product-mark__glyph" aria-hidden="true">
@@ -160,14 +174,14 @@ function AuthPanel({ config, onSignedIn }) {
         <ProductMark name={brand?.productName} />
         <div className="auth-story__copy">
           <p className="kicker"><span /> Private creator beta</p>
-          <h1>Find the cut<br />worth watching.</h1>
+          <h1>Your next video<br />starts here.</h1>
           <p className="auth-story__lede">
-            Turn one long recording into vertical clips, tracked, captioned and ready to publish.
+            Create clips, narrated videos and countdowns in one workspace.
           </p>
         </div>
 
         <div className="frame-study" aria-hidden="true">
-          <div className="frame-study__counter">SOURCE 01 / 03</div>
+          <div className="frame-study__counter">From recording to short</div>
           <div className="frame-study__wide">
             <span className="frame-study__subject" />
             <span className="frame-study__scan" />
@@ -188,7 +202,7 @@ function AuthPanel({ config, onSignedIn }) {
 
         <div className="auth-story__proof">
           <span><LockKeyhole size={14} /> Private files</span>
-          <span><Scissors size={14} /> Upload-only beta</span>
+          <span><Scissors size={14} /> Clips & narrated shorts</span>
           <span><Clock3 size={14} /> {config?.retentionHours || 24}h retention</span>
         </div>
       </section>
@@ -196,16 +210,15 @@ function AuthPanel({ config, onSignedIn }) {
       <section className="auth-access" aria-label="Account access">
         <div className="auth-access__topline">
           <span>Studio access</span>
-          <span className="system-state"><i /> Systems ready</span>
+          <span className="system-state">Private beta</span>
         </div>
 
         <div className="auth-card">
           <div className="auth-card__header">
-            <p className="section-index">01 / ACCESS</p>
-            <h2>{mode === 'login' ? 'Welcome back.' : 'Claim your seat.'}</h2>
+            <h2>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
             <p>
               {mode === 'login'
-                ? 'Continue where your last cut left off.'
+                ? `Sign in to your ${displayProductName(config?.brand?.productName)} workspace.`
                 : 'Use the email address attached to your invitation.'}
             </p>
           </div>
@@ -267,10 +280,10 @@ function AuthPanel({ config, onSignedIn }) {
                 />
               </label>
             )}
-            <button type="submit" className="action-button action-button--wide" disabled={busy}>
+            <Button type="submit" className="action-button action-button--wide" disabled={busy}>
               {busy ? <LoaderCircle size={17} className="spin" /> : <ArrowRight size={17} />}
-              {busy ? 'Opening studio' : mode === 'register' ? 'Create studio account' : 'Enter studio'}
-            </button>
+              {busy ? 'Signing in…' : mode === 'register' ? 'Create account' : 'Sign in'}
+            </Button>
           </form>
 
           <p className="auth-card__foot">
@@ -293,6 +306,8 @@ function StatusBadge({ status }) {
 }
 
 function ClipCard({ clip }) {
+  const previewButtonRef = useRef(null);
+  const title = clipTitle(clip);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [previewing, setPreviewing] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -338,7 +353,7 @@ function ClipCard({ clip }) {
   return (
     <>
       <article className="clip-card">
-        <button type="button" className="clip-card__visual" onClick={preview} aria-label={`Preview ${clip.title || clip.name}`}>
+        <button ref={previewButtonRef} type="button" className="clip-card__visual" onClick={preview} disabled={previewing} aria-label={`Preview ${title}`}>
           <span className="clip-card__frame-lines" aria-hidden="true" />
           <span className="clip-card__play" aria-hidden="true">
             {previewing ? <LoaderCircle size={20} className="spin" /> : <Play size={19} fill="currentColor" />}
@@ -348,7 +363,7 @@ function ClipCard({ clip }) {
         </button>
         <div className="clip-card__body">
           <div>
-            <p className="clip-card__name">{clip.title || clip.name || 'Vertical export'}</p>
+            <p className="clip-card__name">{title}</p>
             <p className="clip-card__meta">
               {[formatDuration(clip.durationSeconds), formatBytes(clip.sizeBytes)].filter(Boolean).join(' · ')}
             </p>
@@ -360,33 +375,35 @@ function ClipCard({ clip }) {
         {clip.expiresAt && (
           <p className="clip-card__expiry"><Clock3 size={12} /> Kept until {formatDate(clip.expiresAt)}</p>
         )}
+        {clip.voiceCommercialStatus === 'unverified' && <p className="clip-card__expiry">Amy narration · Private test export · Commercial use unverified</p>}
         {error && <p className="inline-error" role="alert">{error}</p>}
       </article>
 
-      {previewUrl && (
-        <div className="preview-modal" role="dialog" aria-modal="true" aria-label="Clip preview">
-          <button type="button" className="preview-modal__backdrop" onClick={closePreview} aria-label="Close preview" />
-          <div className="preview-modal__panel">
+      <Dialog.Root open={Boolean(previewUrl)} onOpenChange={(open) => { if (!open) closePreview(); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="preview-modal__backdrop" />
+          <Dialog.Content className="preview-modal__panel" aria-describedby={undefined}
+            onCloseAutoFocus={(event) => { event.preventDefault(); previewButtonRef.current?.focus(); }}>
             <div className="preview-modal__bar">
               <div>
                 <span className="section-index">PRIVATE PREVIEW</span>
-                <strong>{clip.title || clip.name}</strong>
+                <Dialog.Title>{title}</Dialog.Title>
               </div>
               <button type="button" className="icon-button" onClick={closePreview} aria-label="Close preview">
                 <X size={18} />
               </button>
             </div>
             <video src={previewUrl} controls autoPlay playsInline />
-          </div>
-        </div>
-      )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </>
   );
 }
 
 function JobCard({ job, onCancel }) {
   const [clips, setClips] = useState([]);
-  const [open, setOpen] = useState(job.status === 'succeeded');
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState(null);
   const active = !TERMINAL.has(job.status);
 
@@ -405,7 +422,10 @@ function JobCard({ job, onCancel }) {
   }, [open, load, job.status]);
 
   const meta = STATUS_META[job.status] || STATUS_META.queued;
-  const stage = STAGE_LABELS[job.stage] || (active ? 'Preparing your clips' : meta.label);
+  const toolStages = job.kind === 'faceless'
+    ? { selecting: 'Writing your script', transcribing: 'Recording narration', reframing: 'Building visual scenes' }
+    : job.kind === 'ranking' ? { selecting: 'Ranking your sources', reframing: 'Assembling the countdown' } : {};
+  const stage = toolStages[job.stage] || STAGE_LABELS[job.stage] || (active ? 'Preparing your clips' : meta.label);
 
   return (
     <article className={classNames('job-card', active && 'job-card--active')}>
@@ -417,10 +437,10 @@ function JobCard({ job, onCancel }) {
           </div>
           <div>
             <div className="job-card__title-row">
-              <h3>Cut {shortId(job.id)}</h3>
+              <h3>{clips[0] ? clipTitle(clips[0]) : job.title || (job.kind === 'faceless' ? 'Faceless video' : job.kind === 'ranking' ? 'Countdown video' : 'Video clips')}</h3>
               <StatusBadge status={job.status} />
             </div>
-            <p>{formatDate(job.createdAt)} <span /> Attempt {Math.max(job.attempts || 1, 1)}</p>
+            <p>{formatDate(job.createdAt)}</p>
           </div>
         </div>
 
@@ -437,7 +457,7 @@ function JobCard({ job, onCancel }) {
         </div>
       </div>
 
-      <div className="job-progress">
+      {active && <div className="job-progress">
         <div className="job-progress__copy">
           <span>{job.cancelRequested && active ? 'Stopping after this stage' : stage}</span>
           <strong>{Math.round(job.progress || 0)}%</strong>
@@ -445,7 +465,7 @@ function JobCard({ job, onCancel }) {
         <div className="job-progress__track" aria-label={`Job progress ${Math.round(job.progress || 0)} percent`}>
           <span style={{ width: `${job.progress || 0}%` }} />
         </div>
-      </div>
+      </div>}
 
       {job.status === 'failed' && (
         <Notice kind="error">{job.error?.message || 'Processing stopped before your clips were ready.'}</Notice>
@@ -456,6 +476,7 @@ function JobCard({ job, onCancel }) {
 
       {open && (
         <div className="job-card__drawer">
+          <p className="job-reference">Reference {shortId(job.id)} · Attempt {Math.max(job.attempts || 1, 1)}</p>
           {clips.length ? (
             <div className="clip-grid">
               {clips.map((clip) => <ClipCard key={clip.id} clip={clip} />)}
@@ -520,33 +541,25 @@ function UploadPanel({ config, entitlements, busy, onCreate, sourceIntent }) {
     <section className="upload-panel" aria-labelledby="new-cut-title">
       <div className="panel-heading">
         <div>
-          <p className="section-index">01 / NEW CUT</p>
-          <h2 id="new-cut-title">Bring in your source.</h2>
+          <h2 id="new-cut-title">Create clips</h2>
+          <p className="panel-description">Choose a video to get started.</p>
         </div>
         <span className="panel-heading__mark"><WandSparkles size={18} /></span>
       </div>
 
-      <div className="source-switch" role="group" aria-label="Video source">
-        <button
-          type="button"
-          className={sourceMode === 'file' ? 'active' : ''}
-          aria-pressed={sourceMode === 'file'}
-          onClick={() => setSourceMode('file')}
-        >
+      <Tabs value={sourceMode} onValueChange={setSourceMode}>
+      <TabsList aria-label="Video source">
+        <TabsTrigger value="file" disabled={busy}>
           <UploadCloud size={15} /> Upload file
-        </button>
+        </TabsTrigger>
         {config?.youtubeIngestionEnabled && (
-          <button
-            type="button"
-            className={sourceMode === 'youtube' ? 'active' : ''}
-            aria-pressed={sourceMode === 'youtube'}
-            onClick={() => setSourceMode('youtube')}
-          >
-            <Youtube size={16} /> YouTube link <span>New</span>
-          </button>
+          <TabsTrigger value="youtube" disabled={busy}>
+            <Youtube size={16} /> YouTube link
+          </TabsTrigger>
         )}
-      </div>
+      </TabsList>
 
+      <TabsContent value={sourceMode}>
       {sourceMode === 'file' ? (
         <div
           className={classNames('drop-zone', dragging && 'drop-zone--dragging', file && 'drop-zone--selected')}
@@ -589,7 +602,7 @@ function UploadPanel({ config, entitlements, busy, onCreate, sourceIntent }) {
         <div className="youtube-source">
           <div className="youtube-source__mark" aria-hidden="true">
             <Youtube size={31} />
-            <span>LINK / CUT / EXPORT</span>
+            <span>Import from YouTube</span>
           </div>
           <label>
             <span>YouTube video URL</span>
@@ -612,6 +625,8 @@ function UploadPanel({ config, entitlements, busy, onCreate, sourceIntent }) {
           <p>One video per link. Channels, playlists, live streams and non-YouTube URLs stay blocked.</p>
         </div>
       )}
+      </TabsContent>
+      </Tabs>
 
       <div className="cut-controls">
         <label>
@@ -628,7 +643,7 @@ function UploadPanel({ config, entitlements, busy, onCreate, sourceIntent }) {
             <option value="30-60">30 to 60 sec</option>
           </select>
         </label>
-        <button
+        <Button
           type="button"
           className="action-button"
           onClick={submit}
@@ -640,52 +655,50 @@ function UploadPanel({ config, entitlements, busy, onCreate, sourceIntent }) {
             : sourceMode === 'youtube'
               ? 'Cut YouTube video'
               : file ? 'Create clips' : 'Choose source'}
-        </button>
+        </Button>
       </div>
 
       <div className="upload-panel__fineprint">
         <span><ShieldCheck size={14} /> You confirm you can process this video.</span>
-        <span>{formatBytes(entitlements?.maxUploadBytes)} max</span>
+        <span>{entitlements ? `${formatBytes(entitlements.maxUploadBytes)} max` : 'Loading upload limit…'}</span>
       </div>
     </section>
   );
 }
 
-function CreditPanel({ entitlements, activeJobs }) {
-  const remaining = entitlements?.creditsRemaining ?? 0;
-  const held = entitlements?.creditsHeld ?? 0;
-  const total = Math.max(remaining + (entitlements?.creditsUsed || 0) + held, 1);
-  const angle = Math.min(360, Math.max(24, (remaining / total) * 360));
+function CreditPanel({ entitlements, activeJobs, onReset, busy }) {
+  const remaining = entitlements?.creditsRemaining;
+  const held = entitlements?.creditsHeld;
 
   return (
     <aside className="credit-panel" aria-labelledby="credit-title">
       <div className="panel-heading panel-heading--compact">
         <div>
-          <p className="section-index">02 / CAPACITY</p>
-          <h2 id="credit-title">Beta allowance</h2>
+          <h2 id="credit-title">Your plan</h2>
+          <p className="panel-description">Private beta</p>
         </div>
         <Gauge size={19} />
       </div>
 
-      <div className="credit-orbit" style={{ '--credit-angle': `${angle}deg` }}>
+      <div className="credit-orbit">
         <div>
-          <strong>{remaining}</strong>
-          <span>credits left</span>
+          <strong>{remaining ?? '…'}</strong>
+          <span>available credits</span>
         </div>
       </div>
 
       <div className="capacity-list">
         <div>
-          <span>In use</span>
-          <strong>{held}</strong>
+          <span>Reserved for jobs</span>
+          <strong>{held ?? '…'}</strong>
         </div>
         <div>
-          <span>Active cuts</span>
-          <strong>{activeJobs}</strong>
+          <span>Active jobs</span>
+          <strong>{entitlements ? activeJobs : '…'}</strong>
         </div>
         <div>
-          <span>Parallel limit</span>
-          <strong>{entitlements?.maxConcurrentJobs || 1}</strong>
+          <span>Concurrent jobs</span>
+          <strong>{entitlements?.maxConcurrentJobs ?? '…'}</strong>
         </div>
       </div>
 
@@ -696,6 +709,7 @@ function CreditPanel({ entitlements, activeJobs }) {
           <span>Download finished clips before they expire.</span>
         </p>
       </div>
+      {onReset && <button type="button" className="text-button credit-topup" disabled={busy} onClick={onReset}>Top up test credits to 200 <ArrowRight size={14} /></button>}
     </aside>
   );
 }
@@ -709,7 +723,7 @@ function EmptyQueue() {
         <span />
       </div>
       <div>
-        <h3>Your first cut starts above.</h3>
+        <h3>No projects yet</h3>
         <p>Upload a recording and choose how many vertical clips you want.</p>
       </div>
     </div>
@@ -718,51 +732,49 @@ function EmptyQueue() {
 
 const TOOL_CATALOG = [
   {
-    id: 'clips', name: 'Clip Generator', index: '01', icon: Scissors,
+    id: 'clips', name: 'Clip Generator', icon: Scissors,
     status: 'Ready', tone: 'ready', active: true, mode: 'file',
-    copy: 'Turn an uploaded recording into tracked, captioned vertical cuts.',
+    copy: 'Find moments in a recording and export captioned vertical clips.',
   },
   {
-    id: 'youtube', name: 'YouTube Link', index: '02', icon: Youtube,
+    id: 'youtube', name: 'YouTube Link', icon: Youtube,
     status: 'New', tone: 'new', active: true, mode: 'youtube',
-    copy: 'Paste one authorised YouTube video and send it through the durable clip worker.',
+    copy: 'Create clips from a YouTube video you have permission to use.',
   },
   {
-    id: 'faceless', name: 'Faceless Video', index: '03', icon: Captions,
-    status: 'Private test', tone: 'testing',
+    id: 'faceless', name: 'Faceless Video', icon: Captions,
+    status: 'Private test', tone: 'testing', active: true, mode: 'faceless',
     copy: 'Build a narrated stock-footage short from a topic and visual direction.',
   },
   {
-    id: 'ranking', name: 'Ranking Video', index: '04', icon: LayoutGrid,
-    status: 'Private test', tone: 'testing',
-    copy: 'Combine several clips into a narrated countdown around one criterion.',
+    id: 'ranking', name: 'Ranking Video', icon: LayoutGrid,
+    status: 'Ready', tone: 'ready', active: true, mode: 'ranking',
+    copy: 'Rank authorised YouTube videos. Amy narration is optional for private tests.',
   },
   {
-    id: 'ai-shorts', name: 'AI Shorts', index: '05', icon: Sparkles,
-    status: 'Private test', tone: 'testing',
+    id: 'ai-shorts', name: 'AI Shorts', icon: Sparkles,
+    status: 'Not enabled', tone: 'testing',
     copy: 'Create product-led shorts with generated scripts, visuals and voice.',
   },
   {
-    id: 'youtube-studio', name: 'YouTube Studio', index: '06', icon: Film,
-    status: 'Private test', tone: 'testing',
+    id: 'youtube-studio', name: 'YouTube Studio', icon: Film,
+    status: 'Not enabled', tone: 'testing',
     copy: 'Develop titles, descriptions and thumbnail directions from one source.',
   },
   {
-    id: 'editor', name: 'Clip Editor', index: '07', icon: WandSparkles,
-    status: 'Private test', tone: 'testing',
+    id: 'editor', name: 'Clip Editor', icon: WandSparkles,
+    status: 'Not enabled', tone: 'testing',
     copy: 'Refine captions, framing and hook treatments before download.',
   },
 ];
 
-function ToolSuite({ onOpen, onUnavailable }) {
+function ToolSuite({ onOpen, onUnavailable, capabilities }) {
   return (
     <section className="tools-section" aria-labelledby="tools-title">
       <div className="section-heading tools-heading">
         <div>
-          <p className="section-index">01 / TOOL LIBRARY</p>
-          <h2 id="tools-title">Creation suite</h2>
+          <h2 id="tools-title">Create something new</h2>
         </div>
-        <span>7 modules preserved</span>
       </div>
       <div className="tool-grid">
         {TOOL_CATALOG.map((tool) => {
@@ -775,16 +787,15 @@ function ToolSuite({ onOpen, onUnavailable }) {
               onClick={() => tool.active ? onOpen(tool.mode) : onUnavailable(tool.name)}
             >
               <span className="tool-card__top">
-                <span className="tool-card__index">{tool.index}</span>
+                <span className="tool-card__icon"><Icon size={22} /></span>
                 <span className={classNames('tool-card__status', `tool-card__status--${tool.tone}`)}>
-                  <i /> {tool.status}
+                  <i /> {capabilities[tool.id]?.available === false ? 'Setup needed' : tool.status}
                 </span>
               </span>
-              <span className="tool-card__icon"><Icon size={22} /></span>
               <strong>{tool.name}</strong>
               <span className="tool-card__copy">{tool.copy}</span>
               <span className="tool-card__action">
-                {tool.active ? <>Open tool <ArrowRight size={14} /></> : <>Securing for beta <LockKeyhole size={13} /></>}
+                {tool.active ? <>Open tool <ArrowRight size={14} /></> : <>Not available in this beta <LockKeyhole size={13} /></>}
               </span>
             </button>
           );
@@ -793,12 +804,43 @@ function ToolSuite({ onOpen, onUnavailable }) {
       <div className="tool-migration-note">
         <ShieldCheck size={18} />
         <div>
-          <strong>The original modules are still in the codebase.</strong>
-          <p>The private-test tools return as their routes gain account isolation, durable jobs and cleared providers.</p>
+          <strong>Some tools need setup before you can use them.</strong>
+          <p>Voice exports keep their private-test restrictions. Check each tool for availability.</p>
         </div>
       </div>
     </section>
   );
+}
+
+function WorkspaceSidebar({ config, user, view, changeView, signOut, onClose }) {
+  const items = [
+    { view: 'studio', label: 'Create clips', icon: Scissors },
+    { view: 'faceless', label: 'Faceless video', icon: Captions },
+    { view: 'ranking', label: 'Ranking video', icon: LayoutGrid },
+    { view: 'exports', label: 'My exports', icon: Library },
+    { view: 'tools', label: 'All tools', icon: WandSparkles },
+  ];
+  return <>
+    <div className="studio-sidebar__head">
+      <ProductMark name={config?.brand?.productName} compact />
+      {onClose && <button type="button" className="icon-button" onClick={onClose} aria-label="Close navigation"><X size={18} /></button>}
+    </div>
+    <div className="workspace-label"><span className="workspace-avatar">r</span><div>Your workspace<small>Private beta</small></div></div>
+    <nav aria-label="Studio navigation">
+      <p className="nav-label">Workspace</p>
+      {items.map((item) => {
+        const Icon = item.icon;
+        return <button type="button" key={item.view}
+          className={view === item.view ? 'active' : ''} aria-current={view === item.view ? 'page' : undefined}
+          onClick={() => changeView(item.view)}><Icon size={18} /><span>{item.label}</span></button>;
+      })}
+    </nav>
+    <div className="sidebar-note"><ShieldCheck size={18} /><strong>Keep your work private</strong><p>Only you can preview and download your exports.</p></div>
+    <div className="studio-sidebar__foot">
+      <div className="user-chip"><span>{user.email.slice(0, 1).toUpperCase()}</span><div><strong>{user.email}</strong><small>{user.role === 'admin' ? 'Workspace owner' : 'Beta member'}</small></div></div>
+      <button type="button" className="signout-button" onClick={signOut}><LogOut size={16} /> Sign out</button>
+    </div>
+  </>;
 }
 
 function StudioShell({ config, user, onSignedOut }) {
@@ -811,17 +853,22 @@ function StudioShell({ config, user, onSignedOut }) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [capabilities, setCapabilities] = useState({});
+  const [projectFilter, setProjectFilter] = useState('all');
 
   const refresh = useCallback(async () => {
     try {
-      const [nextEntitlements, nextJobs, nextClips] = await Promise.all([
+      const [nextEntitlements, nextJobs, nextClips, faceless, ranking] = await Promise.all([
         api.entitlements(),
         api.jobs(),
         api.clips(),
+        api.toolCapability('faceless'),
+        api.toolCapability('ranking'),
       ]);
       setEntitlements(nextEntitlements);
       setJobs(nextJobs.jobs || []);
       setClips(nextClips.clips || []);
+      setCapabilities({ faceless, ranking });
     } catch (err) {
       if (err.status === 401) onSignedOut();
       else setError(err.message);
@@ -850,7 +897,7 @@ function StudioShell({ config, user, onSignedOut }) {
         ? await api.youtubeSource(source.url, source.acknowledged)
         : await api.upload(source.file);
       await api.createJob(upload.uploadId, `${upload.uploadId}:1`, options);
-      setNotice('Your source is in the queue. The studio will keep this page current.');
+      setNotice('Your video is queued. You can follow its progress below.');
       await refresh();
       return true;
     } catch (err) {
@@ -872,6 +919,33 @@ function StudioShell({ config, user, onSignedOut }) {
     }
   };
 
+  const createTool = async (kind, body) => {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await api.createTool(kind, body);
+      setNotice('Your video is in the queue. Follow its progress below.');
+      setView('studio');
+      await refresh();
+      return true;
+    } catch (err) {
+      setError(err.message);
+      return false;
+    } finally { setBusy(false); }
+  };
+
+  const resetCredits = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await api.resetOwnCredits();
+      setNotice(`Added ${result.granted} test credits. Available balance: ${result.balance}. Active jobs were kept.`);
+      await refresh();
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+
   const signOut = async () => {
     try {
       await api.logout();
@@ -881,80 +955,39 @@ function StudioShell({ config, user, onSignedOut }) {
   };
 
   const activeJobs = useMemo(() => jobs.filter((job) => !TERMINAL.has(job.status)).length, [jobs]);
-  const displayName = user.email.split('@')[0].replace(/[._-]+/g, ' ');
+  const viewTitles = { studio: 'Create clips', tools: 'All tools', faceless: 'Faceless video', ranking: 'Ranking video', exports: 'My exports' };
+  const filteredJobs = jobs.filter((job) => projectFilter === 'all' || (projectFilter === 'active' ? !TERMINAL.has(job.status) : job.status === 'succeeded'));
 
   const changeView = (nextView, nextSourceIntent) => {
     if (nextSourceIntent) setSourceIntent(nextSourceIntent);
     setView(nextView);
     setMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   return (
     <div className="studio-shell">
       <a className="skip-link" href="#studio-main">Skip to workspace</a>
-      <div className="studio-shell__texture" aria-hidden="true" />
-
-      <aside className={classNames('studio-sidebar', menuOpen && 'studio-sidebar--open')}>
-        <div className="studio-sidebar__head">
-          <ProductMark name={config?.brand?.productName} compact />
-          <button type="button" className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation">
-            <X size={19} />
-          </button>
-        </div>
-
-        <nav aria-label="Studio navigation">
-          <button type="button" className={view === 'studio' ? 'active' : ''} onClick={() => changeView('studio')}>
-            <LayoutGrid size={18} />
-            <span>Studio</span>
-            <kbd>01</kbd>
-          </button>
-          <button type="button" className={view === 'tools' ? 'active' : ''} onClick={() => changeView('tools')}>
-            <Sparkles size={18} />
-            <span>Tools</span>
-            <kbd>07</kbd>
-          </button>
-          <button type="button" className={view === 'exports' ? 'active' : ''} onClick={() => changeView('exports')}>
-            <Library size={18} />
-            <span>Exports</span>
-            <kbd>{String(clips.length).padStart(2, '0')}</kbd>
-          </button>
-        </nav>
-
-        <div className="studio-sidebar__process">
-          <p className="section-index">THE CUTTING ROOM</p>
-          <ol>
-            <li className="done"><span><Check size={12} /></span> Upload</li>
-            <li className={activeJobs ? 'active' : ''}><span>2</span> Find moments</li>
-            <li><span>3</span> Reframe</li>
-            <li><span>4</span> Export</li>
-          </ol>
-        </div>
-
-        <div className="studio-sidebar__foot">
-          <div className="user-chip">
-            <span>{user.email.slice(0, 1).toUpperCase()}</span>
-            <div>
-              <strong>{user.email}</strong>
-              <small>{user.role === 'admin' ? 'Studio owner' : 'Beta member'}</small>
-            </div>
-          </div>
-          <button type="button" className="signout-button" onClick={signOut}>
-            <LogOut size={16} /> Sign out
-          </button>
-        </div>
+      <aside className="studio-sidebar">
+        <WorkspaceSidebar {...{ config, user, view, changeView, signOut }} />
       </aside>
-
-      {menuOpen && <button type="button" className="mobile-scrim" onClick={() => setMenuOpen(false)} aria-label="Close navigation" />}
 
       <main className="studio-main" id="studio-main">
         <header className="studio-topbar">
-          <button type="button" className="menu-button" onClick={() => setMenuOpen(true)} aria-label="Open navigation">
-            <Menu size={20} />
-          </button>
+          <Dialog.Root open={menuOpen} onOpenChange={setMenuOpen}>
+            <Dialog.Trigger asChild><button type="button" className="menu-button" aria-label="Open navigation"><Menu size={20} /></button></Dialog.Trigger>
+            <Dialog.Portal>
+              <Dialog.Overlay className="mobile-scrim" />
+              <Dialog.Content className="mobile-sidebar" aria-describedby={undefined}>
+                <Dialog.Title className="sr-only">Workspace navigation</Dialog.Title>
+                <WorkspaceSidebar {...{ config, user, view, changeView, signOut }} onClose={() => setMenuOpen(false)} />
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
           <div className="topbar-state">
-            <span><i /> Studio connected</span>
+            <span>Workspace</span>
             <span className="topbar-state__rule" />
-            <span>Private beta</span>
+            <span>{viewTitles[view]}</span>
           </div>
           <div className="topbar-account">
             <span>{entitlements?.creditsRemaining ?? '—'} credits</span>
@@ -965,20 +998,18 @@ function StudioShell({ config, user, onSignedOut }) {
         <div className="studio-content">
           <div className="studio-intro">
             <div>
-              <p className="kicker"><span /> {view === 'studio' ? 'Production desk' : view === 'tools' ? 'Creation suite' : 'Private library'}</p>
-              <h1>{view === 'studio' ? `Good to see you, ${displayName}.` : view === 'tools' ? 'Choose your next tool.' : 'Your finished cuts.'}</h1>
+              <h1>{view === 'studio' ? 'Make more from your videos' : viewTitles[view]}</h1>
               <p>
                 {view === 'studio'
-                  ? 'Upload a source or paste an authorised YouTube link. We will shape the strongest moments for a vertical feed.'
+                  ? 'Create captioned clips from a recording or a YouTube link.'
                   : view === 'tools'
-                    ? 'The complete ShortSmith workspace, with each module returning through the protected beta architecture.'
-                    : 'Preview each clip here, then download it before the retention window closes.'}
+                    ? 'Choose a format for your next video.'
+                    : view === 'faceless' ? 'Start with a topic. Create a narrated short with matching scenes.'
+                    : view === 'ranking' ? 'Combine your sources into a captioned countdown.'
+                    : 'Preview and download your finished videos before they expire.'}
               </p>
             </div>
-            <div className="studio-intro__stamp" aria-hidden="true">
-              <Scissors size={24} />
-              <span>9:16<br />STUDIO</span>
-            </div>
+            {view === 'studio' && <Button className="secondary-button" onClick={() => changeView('tools')}>Explore tools <ArrowRight size={16} /></Button>}
           </div>
 
           <div className="message-stack" aria-live="polite">
@@ -988,37 +1019,47 @@ function StudioShell({ config, user, onSignedOut }) {
 
           {view === 'studio' ? (
             <>
+              <div className="quick-tools" aria-label="Other ways to create">
+                <button type="button" onClick={() => changeView('faceless')}><span className="quick-tools__icon"><Captions size={20} /></span><span><strong>Faceless video</strong><small>Turn a topic into a narrated short</small></span><ArrowRight size={16} /></button>
+                <button type="button" onClick={() => changeView('ranking')}><span className="quick-tools__icon"><LayoutGrid size={20} /></span><span><strong>Ranking video</strong><small>Build a countdown from your sources</small></span><ArrowRight size={16} /></button>
+              </div>
               <div className="studio-grid">
                 <UploadPanel config={config} entitlements={entitlements} busy={busy} onCreate={create} sourceIntent={sourceIntent} />
-                <CreditPanel entitlements={entitlements} activeJobs={activeJobs} />
+                <CreditPanel entitlements={entitlements} activeJobs={activeJobs} busy={busy} onReset={user.role === 'admin' ? resetCredits : undefined} />
               </div>
 
               <section className="queue-section" aria-labelledby="queue-title">
                 <div className="section-heading">
                   <div>
-                    <p className="section-index">03 / PRODUCTION</p>
-                    <h2 id="queue-title">Recent cuts</h2>
+                    <h2 id="queue-title">Recent projects</h2>
                   </div>
-                  <span>{jobs.length} project{jobs.length === 1 ? '' : 's'}</span>
+                  <button type="button" className="text-button" onClick={() => changeView('exports')}>View exports <ArrowRight size={14} /></button>
                 </div>
-                {jobs.length ? (
+                <Tabs value={projectFilter} onValueChange={setProjectFilter}>
+                <TabsList aria-label="Filter projects"><TabsTrigger value="all">All projects</TabsTrigger><TabsTrigger value="active">Processing</TabsTrigger><TabsTrigger value="ready">Ready</TabsTrigger></TabsList>
+                <TabsContent value={projectFilter}>
+                {filteredJobs.length ? (
                   <div className="job-list">
-                    {jobs.map((job) => <JobCard key={job.id} job={job} onCancel={cancel} />)}
+                    {filteredJobs.map((job) => <JobCard key={job.id} job={job} onCancel={cancel} />)}
                   </div>
-                ) : <EmptyQueue />}
+                ) : jobs.length ? <div className="empty-filter"><Film size={22} /><p>{projectFilter === 'active' ? 'No videos are processing.' : 'No finished videos yet.'}</p></div> : <EmptyQueue />}
+                </TabsContent></Tabs>
               </section>
             </>
           ) : view === 'tools' ? (
             <ToolSuite
-              onOpen={(mode) => changeView('studio', mode)}
-              onUnavailable={(name) => setNotice(`${name} is preserved and moving through the protected beta migration.`)}
+              capabilities={capabilities}
+              onOpen={(mode) => ['faceless', 'ranking'].includes(mode) ? changeView(mode) : changeView('studio', mode)}
+              onUnavailable={(name) => setNotice(`${name} is not available in this beta yet.`)}
             />
+          ) : view === 'faceless' || view === 'ranking' ? (
+            <CreationPanel key={view} kind={view} capability={capabilities[view]} entitlements={entitlements}
+              activeJobs={activeJobs} busy={busy} onCreate={createTool} onBack={() => changeView('tools')} />
           ) : (
             <section className="library-section" aria-labelledby="library-title">
               <div className="section-heading">
                 <div>
-                  <p className="section-index">01 / EXPORTS</p>
-                  <h2 id="library-title">Download room</h2>
+                  <h2 id="library-title">Finished videos</h2>
                 </div>
                 <span>{clips.length} file{clips.length === 1 ? '' : 's'}</span>
               </div>
@@ -1032,7 +1073,7 @@ function StudioShell({ config, user, onSignedOut }) {
                   <h3>No exports yet.</h3>
                   <p>Finished clips will collect here.</p>
                   <button type="button" className="text-button" onClick={() => changeView('studio')}>
-                    Start a cut <ArrowRight size={15} />
+                    Create clips <ArrowRight size={15} />
                   </button>
                 </div>
               )}
@@ -1040,9 +1081,9 @@ function StudioShell({ config, user, onSignedOut }) {
           )}
 
           <footer className="studio-footer">
-            <span><LockKeyhole size={13} /> Authenticated private files</span>
+            <span><LockKeyhole size={13} /> Private workspace</span>
             <span><HardDrive size={13} /> {entitlements?.retentionHours || 24}h retention</span>
-            <span><Captions size={13} /> Caption-ready output</span>
+            <a href="/ui-licenses.txt" target="_blank" rel="noreferrer">Open-source UI</a>
           </footer>
         </div>
       </main>
@@ -1085,7 +1126,8 @@ export default function BetaApp() {
   }, [loadSession]);
 
   useEffect(() => {
-    if (config?.brand?.productName) document.title = config.brand.productName;
+    const name = config?.brand?.productName;
+    document.title = `${displayProductName(name)} · Private beta`;
   }, [config]);
 
   if (!ready) return <LoadingScreen />;
