@@ -69,9 +69,9 @@ modifying and redistributing as long as the copyright + license notice stay
 **"Can you publish videos made with it?"** Separate question, and it's on you.
 The tool is fine to publish. Clips cut from *other people's* YouTube videos can
 draw copyright strikes if you re-post them — use your own footage, or
-CC-licensed sources, for anything public. Faceless videos use Pexels/Pixabay
-footage, which their licenses allow you to use (no attribution required, but
-don't resell the clips as stock).
+properly licensed sources, for anything public. Faceless media is filtered and
+credited per asset, but that is not a legal clearance service. Review
+[`STOCK_MEDIA_TERMS.md`](STOCK_MEDIA_TERMS.md) before enabling a provider.
 
 ## 5. Keeping up with upstream (optional)
 

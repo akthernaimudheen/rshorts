@@ -140,13 +140,23 @@ def test_progress_is_persisted_and_monotonic(session, user):
         worker.set_stage(session, job.id, stage)
     assert session.get(dbmod.Job, job.id).progress == \
         worker.STAGE_PROGRESS["reframing"]
-
     # Re-entering an earlier stage (a retry) must not walk the bar backwards.
     worker.set_stage(session, job.id, "validating")
     assert session.get(dbmod.Job, job.id).progress == \
         worker.STAGE_PROGRESS["reframing"]
     assert session.get(dbmod.Job, job.id).stage == "validating"
 
+
+def test_opaque_clip_pipeline_pulses_without_claiming_a_later_stage(
+        session, user, monkeypatch):
+    job = _job(session, user)
+    q.claim(session, worker="w1")
+    worker.set_stage(session, job.id, "selecting")
+    monkeypatch.setattr(worker.time, "monotonic", lambda: 450.0)
+    worker.pulse_long_pipeline(session, job.id, started=0.0)
+    current = session.get(dbmod.Job, job.id)
+    assert current.stage == "selecting"
+    assert 45 < current.progress < worker.STAGE_PROGRESS["reframing"]
 
 def test_every_declared_stage_has_progress(session):
     for name, _ in worker.STAGES:

@@ -163,6 +163,25 @@ def set_stage(db, job_id: str, stage: str) -> None:
     db.commit()
 
 
+def pulse_long_pipeline(db, job_id: str, started: float) -> None:
+    """Keep the legacy clip progress honest while its subprocess is opaque.
+
+    main.py performs selection, reframing, captioning and encoding in one child
+    process, so there is no safe stage boundary to persist until it exits. A
+    bounded time-based pulse shows that the durable heartbeat is alive without
+    pretending a later stage has completed.
+    """
+    job = db.get(Job, job_id)
+    if job is None:
+        return
+    elapsed = max(0.0, time.monotonic() - started)
+    target = min(64, 45 + int(elapsed // 45))
+    if target > (job.progress or 0):
+        job.progress = target
+        job.heartbeat_at = utcnow()
+        db.commit()
+
+
 def check_cancelled(db, job_id: str) -> None:
     """Call between expensive stages."""
     job = db.get(Job, job_id)
@@ -462,10 +481,12 @@ def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
     check_cancelled(db, job.id)
     stage("selecting")
 
+    pulse_started = time.monotonic()
     proc = run_command_with_heartbeat(
         db, job_id=job.id, cmd=cmd, env=env,
         cwd=os.path.dirname(os.path.abspath(__file__)),
-        timeout=int(os.environ.get("WORKER_JOB_TIMEOUT", "5400")))
+        timeout=int(os.environ.get("WORKER_JOB_TIMEOUT", "5400")),
+        on_tick=lambda: pulse_long_pipeline(db, job.id, pulse_started))
     if proc.returncode != 0:
         tail = (proc.stdout or "")[-4000:] + (proc.stderr or "")[-2000:]
         raise RuntimeError(tail or "pipeline exited non-zero")

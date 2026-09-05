@@ -31,8 +31,8 @@ def test_countdown_without_narration_keeps_source_audio(tmp_path, monkeypatch):
     out = ranking.generate_ranking_short(["test-a", "test-b"], "test", str(tmp_path), music=False, narrate=False, log=lambda _: None)
     streams = probe(out["video_path"])["streams"]
     assert any(stream["codec_type"] == "audio" for stream in streams)
-    # Decode samples from a ranked source slot, after the silent intro card.
-    samples = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", "4", "-i", out["video_path"],
+    # The reference style starts directly on ranked footage (no intro card).
+    samples = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", "0.5", "-i", out["video_path"],
                                        "-t", "1", "-f", "s16le", "-ac", "1", "-"])
     import array
     pcm = array.array('h', samples)
@@ -44,19 +44,55 @@ def test_narration_controls_each_video_slot(tmp_path, monkeypatch):
     monkeypatch.setattr(ranking, "_download", lambda *args: "fake.mp4")
     monkeypatch.setattr(ranking, "_probe_dur", lambda _: 25)
     monkeypatch.setattr(ranking.transcribe_backends, "transcribe_media", lambda _: {})
-    monkeypatch.setattr(ranking, "_intro_card", lambda *args, **kwargs: None)
     monkeypatch.setattr(ranking, "_cut_and_frame", lambda *args, **kwargs: 8)
     model = ranking._RankResult(title="Slots", intro="intro", outro="outro", ranking=[
         ranking._Ranked(source_index=i, label="test", one_liner="line", best_start=0, best_end=8)
         for i in range(2)])
     monkeypatch.setattr(ranking, "rank_sources", lambda *args: model)
     def voice(*args, minimum_durations, **kwargs):
-        assert minimum_durations == [3.2, 8, 8, 2.6]
-        return "voice.wav", [4, 9, 8, 4]
+        assert minimum_durations == [8, 8]
+        return "voice.wav", [9, 8]
     monkeypatch.setattr(ranking._fl, "synth_voice", voice)
     monkeypatch.setattr(ranking._subs, "generate_ass", lambda *args, **kwargs: False)
     monkeypatch.setattr(ranking.os, "replace", lambda *args: None)
     monkeypatch.setattr(ranking.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd))
     ranking.generate_ranking_short(["test-a", "test-b"], "test", str(tmp_path), music=False, narrate=True, log=lambda _: None)
     pads = [cmd for cmd in calls if str(cmd[-1]).endswith("_pad.mp4")]
-    assert [float(cmd[cmd.index("-t") + 1]) for cmd in pads] == [4, 9, 8, 4]
+    assert [float(cmd[cmd.index("-t") + 1]) for cmd in pads] == [9]
+
+
+def test_mobile_ranking_overlay_is_persistent_and_compact():
+    graph = ranking.ranking_overlay(
+        "Ranking funny cat moments",
+        [(3, "Sleepy cat"), (2, "White cat"), (1, "Fast cat")],
+        active_rank=2)
+    assert "RANKING FUNNY CAT MOMENTS" in graph
+    assert all(f"text='{rank}.'" in graph for rank in (3, 2, 1))
+    assert "fontsize=170" not in graph
+    assert graph.count("drawbox=") == 3  # title, accent and active-row plate
+
+
+def test_countdown_order_is_worst_to_best(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ranking, "_download", lambda *args: "fake.mp4")
+    monkeypatch.setattr(ranking, "_probe_dur", lambda _: 20)
+    monkeypatch.setattr(ranking.transcribe_backends, "transcribe_media", lambda _: {})
+    result = ranking._RankResult(
+        title="Order", intro="unused", outro="unused", ranking=[
+            ranking._Ranked(source_index=0, label="Worst", one_liner="A",
+                            best_start=0, best_end=8),
+            ranking._Ranked(source_index=1, label="Best", one_liner="B",
+                            best_start=0, best_end=8),
+        ])
+    monkeypatch.setattr(ranking, "rank_sources", lambda *args: result)
+    def cut(src, start, end, rank, label, out, **kwargs):
+        calls.append((rank, label))
+        return 8
+    monkeypatch.setattr(ranking, "_cut_and_frame", cut)
+    monkeypatch.setattr(ranking.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ranking.shutil, "copyfile", lambda *args: None)
+    monkeypatch.setattr(ranking.os, "replace", lambda *args: None)
+    ranking.generate_ranking_short(
+        ["a", "b"], "best", str(tmp_path), narrate=False, music=False,
+        log=lambda _: None)
+    assert calls == [(2, "Worst"), (1, "Best")]

@@ -60,10 +60,26 @@ def any_configured(*providers: str) -> bool:
 
 
 def feature_available(feature: str) -> bool:
+    if feature == "stock_footage":
+        # Pexels/Pixabay need credentials; Openverse/Wikimedia do not, but
+        # remain explicit operator opt-ins because their per-asset licences
+        # and attribution duties differ.
+        pexels = configured("pexels") and _flag("STOCK_PEXELS_ENABLED", True)
+        pixabay = configured("pixabay") and _flag("STOCK_PIXABAY_ENABLED", True)
+        openverse = _flag("STOCK_OPENVERSE_ENABLED", False)
+        wikimedia = _flag("STOCK_WIKIMEDIA_ENABLED", False)
+        return pexels or pixabay or openverse or wikimedia
     required = FEATURE_REQUIREMENTS.get(feature)
     if not required:
         return True
     return any_configured(*required)
+
+
+def _flag(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def fingerprint(provider: str) -> str | None:

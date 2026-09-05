@@ -167,6 +167,7 @@ def _clip_json(clip: Asset):
         "score": meta.get("score"),
         "narrated": bool(meta.get("narrated")),
         "voiceCommercialStatus": meta.get("voiceCommercialStatus"),
+        "attribution": meta.get("attribution") or [],
         "expiresAt": (as_aware(clip.expires_at).isoformat()
                       if clip.expires_at else None),
         # Deliberately NOT a file URL. Clips are reachable only through the

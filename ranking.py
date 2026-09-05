@@ -29,7 +29,7 @@ import faceless_local as _fl
 import llm_backend
 import subtitles as _subs
 import transcribe_backends
-from ffmpeg_utils import QUALITY, escape_filter_value, video_encode_args
+from ffmpeg_utils import QUALITY, QUALITY_FAST, escape_filter_value, video_encode_args
 
 W, H, FPS = _fl.W, _fl.H, _fl.FPS
 
@@ -135,27 +135,65 @@ SOURCES:
 # cut + frame each ranked moment
 # --------------------------------------------------------------------------- #
 
+_RANK_COLORS = ("0xFFD54A", "0xF5F5F5", "0xFF6B6B",
+                "0x66E3A4", "0xCDA7FF", "0x64B5F6")
+
+
+def _short_overlay_text(value: str, limit: int) -> str:
+    # Curly apostrophe avoids FFmpeg's single-quoted filter-value edge case.
+    value = " ".join(str(value or "").replace("'", "’").split())
+    return escape_filter_value(value[:limit].upper())
+
+
+def ranking_overlay(title: str, rows: list[tuple[int, str]],
+                    active_rank: int) -> str:
+    """A compact, persistent countdown overlay inspired by mobile rank videos."""
+    safe_title = _short_overlay_text(title, 34)
+    filters = [
+        "drawbox=x=36:y=54:w=1008:h=116:color=black@0.72:t=fill",
+        "drawbox=x=36:y=164:w=1008:h=6:color=0xFFD54A@0.95:t=fill",
+        f"drawtext=text='{safe_title}':font='DejaVu Sans Condensed':"
+        "fontcolor=white:fontsize=56:borderw=3:bordercolor=black:"
+        "x=68:y=80",
+    ]
+    for index, (rank, label) in enumerate(rows):
+        y = 214 + index * 112
+        colour = _RANK_COLORS[(rank - 1) % len(_RANK_COLORS)]
+        opacity = "1.0" if rank == active_rank else "0.72"
+        label_colour = "white" if rank == active_rank else "white@0.72"
+        safe_label = _short_overlay_text(label, 22)
+        if rank == active_rank:
+            filters.append(
+                f"drawbox=x=38:y={y - 5}:w=650:h=102:"
+                "color=black@0.62:t=fill")
+        filters.extend([
+            f"drawtext=text='{rank}.':font='DejaVu Sans Condensed':"
+            f"fontcolor={colour}@{opacity}:fontsize=82:borderw=6:"
+            f"bordercolor=black:x=48:y={y}",
+            f"drawtext=text='{safe_label}':font='DejaVu Sans Condensed':"
+            f"fontcolor={label_colour}:fontsize=42:borderw=4:"
+            f"bordercolor=black:x=154:y={y + 25}",
+        ])
+    return ",".join(filters)
+
+
 def _cut_and_frame(src: str, start: float, end: float, rank: int, label: str,
-                   out: str, *, keep_audio: bool = False):
+                   out: str, *, keep_audio: bool = False,
+                   title: str = "Ranking", rows: list[tuple[int, str]] | None = None):
     span = max(2.0, end - start)
-    badge = f"#{rank}"
-    safe_label = escape_filter_value(label.upper())
-    # Badge + label sit in the TOP third so the burned karaoke captions own the
-    # bottom third — no overlap.
+    rows = rows or [(rank, label)]
+    overlay = ranking_overlay(title, rows, rank)
     vf = (
         f"scale={W}:{H}:force_original_aspect_ratio=increase,"
         f"crop={W}:{H},setsar=1,fps={FPS},"
-        f"drawtext=text='{badge}':fontcolor=0xFFE500:fontsize=170:borderw=10:"
-        f"bordercolor=black:x=60:y=90,"
-        f"drawtext=text='{safe_label}':fontcolor=white:fontsize=58:borderw=6:"
-        f"bordercolor=black:x=70:y=290,"
+        f"{overlay},"
         f"format=yuv420p"
     )
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.2f}",
          "-i", src, "-t", f"{span:.2f}", "-vf", vf,
          *(["-c:a", "aac", "-ar", "48000", "-ac", "2"] if keep_audio else ["-an"]),
-         *video_encode_args(QUALITY), out],
+         *video_encode_args(QUALITY_FAST), out],
         check=True)
     return span
 
@@ -183,11 +221,13 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
                            on_stage=None, check_cancelled=None) -> dict:
     os.makedirs(out_dir, exist_ok=True)
     t0 = time.time()
+    stage = on_stage or (lambda _name: None)
     if not 2 <= len(urls) <= 6:
         raise ValueError("give between 2 and 6 source URLs")
 
     # 1-2. download + transcribe. A dead/blocked URL is skipped, not fatal, as
     # long as at least two sources survive.
+    stage("probing")
     srcs, transcripts, durs = [], [], []
     for i, u in enumerate(urls):
         try:
@@ -197,37 +237,37 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
             continue
         srcs.append(p)
         durs.append(_probe_dur(p))
+        stage("transcribing")
         log(f"   📝 transcribing source {len(srcs)}...")
         transcripts.append(transcribe_backends.transcribe_media(p))
     if len(srcs) < 2:
         raise RuntimeError(f"only {len(srcs)} of {len(urls)} sources were reachable")
 
     # 3. rank
+    stage("selecting")
     res = rank_sources(criterion, transcripts, durs, log)
-    order = list(reversed(res.ranking))        # #N first ... #1 last
+    # The model contract is already worst-to-best, which is exactly the
+    # countdown playback order: #N first, #1 last.
+    order = list(res.ranking)
 
     # 4. cut + frame each moment
+    stage("reframing")
     log("✂️  Cutting ranked moments...")
-    segs, seg_durs, narration_lines = [], [], [res.intro]
-    intro_seg = os.path.join(out_dir, "seg_intro.mp4")
-    _intro_card(res.title, 3.2, intro_seg, with_audio=not narrate)
-    segs.append(intro_seg)
-    seg_durs.append(3.2)
+    segs, seg_durs, narration_lines = [], [], []
+    rows = [
+        (len(order) - index, item.label)
+        for index, item in enumerate(order)
+    ]
 
     for pos, r in enumerate(order):
         rank_num = len(order) - pos
         seg = os.path.join(out_dir, f"seg_{rank_num:02d}.mp4")
         span = _cut_and_frame(srcs[r.source_index], r.best_start, r.best_end,
-                              rank_num, r.label, seg, keep_audio=not narrate)
+                              rank_num, r.label, seg, keep_audio=not narrate,
+                              title=res.title, rows=rows)
         segs.append(seg)
         seg_durs.append(span)
         narration_lines.append(f"Number {rank_num}. {r.label}. {r.one_liner}")
-
-    outro_seg = os.path.join(out_dir, "seg_outro.mp4")
-    _intro_card(res.outro, 2.6, outro_seg, with_audio=not narrate)
-    segs.append(outro_seg)
-    seg_durs.append(2.6)
-    narration_lines.append(res.outro)
 
     # 5. narration — optional.
     #
@@ -255,12 +295,15 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
         # video to that exact slot; stretching only the video made later lines
         # drift onto earlier ranks and -shortest cut the countdown off early.
         target = ndur if narrate else vdur
+        if not narrate or ndur <= vdur + 0.05:
+            padded.append(seg)
+            continue
         p = seg.replace(".mp4", "_pad.mp4")
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1",
              "-i", seg, "-t", f"{target:.2f}",
              *(["-an"] if narrate else ["-c:a", "aac", "-ar", "48000", "-ac", "2"]),
-             *video_encode_args(QUALITY), p], check=True)
+             *video_encode_args(QUALITY_FAST), p], check=True)
         padded.append(p)
 
     # 6. assemble (reuse faceless_local's concat + mux + captions)
@@ -296,8 +339,11 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
 
     made = False
     if vo_wav is not None:
+        stage("captioning")
         log("   💬 timing captions...")
-        transcript = transcribe_backends.transcribe_media(vo_wav)
+        beats = [type("Beat", (), {"narration": line})()
+                 for line in narration_lines]
+        transcript = _fl.estimated_transcript(beats, vo_durs)
     style = _subs.AUTO_CAPTION_STYLE
     ass = os.path.join(out_dir, "captions.ass")
     final = os.path.join(out_dir, f"{_fl._slug(res.title)}.mp4")
@@ -321,6 +367,7 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
     else:
         os.replace(voiced, final)
 
+    stage("encoding")
     log(f"✅ {final}")
     return {
         "video_path": final,

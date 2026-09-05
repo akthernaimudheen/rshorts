@@ -20,21 +20,18 @@ Public entry point: generate_faceless_short().
 """
 
 import glob
-import hashlib
 import json
 import math
 import os
 import subprocess
 import time
-import urllib.parse
-import urllib.request
 
 from pydantic import BaseModel, Field
 
 import llm_backend
+import stock_media
 import subtitles as _subs
-import transcribe_backends
-from ffmpeg_utils import (METADATA_SCRUB, QUALITY, audio_encode_args,
+from ffmpeg_utils import (METADATA_SCRUB, QUALITY, QUALITY_FAST, audio_encode_args,
                           escape_filter_value, video_encode_args)
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -88,6 +85,20 @@ class _Beat(BaseModel):
     visual_query: str = Field(
         description="2-4 word stock-footage search, concrete and filmable "
                     "(e.g. 'city traffic timelapse', 'hands typing laptop').")
+    visual_alternatives: list[str] = Field(
+        default_factory=list,
+        description="Up to two different concrete stock searches for the same beat.")
+
+    def visual_queries(self) -> list[str]:
+        queries = [self.visual_query, *self.visual_alternatives]
+        out = []
+        for query in queries:
+            query = " ".join(str(query or "").split())[:100]
+            if query and query.lower() not in {item.lower() for item in out}:
+                out.append(query)
+            if len(out) == 3:
+                break
+        return out
 
 
 class _Script(BaseModel):
@@ -108,6 +119,8 @@ Write EXACTLY {beats} beats. Rules:
 - The last beat lands a payoff or a takeaway. No "like and subscribe".
 - visual_query must be a literal thing a stock library would have footage of.
   Prefer motion (timelapse, aerial, slow motion) and avoid text/logos/charts.
+- visual_alternatives must contain exactly two distinct, literal searches for
+  the same narration beat. Change the subject or camera action, not just word order.
 - Do not number the beats or add stage directions inside narration.
 """
     data, _cost = llm_backend.generate_json(prompt, _Script)
@@ -115,7 +128,7 @@ Write EXACTLY {beats} beats. Rules:
     # Guard against the model over/under-shooting the beat count.
     script.beats = script.beats[:beats]
     for i, b in enumerate(script.beats, 1):
-        log(f"   {i}. {b.narration[:70]}  [{b.visual_query}]")
+        log(f"   {i}. {b.narration[:70]}  [{', '.join(b.visual_queries())}]")
     return script
 
 
@@ -190,61 +203,8 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
 
 
 # --------------------------------------------------------------------------- #
-# 3. B-roll (Pexels -> Pixabay -> generated card)
+# 3. B-roll (Pexels -> Pixabay -> Openverse/Wikimedia -> generated card)
 # --------------------------------------------------------------------------- #
-
-def _http_json(url: str, headers: dict) -> dict:
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode())
-
-
-def _download(url: str, dest: str):
-    req = urllib.request.Request(url, headers={"User-Agent": "shortsmith/1.0"})
-    with urllib.request.urlopen(req, timeout=90) as resp, open(dest, "wb") as fh:
-        while chunk := resp.read(1 << 16):
-            fh.write(chunk)
-
-
-def _pexels_clip(query: str, dest: str) -> bool:
-    key = os.environ.get("PEXELS_API_KEY", "").strip()
-    if not key:
-        return False
-    try:
-        url = ("https://api.pexels.com/videos/search?per_page=5&orientation=portrait"
-               f"&query={urllib.parse.quote(query)}")
-        data = _http_json(url, {"Authorization": key})
-        for video in data.get("videos", []):
-            files = sorted(
-                (f for f in video.get("video_files", []) if f.get("height")),
-                key=lambda f: abs((f.get("height") or 0) - H))
-            for f in files:
-                if f.get("link"):
-                    _download(f["link"], dest)
-                    return os.path.getsize(dest) > 0
-    except Exception as e:  # network / quota / shape drift -> next source
-        print(f"   ⚠️ Pexels '{query}': {e}")
-    return False
-
-
-def _pixabay_clip(query: str, dest: str) -> bool:
-    key = os.environ.get("PIXABAY_API_KEY", "").strip()
-    if not key:
-        return False
-    try:
-        url = (f"https://pixabay.com/api/videos/?key={key}"
-               f"&q={urllib.parse.quote(query)}&per_page=5")
-        data = _http_json(url, {"User-Agent": "shortsmith/1.0"})
-        for hit in data.get("hits", []):
-            streams = hit.get("videos", {})
-            for size in ("large", "medium", "small"):
-                link = streams.get(size, {}).get("url")
-                if link:
-                    _download(link, dest)
-                    return os.path.getsize(dest) > 0
-    except Exception as e:
-        print(f"   ⚠️ Pixabay '{query}': {e}")
-    return False
 
 
 _CARD_COLORS = ["0x1e293b", "0x0f172a", "0x312e81", "0x134e4a", "0x3b0764",
@@ -268,24 +228,35 @@ def _gradient_card(query: str, dest: str, seconds: float, idx: int):
          "-vf", vf, "-an", "-t", f"{dur}", dest], check=True)
 
 
-def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=print):
+def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=print,
+                *, return_provenance: bool = False):
     os.makedirs(STOCK_CACHE, exist_ok=True)
-    paths = []
+    paths, provenance = [], []
     for i, (beat, dur) in enumerate(zip(beats, durations)):
-        h = hashlib.sha1(beat.visual_query.lower().encode()).hexdigest()[:12]
-        cached = os.path.join(STOCK_CACHE, f"{h}.mp4")
-        if not os.path.isfile(cached) or os.path.getsize(cached) == 0:
-            if _pexels_clip(beat.visual_query, cached) or \
-               _pixabay_clip(beat.visual_query, cached):
-                log(f"   🎞️ beat {i+1}: stock '{beat.visual_query}'")
-            else:
-                card = os.path.join(out_dir, f"card_{i:02d}.mp4")
-                _gradient_card(beat.visual_query, card, dur, i)
-                log(f"   🎨 beat {i+1}: gradient card (no stock match)")
-                paths.append(card)
-                continue
-        paths.append(cached)
-    return paths
+        found = stock_media.fetch(
+            beat.visual_queries(), dur, STOCK_CACHE, log=log)
+        if found:
+            path, credit, source = found
+            credit = {**credit, "beat": i + 1}
+            paths.append(path)
+            provenance.append(credit)
+            label = "cached" if source == "cache" else credit["provider"]
+            log(f"   🎞️ beat {i+1}: {label} '{credit['query']}'")
+            continue
+
+        card = os.path.join(out_dir, f"card_{i:02d}.mp4")
+        _gradient_card(beat.visual_query, card, dur, i)
+        paths.append(card)
+        provenance.append({
+            "beat": i + 1, "provider": "rshorts-generated",
+            "source_url": "", "asset_id": f"gradient-{i + 1}",
+            "author": "rshorts", "license": "First-party generated visual",
+            "attribution_url": "",
+            "retrieval_date": time.strftime("%Y-%m-%d"),
+            "media_type": "generated", "query": beat.visual_query,
+        })
+        log(f"   🎨 beat {i+1}: gradient card (all media searches failed)")
+    return (paths, provenance) if return_provenance else paths
 
 
 # --------------------------------------------------------------------------- #
@@ -299,8 +270,9 @@ def _segment(src: str, seconds: float, out: str, push_in: bool):
     z_expr = ("min(1+0.0009*on,1.18)" if push_in
               else "if(lte(on,1),1.18,max(1.18-0.0009*on,1))")
     vf = (
-        f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase,"
-        f"crop={W*2}:{H*2},"
+        f"scale={math.ceil(W*1.25)}:{math.ceil(H*1.25)}:"
+        f"force_original_aspect_ratio=increase,"
+        f"crop={math.ceil(W*1.25)}:{math.ceil(H*1.25)},"
         f"zoompan=z='{z_expr}':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
         f":s={W}x{H}:fps={FPS},"
         f"trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=yuv420p"
@@ -309,8 +281,26 @@ def _segment(src: str, seconds: float, out: str, push_in: bool):
         ["ffmpeg", "-y", "-loglevel", "error",
          "-stream_loop", "-1", "-i", src, "-t", f"{seconds + 0.2:.3f}",
          "-vf", vf, "-an", "-r", str(FPS),
-         *video_encode_args(QUALITY), out],
+         *video_encode_args(QUALITY_FAST), out],
         check=True)
+
+
+def estimated_transcript(beats, durations: list[float]) -> dict:
+    """Word timings from known narration slots, avoiding a second STT pass."""
+    words, offset = [], 0.0
+    for beat, duration in zip(beats, durations):
+        tokens = str(beat.narration or "").split()
+        usable = max(0.1, duration - 0.12)
+        step = usable / max(1, len(tokens))
+        for index, token in enumerate(tokens):
+            words.append({
+                "word": (" " if words else "") + token,
+                "start": offset + index * step,
+                "end": offset + min(usable, (index + 1) * step),
+            })
+        offset += duration
+    return {"text": " ".join(str(b.narration) for b in beats),
+            "segments": [{"words": words}]}
 
 
 def _music_bed(out_dir: str, total: float) -> str | None:
@@ -364,10 +354,10 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
              "-map", "0:v", "-map", "1:a", "-shortest",
              *faceless_audio_args(), "-c:v", "copy", voiced], check=True)
 
-    # Captions: whisper the finished voiceover, then reuse the clip pipeline's
-    # karaoke ASS + burn.
+    # The narration text and its per-beat slots are already known. Estimating
+    # word timings removes a full Whisper transcription pass from every render.
     log("   💬 timing captions...")
-    transcript = transcribe_backends.transcribe_media(vo_wav)
+    transcript = estimated_transcript(script.beats, durations)
     style = FACELESS_CAPTION_STYLE
     ass = os.path.join(out_dir, "captions.ass")
     final = os.path.join(out_dir, f"{_slug(script.title)}.mp4")
@@ -412,7 +402,10 @@ def generate_faceless_short(topic: str, out_dir: str, *, beats: int = 5,
 
     script = write_script(topic, beats, log)
     vo_wav, durations = synth_voice(script.beats, voice, out_dir, log)
-    broll = fetch_broll(script.beats, durations, out_dir, log)
+    broll, attribution = fetch_broll(
+        script.beats, durations, out_dir, log, return_provenance=True)
+    attribution_json, attribution_text = stock_media.write_attributions(
+        out_dir, attribution)
     final = assemble(script, broll, durations, vo_wav, out_dir, log, music)
 
     return {
@@ -421,6 +414,9 @@ def generate_faceless_short(topic: str, out_dir: str, *, beats: int = 5,
         "title": script.title,
         "hook": script.hook,
         "beats": [b.model_dump() for b in script.beats],
+        "attribution": attribution,
+        "attribution_json": attribution_json,
+        "attribution_text": attribution_text,
         "duration": round(_probe_duration(final), 1),
         "elapsed": round(time.time() - t0, 1),
     }

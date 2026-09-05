@@ -203,8 +203,10 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         check_cancelled()
 
     stage("reframing")            # visuals
-    broll = faceless_local.fetch_broll(script.beats, durations, workdir,
-                                       log=_relay(stage))
+    broll, attribution = faceless_local.fetch_broll(
+        script.beats, durations, workdir, log=_relay(stage),
+        return_provenance=True)
+    faceless_local.stock_media.write_attributions(workdir, attribution)
     if check_cancelled:
         check_cancelled()
 
@@ -224,6 +226,9 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
                  "topic": topic, "beats": len(script.beats),
                  "narrated": True, "voice": voice,
                  "voiceCommercialStatus": voice_config.VOICES[voice]["commercial_status"],
+                 # Retained with the private export after the temporary render
+                 # directory is removed, and exposed by the owner-scoped API.
+                 "attribution": attribution,
                  # Recorded so the UI can say the visuals are placeholders
                  # rather than letting the customer wonder.
                  "stockFootage": provider_config.feature_available(

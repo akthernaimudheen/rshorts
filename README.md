@@ -74,6 +74,11 @@ Open <http://localhost:5175>.
 | `GEMINI_API_KEY` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | per-scene layout picking (optional) |
 | `PEXELS_API_KEY` | [pexels.com/api](https://www.pexels.com/api/) | faceless-video stock footage |
 | `PIXABAY_API_KEY` | [pixabay.com/api/docs](https://pixabay.com/api/docs/) | faceless-video stock (fallback) |
+| `STOCK_OPENVERSE_ENABLED=true` | [Openverse API](https://docs.openverse.org/api/reference/index.html) | licensed still-image fallback |
+| `STOCK_WIKIMEDIA_ENABLED=true` | [Wikimedia API](https://www.mediawiki.org/wiki/API:Imageinfo) | Commons image/video fallback |
+
+Every faceless export stores owner-visible visual credits. New keyless sources
+are off until the operator reviews [the stock-media terms and assumptions](docs/STOCK_MEDIA_TERMS.md).
 
 Piper voice models aren't in the repo (63 MB each). Download the
 `en_US-amy-medium` and `en_US-hfc_male-medium` `.onnx` + `.onnx.json` pairs from
@@ -99,7 +104,7 @@ A 16 GB RAM upgrade lets you drop the cloud LLM and run a local 7–8B model +
 
 - [x] Clip generator, local + free
 - [x] Faceless AI videos
-- [ ] Viral ranking videos (rank N clips against a criterion → countdown short)
+- [x] Viral ranking videos (rank N clips against a criterion → countdown short)
 - [ ] Manual timeline editor (reorder / trim / re-style before export)
 
 ---

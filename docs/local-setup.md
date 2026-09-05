@@ -99,6 +99,10 @@ MAX_CONCURRENT_JOBS=1
 GEMINI_API_KEY=...
 PEXELS_API_KEY=...
 PIXABAY_API_KEY=...
+STOCK_PEXELS_ENABLED=true
+STOCK_PIXABAY_ENABLED=true
+STOCK_OPENVERSE_ENABLED=false
+STOCK_WIKIMEDIA_ENABLED=false
 ```
 
 `.env` is gitignored — keep your keys there, never in a committed file.
@@ -118,8 +122,9 @@ Both stay in the foreground; run them in separate terminals (or `tmux`).
   captioned 1080×1920 clips land in `output/<job-id>/`.
 - **Faceless:** dashboard → Faceless Video → a topic → a ~30 s narrated short.
 
-Typical timings on the reference machine: a 10-min source → 3 clips in
-~4–7 min; a faceless short in ~90 s.
+Timings vary with source duration, CPU/GPU, provider latency and cache state.
+Faceless renders skip a redundant voice-transcription pass and reuse cached
+stock assets; the first uncached render is expected to take longer.
 
 ## Troubleshooting
 

@@ -46,7 +46,7 @@ const STAGE_LABELS = {
   validating: 'Checking your source',
   probing: 'Reading video details',
   transcribing: 'Building the transcript',
-  selecting: 'Finding strong moments',
+  selecting: 'Finding moments and creating clips',
   reframing: 'Following the subject',
   captioning: 'Styling captions',
   encoding: 'Rendering your clips',
@@ -376,6 +376,23 @@ function ClipCard({ clip }) {
           <p className="clip-card__expiry"><Clock3 size={12} /> Kept until {formatDate(clip.expiresAt)}</p>
         )}
         {clip.voiceCommercialStatus === 'unverified' && <p className="clip-card__expiry">Amy narration · Private test export · Commercial use unverified</p>}
+        {clip.attribution?.length > 0 && (
+          <details className="clip-card__credits">
+            <summary>Visual credits</summary>
+            <ol>
+              {clip.attribution.map((item, index) => (
+                <li key={`${item.provider}-${item.asset_id}-${index}`}>
+                  <strong>{item.provider === 'rshorts-generated' ? 'Generated visual' : item.provider}</strong>
+                  {item.author && <span> by {item.author}</span>}
+                  {item.license && <small>{item.license}</small>}
+                  {item.attribution_url && (
+                    <a href={item.attribution_url} target="_blank" rel="noreferrer">Source</a>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
         {error && <p className="inline-error" role="alert">{error}</p>}
       </article>
 
