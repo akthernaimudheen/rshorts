@@ -119,7 +119,7 @@ def test_permanent_message_explains_the_actual_problem():
 @pytest.mark.parametrize("raw", [
     "Traceback (most recent call last): File \"/srv/app/main.py\", line 412",
     "ffmpeg -i /root/projects/shortsmith/output/abc/source.mp4 failed",
-    "Authorization: Bearer gsk_1P1oAxhJaCgOePFDcmOXWGdy",
+    "Authorization: Bearer gsk_EXAMPLEFAKEKEYNOTREAL000",
 ])
 def test_user_message_never_echoes_the_raw_failure(raw):
     """The mapping is a closed set of sentences; nothing from the log reaches
@@ -136,7 +136,7 @@ def test_user_message_never_echoes_the_raw_failure(raw):
 # --------------------------------------------------------------------------- #
 
 @pytest.mark.parametrize("secret", [
-    "gsk_1P1oAxhJaCgOePFDcmOXWGdyb3FYn2Co",
+    "gsk_EXAMPLEFAKEKEYNOTREAL000000000000",
     "sk_live_abcdef1234567890",
     "AIzaSyD-1234567890abcdefghij",
 ])

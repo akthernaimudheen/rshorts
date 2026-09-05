@@ -121,6 +121,13 @@ def user_message(text: str | None, *, attempts_remaining: bool = True) -> str:
 _REDACTIONS = [
     (re.compile(r"\b(sk|gsk|pk|rk)_[A-Za-z0-9_\-]{8,}", re.I), "[redacted-key]"),
     (re.compile(r"\bAIza[A-Za-z0-9_\-]{10,}"), "[redacted-key]"),
+    # Google OAuth-style tokens (AQ.Ab8..., ya29....). This is the shape a
+    # Gemini API key can take, and a provider error will echo it straight
+    # back at you — the incident that motivated this was a key of exactly
+    # this form sitting outside every pattern we had.
+    (re.compile(r"\bAQ\.[A-Za-z0-9_\-]{10,}"), "[redacted-key]"),
+    (re.compile(r"\bya29\.[A-Za-z0-9_\-]{10,}"), "[redacted-key]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[redacted-key]"),
     # The optional scheme word matters: "Authorization: Bearer <token>" would
     # otherwise redact only "Bearer" and leave the credential in place.
     (re.compile(r"(?i)\b(authorization|api[-_ ]?key|token|password|secret)"
