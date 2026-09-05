@@ -43,6 +43,7 @@ from sqlalchemy import select
 import entitlements
 import job_errors
 import jobqueue
+import provider_config
 import source_urls
 import storage
 from db import (Asset, AssetKind, Job, JobStatus, SessionLocal, User, utcnow)
@@ -589,7 +590,15 @@ def run_forever(*, redis_client=None, once: bool = False,
                 shutdown: Shutdown | None = None) -> int:
     shutdown = shutdown or Shutdown().install()
     worker = jobqueue.worker_id()
-    log.info("worker started", extra={"worker": worker})
+    # Say it once at startup rather than leaving a credentials file
+    # readable by every account on the box.
+    provider_config.warn_on_insecure_env_file(log=log)
+    log.info("worker started", extra={
+        "worker": worker,
+        # Presence only. Never the value, and never the fingerprint
+        # of a key we are about to use in a subprocess.
+        "llm": provider_config.feature_available("moment_selection"),
+    })
 
     processed = 0
     idle_rounds = 0

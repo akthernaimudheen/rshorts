@@ -32,6 +32,7 @@ import api_security
 import entitlements
 import jobqueue
 import product_config
+import provider_config
 import source_urls
 import storage
 from api_deps import (clear_session_cookie, get_db, owned_clip, owned_job,
@@ -663,6 +664,18 @@ def list_users(admin=Depends(require_admin), db=Depends(get_db)):
                       ).scalars().all()
     return {"users": [{**_user_json(u),
                        "credits": entitlements.balance(db, u.id)} for u in rows]}
+
+
+@router.get("/api/admin/providers")
+def provider_status(admin=Depends(require_admin)):
+    """Which providers are wired up, for an operator.
+
+    Presence and a truncated fingerprint only — never a value. The fingerprint
+    lets an operator confirm two environments hold the *same* key without
+    either of them printing it. Admin-only and absent from /api/config: which
+    providers an operator has configured is not a customer's business.
+    """
+    return provider_config.status()
 
 
 @router.get("/api/admin/kill-switch")
