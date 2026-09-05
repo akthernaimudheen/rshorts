@@ -60,10 +60,8 @@ http://127.0.0.1:8091 {
         basic_auth {
             demo {$DEMO_GATE_HASH}
         }
-        @large expression `{http.request.content_length} > 54525952`
-        respond @large "Upload limit is 50 MB." 413
         request_body {
-            max_size 52MiB
+            max_size 50MiB
         }
         header /api/config Content-Type application/json
         respond /api/config `''' + json.dumps(config) + '''` 200
