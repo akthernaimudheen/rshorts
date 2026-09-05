@@ -5526,7 +5526,14 @@ class SaaSAnalyzeRequest(BaseModel):
     actor_gender: str = "female"
 
 
-@app.post("/api/saasshorts/analyze")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.post("/api/saasshorts/analyze")
 async def saasshorts_analyze(
     req: SaaSAnalyzeRequest,
     request: Request,
@@ -5590,7 +5597,14 @@ class SaaSActorRequest(BaseModel):
     product_description: Optional[str] = None
 
 
-@app.post("/api/saasshorts/actor-upload")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.post("/api/saasshorts/actor-upload")
 async def saasshorts_actor_upload(request: Request, file: UploadFile = File(...)):
     """Upload a custom actor image (stored locally only, not S3)."""
     # SaaSShorts is part of the paid product — require entitlement in cloud mode
@@ -5628,7 +5642,14 @@ async def saasshorts_actor_upload(request: Request, file: UploadFile = File(...)
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/api/saasshorts/actor-options")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.post("/api/saasshorts/actor-options")
 async def saasshorts_actor_options(
     req: SaaSActorRequest,
     request: Request,
@@ -5675,7 +5696,14 @@ async def saasshorts_actor_options(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/api/saasshorts/gallery")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.get("/api/saasshorts/gallery")
 async def saasshorts_video_gallery(limit: int = 50):
     """List all UGC videos from the public gallery."""
     try:
@@ -5697,7 +5725,14 @@ class SaaSPostRequest(BaseModel):
     timezone: Optional[str] = "UTC"
 
 
-@app.post("/api/saasshorts/post")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.post("/api/saasshorts/post")
 async def saasshorts_post_to_socials(req: SaaSPostRequest, request: Request):
     """Post an AI Shorts video to social media via Upload-Post."""
     if req.job_id not in saas_jobs:
@@ -5777,7 +5812,14 @@ async def saasshorts_post_to_socials(req: SaaSPostRequest, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/gallery", response_class=HTMLResponse)
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.get("/gallery", response_class=HTMLResponse)
 async def gallery_html_page():
     """SEO gallery page with all generated UGC videos."""
     import html as html_mod
@@ -5848,7 +5890,14 @@ h1{{font-size:28px;font-weight:700;padding:40px 20px 0;text-align:center}}
 </body></html>'''
 
 
-@app.get("/video/{video_id}", response_class=HTMLResponse)
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.get("/video/{video_id}", response_class=HTMLResponse)
 async def video_html_page(video_id: str):
     """SEO individual video page with og:video meta tags."""
     import html as html_mod
@@ -5930,7 +5979,14 @@ h1{{font-size:22px;font-weight:700;margin-bottom:8px}}
 </body></html>'''
 
 
-@app.get("/api/saasshorts/actor-gallery")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.get("/api/saasshorts/actor-gallery")
 async def saasshorts_actor_gallery():
     """List all previously generated actor images from public S3."""
     try:
@@ -5953,7 +6009,14 @@ class SaaSGenerateRequest(BaseModel):
     share_to_gallery: bool = False
 
 
-@app.post("/api/saasshorts/generate")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.post("/api/saasshorts/generate")
 async def saasshorts_generate(
     req: SaaSGenerateRequest,
     request: Request,
@@ -6118,7 +6181,14 @@ async def saasshorts_generate(
     return {"job_id": job_id, "status": "processing"}
 
 
-@app.get("/api/saasshorts/status/{job_id}")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.get("/api/saasshorts/status/{job_id}")
 async def saasshorts_status(job_id: str, request: Request):
     """Poll SaaSShorts job status."""
     if job_id not in saas_jobs:
@@ -6133,7 +6203,14 @@ async def saasshorts_status(job_id: str, request: Request):
     }
 
 
-@app.get("/api/saasshorts/voices")
+# PHASE 4: route registration removed. AI Shorts is blocked on three
+# independent grounds (product scope, per-video provider cost with no
+# billing path, synthetic-likeness policy) - see
+# product_config.LICENCE_BLOCKED_FEATURES['ai_spokesperson']. The scope
+# gate already 404s these, but an unregistered route cannot be exposed by
+# an allow-list mistake, and these call paid third-party APIs. The
+# functions stay importable; they are simply not reachable.
+# Was: @app.get("/api/saasshorts/voices")
 async def saasshorts_voices(
     x_elevenlabs_key: Optional[str] = Header(None, alias="X-ElevenLabs-Key"),
 ):

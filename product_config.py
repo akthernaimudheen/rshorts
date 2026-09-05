@@ -129,6 +129,24 @@ BETA_ALLOWED_ROUTES = frozenset({
 # A feature listed here MUST refuse at the API boundary even when its code
 # path works and its providers are configured. Working code is not permission.
 LICENCE_BLOCKED_FEATURES = {
+    "ai_spokesperson": {
+        "blocker": "Three independent blockers, any one of which is "
+                   "sufficient. (1) Product scope: generating a synthetic "
+                   "human spokesperson is explicitly out of beta scope. "
+                   "(2) Cost: it depends on fal.ai for actor images and "
+                   "b-roll and on ElevenLabs for voice, both billed "
+                   "per-video. In a beta with admin-granted credits and no "
+                   "payments, every job is an unpriced cost to the operator. "
+                   "(3) Likeness: it produces a synthetic person and "
+                   "lip-syncs speech to them, which needs a disclosure and "
+                   "likeness-rights position and a read of each provider's "
+                   "content terms.",
+        "unblock": "A product decision to include synthetic presenters, a "
+                   "billing path that recovers per-video provider cost, and "
+                   "a written likeness/disclosure position reviewed against "
+                   "fal.ai and ElevenLabs content terms.",
+        "owner": "product + legal + billing",
+    },
     "faceless_video": {
         "blocker": "Piper TTS is GPL-3.0-or-later, which is incompatible with "
                    "closed commercial distribution. Its voice models are "
