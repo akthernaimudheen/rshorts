@@ -19,6 +19,7 @@ Public entry point: generate_ranking_short().
 
 import math
 import os
+import shutil
 import subprocess
 import time
 
@@ -43,8 +44,13 @@ def _download(url: str, dest_dir: str, idx: int, log) -> str:
         return out
     fmt = ("bestvideo[height<=720]+bestaudio/best[height<=720]/best[ext=mp4]/best")
     log(f"   ⬇️  source {idx+1}: {url}")
+    # Same shared player-client list as the clip generator. Without it this
+    # uses yt-dlp's default web client, which YouTube currently refuses with a
+    # 403 on the data request while still answering metadata.
+    import source_urls
     subprocess.run(
         ["yt-dlp", "-q", "--no-warnings", "-f", fmt,
+         "--extractor-args", source_urls.youtube_player_client_arg(),
          "--merge-output-format", "mp4", "-o", out, url],
         check=True)
     return out
@@ -170,7 +176,8 @@ def _intro_card(text: str, seconds: float, out: str):
 
 def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
                            voice: str = "amy", music: bool = True,
-                           log=print) -> dict:
+                           narrate: bool = True, log=print,
+                           on_stage=None, check_cancelled=None) -> dict:
     os.makedirs(out_dir, exist_ok=True)
     t0 = time.time()
     if not 2 <= len(urls) <= 6:
@@ -219,11 +226,22 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
     seg_durs.append(2.6)
     narration_lines.append(res.outro)
 
-    # 5. narration — one Piper wav per line, timed to its segment
-    class _Beat:
-        def __init__(self, text): self.narration = text
-    beats = [_Beat(t) for t in narration_lines]
-    vo_wav, vo_durs = _fl.synth_voice(beats, voice, out_dir, log)
+    # 5. narration — optional.
+    #
+    # Piper is GPL-3.0-or-later with separately licensed voice models, so the
+    # beta ships this tool without a synthetic voice. Without narration the
+    # countdown still reads: each segment carries a rank badge and a label,
+    # and the sources keep their own audio. What changes is segment length —
+    # with narration each segment is padded to its spoken line, without it
+    # each segment keeps its own cut length.
+    if narrate:
+        class _Beat:
+            def __init__(self, text): self.narration = text
+        beats = [_Beat(t) for t in narration_lines]
+        vo_wav, vo_durs = _fl.synth_voice(beats, voice, out_dir, log)
+    else:
+        vo_wav, vo_durs = None, list(seg_durs)
+        log("narration disabled; using on-screen labels only")
 
     # Pad each segment's video to at least its narration length so the voice
     # never runs into the next rank.
@@ -250,7 +268,11 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
     total = _probe_dur(silent)
     bed = _fl._music_bed(out_dir, total) if music else None
     voiced = os.path.join(out_dir, "voiced.mp4")
-    if bed:
+    if vo_wav is None:
+        # No narration: the concatenated segments already carry the sources'
+        # own audio, so this stage is a pass-through rather than a mux.
+        shutil.copyfile(silent, voiced)
+    elif bed:
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", silent, "-i", vo_wav,
              "-i", bed, "-filter_complex",
@@ -264,19 +286,24 @@ def generate_ranking_short(urls: list[str], criterion: str, out_dir: str, *,
              "-map", "0:v", "-map", "1:a", "-shortest",
              *_fl.audio_encode_args(), "-c:v", "copy", voiced], check=True)
 
-    log("   💬 timing captions...")
-    transcript = transcribe_backends.transcribe_media(vo_wav)
+    made = False
+    if vo_wav is not None:
+        log("   💬 timing captions...")
+        transcript = transcribe_backends.transcribe_media(vo_wav)
     style = _subs.AUTO_CAPTION_STYLE
     ass = os.path.join(out_dir, "captions.ass")
     final = os.path.join(out_dir, f"{_fl._slug(res.title)}.mp4")
-    made = _subs.generate_ass(
-        transcript, 0.0, total + 1, ass,
-        max_chars=style["max_chars"], max_duration=style["max_duration"],
-        alignment=style["alignment"], fontsize=style["font_size"],
-        font_name=style["font_name"], font_color=style["font_color"],
-        border_color=style["border_color"], border_width=style["border_width"],
-        highlight_color=style["highlight_color"], effect=style["effect"],
-        base_opacity=style["base_opacity"], uppercase=style["uppercase"])
+    if vo_wav is not None:
+        made = _subs.generate_ass(
+            transcript, 0.0, total + 1, ass,
+            max_chars=style["max_chars"], max_duration=style["max_duration"],
+            alignment=style["alignment"], fontsize=style["font_size"],
+            font_name=style["font_name"], font_color=style["font_color"],
+            border_color=style["border_color"],
+            border_width=style["border_width"],
+            highlight_color=style["highlight_color"], effect=style["effect"],
+            base_opacity=style["base_opacity"],
+            uppercase=style["uppercase"])
     if made:
         _subs.burn_subtitles(
             voiced, ass, final,

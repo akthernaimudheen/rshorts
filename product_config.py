@@ -110,6 +110,8 @@ BETA_ALLOWED_ROUTES = frozenset({
     "POST /api/jobs/{job_id}/cancel",
     "GET /api/jobs",
     "POST /api/faceless/generate",
+    "POST /api/ranking/generate",
+    "GET /api/ranking/capability",
     "GET /api/faceless/capability",
     "GET /api/clips",
     "GET /api/clips/{clip_id}/download",
@@ -156,8 +158,6 @@ BETA_DISABLED_FEATURES = {
     "faceless_video": "Secondary mode. Depends on Piper voice models and "
                       "stock-media provider terms that are not cleared, and "
                       "does not yet use the durable job store.",
-    "ranking_video": "Secondary mode. Ingests third-party URLs, which the beta "
-                     "does not permit.",
     "thumbnail_studio": "Out of beta scope; depends on image-generation terms.",
     "clip_editing_suite": "Re-render / reframe / hooks / effects / translate are "
                           "deferred until they run through the durable job "

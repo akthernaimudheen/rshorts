@@ -49,7 +49,6 @@ BLOCKED_IN_BETA = [
     ("POST", "/api/saasshorts/generate"),
     ("POST", "/api/saasshorts/analyze"),
     ("POST", "/api/thumbnail/generate"),
-    ("POST", "/api/ranking/generate"),
     ("POST", "/api/render"),
     ("POST", "/api/translate"),
     ("POST", "/api/hook"),

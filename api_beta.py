@@ -31,6 +31,7 @@ import accounts
 import api_security
 import entitlements
 import faceless_service
+import ranking_service
 import jobqueue
 import product_config
 import provider_config
@@ -101,6 +102,12 @@ class FacelessBody(BaseModel):
     topic: str = Field(min_length=1, max_length=400)
     beats: int = Field(default=5, ge=3, le=8)
     voice: str = Field(default="amy", max_length=40)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class RankingBody(BaseModel):
+    urls: list[str] = Field(min_length=2, max_length=6)
+    criterion: str = Field(min_length=1, max_length=200)
     idempotency_key: str | None = Field(default=None, max_length=120)
 
 
@@ -625,6 +632,73 @@ def faceless_generate(body: FacelessBody, request: Request,
                    subject_user_id=user.id, object_type="job",
                    object_id=job.id, detail={"credits": cost,
                                              "beats": clean["beats"]},
+                   ip=client_ip(request))
+    db.commit()
+    return {"job": _job_json(job), "created": created, "creditsReserved": cost}
+
+
+# --------------------------------------------------------------------------- #
+# ranking video — several YouTube sources, one countdown
+# --------------------------------------------------------------------------- #
+
+@router.get("/api/ranking/capability")
+def ranking_capability(user=Depends(require_user)):
+    """States plainly that narration is off and why, so the customer is not
+    surprised by a silent countdown."""
+    return ranking_service.describe_capability()
+
+
+@router.post("/api/ranking/generate")
+def ranking_generate(body: RankingBody, request: Request,
+                     user=Depends(require_user), _csrf=Depends(require_csrf),
+                     db=Depends(get_db)):
+    """Validate -> limits -> reserve -> durable job -> idempotent response.
+
+    Sources are canonicalised through the same YouTube-only validator the clip
+    generator uses, so this is not arbitrary URL ingestion: exact host match,
+    one video per link, no channels or playlists.
+    """
+    check_rate_limit("job_create", user.id)
+
+    if not jobqueue.accepting_jobs():
+        raise SafeError(503, "New jobs are paused. Try again shortly.",
+                        code="intake_paused")
+
+    try:
+        clean = ranking_service.validate_request(urls=body.urls,
+                                                 criterion=body.criterion)
+    except ranking_service.RankingError as exc:
+        raise SafeError(400, str(exc), code="invalid_request")
+
+    if body.idempotency_key:
+        existing = db.execute(
+            select(Job).where(Job.user_id == user.id,
+                              Job.idempotency_key == body.idempotency_key)
+        ).scalar_one_or_none()
+        if existing is not None:
+            return {"job": _job_json(existing), "created": False}
+
+    try:
+        entitlements.check_concurrent_jobs(db, user.id)
+    except entitlements.LimitExceeded as exc:
+        raise SafeError(429, str(exc), code="concurrency_limit")
+
+    cost = ranking_service.credits_for(len(clean["urls"]))
+    try:
+        job, created = jobqueue.enqueue(
+            db, user_id=user.id, kind=JobKind.ranking,
+            idempotency_key=body.idempotency_key, params=clean)
+        entitlements.reserve(db, user_id=user.id, job_id=job.id, credits=cost)
+    except entitlements.InsufficientCredits as exc:
+        db.rollback()
+        raise SafeError(402, f"Not enough credits: this needs {exc.required}, "
+                             f"you have {exc.available}.",
+                        code="insufficient_credits")
+
+    accounts.audit(db, action="ranking.created", actor_user_id=user.id,
+                   subject_user_id=user.id, object_type="job",
+                   object_id=job.id,
+                   detail={"credits": cost, "sources": len(clean["urls"])},
                    ip=client_ip(request))
     db.commit()
     return {"job": _job_json(job), "created": created, "creditsReserved": cost}
