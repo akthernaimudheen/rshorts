@@ -23,11 +23,12 @@ Design notes worth keeping in mind when extending:
 import enum
 import os
 import uuid
+from decimal import Decimal
 from datetime import datetime, timezone
 
 from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, DateTime,
                         Enum, ForeignKey, Index, Integer, String, Text,
-                        UniqueConstraint, create_engine, func)
+                        UniqueConstraint, Numeric, create_engine, func)
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
 from sqlalchemy.orm import (DeclarativeBase, Mapped, mapped_column,
                             relationship, sessionmaker)
@@ -547,6 +548,73 @@ class UsageEvent(Base):
 # --------------------------------------------------------------------------- #
 # audit + deletion
 # --------------------------------------------------------------------------- #
+
+class UsageOperation(Base):
+    """Provider-independent accounting; the existing credit ledger owns balance.
+
+    project_id is the durable job ID snapshot (kept after media/job deletion).
+    Monetary values are integer millionths of currency, never binary floats.
+    Unknown cost/usage is NULL, not a claim that an operation was free.
+    """
+    __tablename__ = "usage_operations"
+
+    id: Mapped[str] = _uuid_col(primary_key=True, default=uid)
+    user_id: Mapped[str] = _uuid_col(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    operation_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    reservation_id: Mapped[str | None] = _uuid_col(
+        ForeignKey("credit_reservations.id", ondelete="SET NULL"), nullable=True)
+    provider: Mapped[str] = mapped_column(String(60), nullable=False)
+    provider_model: Mapped[str] = mapped_column(String(120), nullable=False)
+    operation_type: Mapped[str] = mapped_column(String(60), nullable=False)
+    usage_unit: Mapped[str] = mapped_column(String(30), nullable=False)
+    estimated_usage: Mapped[Decimal | None] = mapped_column(Numeric(20, 6), nullable=True)
+    actual_usage: Mapped[Decimal | None] = mapped_column(Numeric(20, 6), nullable=True)
+    estimated_cost_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    provider_cost_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # NULL for beta credits: a credit grant is not cash revenue.
+    user_charge_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    currency: Mapped[str] = mapped_column(String(3), default="USD", nullable=False)
+    credits_reserved: Mapped[int] = mapped_column(Integer, nullable=False)
+    credits_to_charge: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    credits_consumed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    credits_refunded: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="reserved", nullable=False)
+    provider_request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "operation_id", name="uq_usage_operation_user_key"),
+        UniqueConstraint("reservation_id", name="uq_usage_operation_reservation"),
+        Index("ix_usage_operations_user_time", "user_id", "created_at"),
+        Index("ix_usage_operations_project_status", "project_id", "status"),
+        CheckConstraint("credits_reserved >= 0 AND credits_to_charge >= 0 AND credits_consumed >= 0 AND credits_refunded >= 0", name="ck_operation_credits_positive"),
+        CheckConstraint("credits_consumed + credits_refunded <= credits_reserved AND credits_to_charge <= credits_reserved", name="ck_operation_credits_ceiling"),
+        CheckConstraint("estimated_usage >= 0 AND actual_usage >= 0", name="ck_operation_usage_positive"),
+        CheckConstraint("estimated_cost_micros >= 0 AND provider_cost_micros >= 0 AND user_charge_micros >= 0", name="ck_operation_money_positive"),
+        CheckConstraint("status IN ('reserved','running','awaiting_project','succeeded','failed','cancelled','unknown')", name="ck_operation_status"),
+    )
+
+
+class ProviderBudget(Base):
+    """A shared provider dispatch lock and cooldown, not a wallet balance."""
+    __tablename__ = "provider_budgets"
+    provider: Mapped[str] = mapped_column(String(60), primary_key=True)
+    blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class UsageOperationEvent(Base):
+    """Append-only lifecycle journal. No prompts, audio, headers or raw errors."""
+    __tablename__ = "usage_operation_events"
+    id: Mapped[str] = _uuid_col(primary_key=True, default=uid)
+    operation_id: Mapped[str] = _uuid_col(ForeignKey("usage_operations.id", ondelete="CASCADE"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    detail: Mapped[dict | None] = _json_col(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    __table_args__ = (Index("ix_usage_operation_events_operation", "operation_id", "created_at"),)
+
 
 class AuditEvent(Base):
     """Append-only administrative and security trail. Never contains secrets."""

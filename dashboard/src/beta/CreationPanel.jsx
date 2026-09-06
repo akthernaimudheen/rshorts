@@ -17,12 +17,13 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
   const chosen = voice || narration?.defaultVoice || 'amy';
   const selected = voices.find((item) => item.id === chosen);
   const usesVoice = faceless || narrate;
+  const deepgram = faceless && capability?.premiumNarrationIncluded;
   const urls = links.split('\n').map((url) => url.trim()).filter(Boolean);
   const cost = faceless ? beats * (capability?.creditsPerBeat || 1)
     : urls.length * (capability?.creditsPerSource || 2);
   const concurrentLimit = activeJobs >= (entitlements?.maxConcurrentJobs || 1);
   const insufficient = cost > (entitlements?.creditsRemaining || 0);
-  const ready = capability?.available && (!usesVoice || selected?.available);
+  const ready = capability?.available && (!usesVoice || deepgram || selected?.available);
   const valid = faceless ? topic.trim().length > 0 : urls.length >= 2 && urls.length <= 6 && criterion.trim();
 
   const submit = async (event) => {
@@ -96,15 +97,16 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
             )}
             {usesVoice && (
               <label className="creation-field">
-                <span>Narration voice</span>
+                <span>{deepgram ? 'Local fallback voice' : 'Narration voice'}</span>
                 <select value={chosen} onChange={(event) => setVoice(event.target.value)} disabled={busy}>
-                  {voices.length ? voices.map((item) => <option key={item.id} value={item.id} disabled={!item.available}>{item.label}</option>)
+                  {voices.length ? voices.map((item) => <option key={item.id} value={item.id} disabled={!deepgram && !item.available}>{item.label}</option>)
                     : <option value="amy">Amy · Private test voice</option>}
                 </select>
               </label>
             )}
           </div>
-          {usesVoice && <p className="creation-hint">Amy is commercially unverified. These exports are for private testing, not a cleared commercial release.{' '}
+          {deepgram && <p className="creation-hint">Deepgram AI narration is included within the studio’s usage budget. If it is unavailable, we use your permitted local fallback. Check the export for the voice used.</p>}
+          {usesVoice && <p className="creation-hint">Amy is commercially unverified. Exports that use Amy are for private testing, not a cleared commercial release.{' '}
             {selected?.modelCard && <a href={selected.modelCard} target="_blank" rel="noreferrer">Read the model card ↗</a>}
           </p>}
           <label className="rights-check">
@@ -126,7 +128,7 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
           {faceless && <div className="caption-sample" aria-label="Caption style: fixed text with colour highlighting"><div className="caption-sample__scene"><span>See the world<br /><em>a little differently.</em></span></div><span>Clean captions</span><small>Fixed text · Colour highlight · No bounce</small></div>}
           <ul className="output-features">
             <li>{faceless ? 'Write the script' : 'Read and rank your sources'}</li>
-            <li>{usesVoice ? 'Record Amy’s narration' : 'Use the source audio'}</li>
+            <li>{usesVoice ? deepgram ? 'Generate Deepgram narration, with a local fallback' : 'Record Amy’s narration' : 'Use the source audio'}</li>
             <li>Assemble scenes and captions</li>
             <li>Render a private MP4</li>
           </ul>

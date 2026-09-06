@@ -34,8 +34,7 @@ path without a migration of live data.
 import os
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select, update
 
 from db import (CreditGrant, CreditReservation, Job, JobStatus,
                 ReservationStatus, UsageEvent, User, utcnow)
@@ -120,8 +119,8 @@ def _held(session, user_id: str) -> int:
 
 def balance(session, user_id: str) -> int:
     now = utcnow()
-    return _granted(session, user_id, now) - _committed(session, user_id) \
-        - _held(session, user_id)
+    return max(0, _granted(session, user_id, now) - _committed(session, user_id)
+               - _held(session, user_id))
 
 
 def summary(session, user_id: str) -> dict:
@@ -138,7 +137,7 @@ def summary(session, user_id: str) -> dict:
         "creditsGranted": granted,
         "creditsUsed": committed,
         "creditsHeld": held,
-        "creditsRemaining": granted - committed - held,
+        "creditsRemaining": max(0, granted - committed - held),
         "maxConcurrentJobs": (user.max_concurrent_jobs
                               if user and user.max_concurrent_jobs is not None
                               else BETA_PLAN["max_concurrent_jobs"]),
@@ -163,7 +162,9 @@ def release_stale_holds(session, *, user_id: str) -> int:
     Active jobs keep their reservations. Successful jobs are charged, not
     refunded. Concurrency limits count active jobs, not credit holds; this
     operation does not cancel queued work or replace a running worker."""
-    from db import Job, TERMINAL_JOB_STATUSES
+    from db import Job, TERMINAL_JOB_STATUSES, UsageOperation
+
+    _lock_user(session, user_id)
 
     released = 0
     rows = session.execute(
@@ -173,13 +174,21 @@ def release_stale_holds(session, *, user_id: str) -> int:
     ).scalars().all()
 
     for row in rows:
-        job = session.get(Job, row.job_id) if row.job_id else None
+        operation = session.execute(select(UsageOperation).where(
+            UsageOperation.reservation_id == row.id)).scalar_one_or_none()
+        project_id = row.job_id or (operation.project_id if operation else None)
+        job = session.get(Job, project_id) if project_id else None
+        if operation and operation.operation_type != "generation":
+            from usage_ledger import settle_project
+            if job is None or job.status in TERMINAL_JOB_STATUSES:
+                settle_project(session, user_id=user_id, project_id=project_id)
+                session.refresh(row)
+                released += int(row.status == ReservationStatus.released)
+            continue
         if job is not None and job.status == JobStatus.succeeded:
             commit_for_job(session, job_id=job.id)
         elif job is None or job.status in TERMINAL_JOB_STATUSES:
-            row.status = ReservationStatus.released
-            row.settled_at = utcnow()
-            released += 1
+            released += int(release(session, reservation_id=row.id))
     return released
 
 
@@ -230,30 +239,25 @@ def grant_credits(session, *, user_id: str, credits: int, reason: str,
     """Admin-granted beta credits. `external_ref` is the idempotency handle for
     a future Stripe-driven grant: the unique constraint makes a replayed
     webhook a no-op instead of free money."""
-    if credits <= 0:
+    if type(credits) is not int or credits <= 0:
         raise ValueError("grant must be positive")
+
+    _lock_user(session, user_id)
 
     if external_ref:
         existing = session.execute(
             select(CreditGrant).where(CreditGrant.external_ref == external_ref)
         ).scalar_one_or_none()
         if existing:
+            if existing.user_id != user_id or existing.credits != credits:
+                raise ValueError("grant idempotency conflict")
             return existing
 
     grant = CreditGrant(user_id=user_id, credits=credits, reason=reason,
                         granted_by=granted_by, expires_at=expires_at,
                         external_ref=external_ref)
     session.add(grant)
-    try:
-        session.flush()
-    except IntegrityError:
-        session.rollback()
-        if external_ref:
-            return session.execute(
-                select(CreditGrant).where(
-                    CreditGrant.external_ref == external_ref)
-            ).scalar_one()
-        raise
+    session.flush()
     return grant
 
 
@@ -264,19 +268,30 @@ def grant_credits(session, *, user_id: str, credits: int, reason: str,
 def _lock_user(session, user_id: str):
     """Serialise concurrent reservations for one account.
 
-    Without this, two simultaneous requests can both read the same balance and
-    both reserve it. Postgres takes a row lock; SQLite (tests, local dev) is
-    single-writer already so the no-op is safe there."""
+    Take the write lock BEFORE reading balance or settlement state. A SQLite
+    no-op UPDATE is necessary: single-writer does not serialize earlier reads.
+    The caller owns commit/rollback; these helpers never commit half a job.
+    """
     if session.bind.dialect.name == "postgresql":
-        session.execute(
-            select(User.id).where(User.id == user_id).with_for_update())
+        found = session.execute(
+            select(User.id).where(User.id == user_id).with_for_update()).scalar_one_or_none()
+    else:
+        found = session.execute(update(User).where(User.id == user_id)
+                                .values(id=User.id)).rowcount
+    if not found:
+        raise ValueError("account not found")
 
 
 def reserve(session, *, user_id: str, job_id: str | None, credits: int
             ) -> CreditReservation:
     """Hold credits. Raises InsufficientCredits rather than returning None."""
-    if credits <= 0:
+    if type(credits) is not int or credits <= 0:
         raise ValueError("reservation must be positive")
+
+    _lock_user(session, user_id)
+    if job_id and session.execute(select(Job.id).where(
+            Job.id == job_id, Job.user_id == user_id)).scalar_one_or_none() is None:
+        raise ValueError("project not found")
 
     # Idempotent: a job already holding a reservation gets the same one back.
     if job_id:
@@ -284,9 +299,9 @@ def reserve(session, *, user_id: str, job_id: str | None, credits: int
             select(CreditReservation).where(CreditReservation.job_id == job_id)
         ).scalar_one_or_none()
         if existing:
+            if existing.user_id != user_id:
+                raise ValueError("reservation owner mismatch")
             return existing
-
-    _lock_user(session, user_id)
 
     available = balance(session, user_id)
     if available < credits:
@@ -296,17 +311,10 @@ def reserve(session, *, user_id: str, job_id: str | None, credits: int
         user_id=user_id, job_id=job_id, credits=credits,
         status=ReservationStatus.held)
     session.add(reservation)
-    try:
-        session.flush()
-    except IntegrityError:
-        # Lost a race on uq_credit_reservation_job — the other writer's
-        # reservation is the winner and is equally valid.
-        session.rollback()
-        if job_id:
-            return session.execute(
-                select(CreditReservation).where(
-                    CreditReservation.job_id == job_id)).scalar_one()
-        raise
+    session.flush()
+    if job_id:
+        from usage_ledger import track_generation
+        track_generation(session, reservation)
     return reservation
 
 
@@ -319,48 +327,59 @@ def resize_held_reservation_for_job(session, *, job_id: str,
     before downloading media. Replays are idempotent, and an increase cannot
     take the account below zero.
     """
-    if credits <= 0:
+    if type(credits) is not int or credits <= 0:
         raise ValueError("reservation must be positive")
     reservation = session.execute(
         select(CreditReservation).where(CreditReservation.job_id == job_id)
     ).scalar_one_or_none()
     if reservation is None:
         raise ValueError("job has no credit reservation")
+    _lock_user(session, reservation.user_id)
+    session.refresh(reservation)
     if reservation.status is not ReservationStatus.held:
         return reservation
     if reservation.credits == credits:
         return reservation
 
-    _lock_user(session, reservation.user_id)
     available_with_current_hold = balance(session, reservation.user_id) \
         + reservation.credits
     if available_with_current_hold < credits:
         raise InsufficientCredits(credits, available_with_current_hold)
     reservation.credits = credits
     session.flush()
+    from usage_ledger import track_generation
+    track_generation(session, reservation)
     return reservation
 
 
 def commit(session, *, reservation_id: str, quantity: float = 0.0,
            unit: str = "seconds", kind: str = "clip_job",
-           meta: dict | None = None) -> UsageEvent | None:
+           meta: dict | None = None, credits_consumed: int | None = None) -> UsageEvent | None:
     """Convert a hold into consumed usage. Replaying returns None (already
     settled) instead of writing a second UsageEvent."""
     reservation = session.get(CreditReservation, reservation_id)
     if reservation is None:
         return None
+    _lock_user(session, reservation.user_id)
+    session.refresh(reservation)
     if reservation.status is not ReservationStatus.held:
         return None
+
+    charge = reservation.credits if credits_consumed is None else credits_consumed
+    if type(charge) is not int or not 0 <= charge <= reservation.credits:
+        raise ValueError("charge exceeds reservation")
 
     reservation.status = ReservationStatus.committed
     reservation.settled_at = utcnow()
 
     event = UsageEvent(
         user_id=reservation.user_id, job_id=reservation.job_id, kind=kind,
-        credits=reservation.credits, quantity=quantity, unit=unit,
+        credits=charge, quantity=quantity, unit=unit,
         meta=meta)
     session.add(event)
     session.flush()
+    from usage_ledger import reservation_settled
+    reservation_settled(session, reservation, charge=charge, quantity=quantity, unit=unit)
     return event
 
 
@@ -370,11 +389,15 @@ def release(session, *, reservation_id: str) -> bool:
     reservation = session.get(CreditReservation, reservation_id)
     if reservation is None:
         return False
+    _lock_user(session, reservation.user_id)
+    session.refresh(reservation)
     if reservation.status is not ReservationStatus.held:
         return False
     reservation.status = ReservationStatus.released
     reservation.settled_at = utcnow()
     session.flush()
+    from usage_ledger import reservation_settled
+    reservation_settled(session, reservation, charge=None)
     return True
 
 
@@ -384,7 +407,11 @@ def release_for_job(session, *, job_id: str) -> bool:
     ).scalar_one_or_none()
     if reservation is None:
         return False
-    return release(session, reservation_id=reservation.id)
+    released = release(session, reservation_id=reservation.id)
+    from usage_ledger import settle_project
+    settle_project(session, user_id=reservation.user_id, project_id=job_id,
+                   success=False)
+    return released
 
 
 def commit_for_job(session, *, job_id: str, quantity: float = 0.0,
@@ -394,8 +421,15 @@ def commit_for_job(session, *, job_id: str, quantity: float = 0.0,
     ).scalar_one_or_none()
     if reservation is None:
         return None
-    return commit(session, reservation_id=reservation.id, quantity=quantity,
-                  meta=meta)
+    job = session.get(Job, job_id)
+    if job and job.status in (JobStatus.failed, JobStatus.cancelled):
+        release_for_job(session, job_id=job_id)
+        return None
+    event = commit(session, reservation_id=reservation.id, quantity=quantity,
+                   kind=f"{job.kind.value}_job" if job else "clip_job", meta=meta)
+    from usage_ledger import settle_project
+    settle_project(session, user_id=reservation.user_id, project_id=job_id)
+    return event
 
 
 # --------------------------------------------------------------------------- #

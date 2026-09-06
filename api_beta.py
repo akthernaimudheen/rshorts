@@ -22,7 +22,7 @@ they cannot pay for, or charges them for work that never started.
 import logging
 import os
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import desc, select
@@ -167,6 +167,7 @@ def _clip_json(clip: Asset):
         "score": meta.get("score"),
         "narrated": bool(meta.get("narrated")),
         "voiceCommercialStatus": meta.get("voiceCommercialStatus"),
+        "narration": meta.get("narration") or [],
         "attribution": meta.get("attribution") or [],
         "expiresAt": (as_aware(clip.expires_at).isoformat()
                       if clip.expires_at else None),
@@ -205,6 +206,16 @@ def get_config(request: Request, db=Depends(get_db)):
 @router.get("/api/entitlements")
 def get_entitlements(user=Depends(require_user), db=Depends(get_db)):
     return entitlements.summary(db, user.id)
+
+
+@router.get("/api/usage")
+def get_usage(limit: int = Query(50, ge=1, le=100),
+              offset: int = Query(0, ge=0, le=10000),
+              user=Depends(require_user), db=Depends(get_db)):
+    import usage_ledger
+    return {"operations": usage_ledger.history(db, user_id=user.id,
+                                               limit=limit, offset=offset),
+            "wallet": entitlements.summary(db, user.id)}
 
 
 # --------------------------------------------------------------------------- #

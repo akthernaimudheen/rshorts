@@ -98,6 +98,7 @@ BETA_ALLOWED_ROUTES = frozenset({
 
     # entitlements shown in the UI (no checkout in the beta)
     "GET /api/entitlements",
+    "GET /api/usage",
 
     # upload -> process -> status -> private download
     "POST /api/uploads",

@@ -33,6 +33,7 @@ import entitlements
 import product_config
 import provider_config
 import voice_config
+import narration_provider
 import job_errors
 import storage
 from db import JobKind
@@ -109,16 +110,19 @@ def describe_capability() -> dict:
     credit, rather than explaining afterwards."""
     voices = voice_config.catalogue()
     usable = [v for v in voices if v["available"]]
+    deepgram_ready = narration_provider.configured()
     script_ok = provider_config.feature_available("moment_selection")
 
     reason = None
-    if not usable:
+    if not usable and not deepgram_ready:
         reason = "voice"
     elif not script_ok:
         reason = "provider"
 
     return {
-        "available": bool(usable) and script_ok,
+        "available": (bool(usable) or deepgram_ready) and script_ok,
+        "narrationProvider": "auto" if deepgram_ready else "piper",
+        "premiumNarrationIncluded": deepgram_ready,
         "reason": reason,
         # Present even when unusable, so the interface can say WHY rather
         # than showing an empty dropdown.
@@ -156,7 +160,7 @@ def validate_request(*, topic: str, beats, voice: str) -> dict:
     # The voice gate carries its own reason, so a tester is told to set
     # PIPER_ENABLED rather than just "unavailable". In production with an
     # unverified voice this refuses regardless of any other setting.
-    refusal = voice_config.voice_refusal(voice)
+    refusal = narration_provider.narration_refusal(voice)
     if refusal:
         raise FacelessError(refusal)
 
@@ -187,7 +191,7 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     stage("validating")
     if not topic:
         raise FacelessError("This job has no topic.")
-    refusal = voice_config.voice_refusal(voice)
+    refusal = narration_provider.narration_refusal(voice)
     if refusal:
         raise FacelessError(f"Narration unavailable: {refusal}")
 
@@ -197,8 +201,15 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         check_cancelled()
 
     stage("transcribing")         # narration synthesis
+    narration = []
+    context = None
+    if db is not None and getattr(job, "user_id", None) and getattr(job, "id", None):
+        from sqlalchemy.orm import sessionmaker
+        context = narration_provider.Context(job.user_id, job.id,
+            sessionmaker(bind=db.get_bind(), expire_on_commit=False))
     vo_wav, durations = faceless_local.synth_voice(
-        script.beats, voice, workdir, log=_relay(stage))
+        script.beats, voice, workdir, log=_relay(stage),
+        narration_context=context, narration_metadata=narration)
     if check_cancelled:
         check_cancelled()
 
@@ -225,7 +236,10 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         "meta": {"title": script.title, "hook": script.hook,
                  "topic": topic, "beats": len(script.beats),
                  "narrated": True, "voice": voice,
-                 "voiceCommercialStatus": voice_config.VOICES[voice]["commercial_status"],
+                 "voiceCommercialStatus": ("provider_terms" if narration and
+                     all(item["provider"] == "deepgram" for item in narration)
+                     else voice_config.VOICES[voice]["commercial_status"]),
+                 "narration": narration, "syntheticNarration": True,
                  # Retained with the private export after the temporary render
                  # directory is removed, and exposed by the owner-scoped API.
                  "attribution": attribution,

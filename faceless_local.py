@@ -149,31 +149,54 @@ def _probe_duration(path: str) -> float:
 
 def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
                 *, minimum_durations: list[float] | None = None,
-                delivery: str = "standard"):
-    """One Piper wav per beat + a concatenated vo.wav. Returns (vo_path, per_beat_seconds)."""
+                delivery: str = "standard", narration_context=None,
+                narration_metadata: list | None = None):
+    """One WAV per beat, using Deepgram when allowed, then gated Piper fallback."""
     import voice_config
+    import narration_provider
     if delivery not in VOICE_DELIVERIES:
         raise ValueError("Unknown narration delivery")
     settings = VOICE_DELIVERIES[delivery]
-    refusal = voice_config.voice_refusal(voice)
-    if refusal:
-        raise RuntimeError(f"Narration unavailable: {refusal}")
-    model, config = voice_config.model_files(voice)
+    os.makedirs(out_dir, exist_ok=True)
+    deepgram_audio = False
+    details = []
+    if narration_context is not None and narration_provider.configured():
+        try:
+            total_chars = sum(len(b.narration) for b in beats)
+            if total_chars > narration_provider._integer("DEEPGRAM_MAX_CHARS_JOB", 8000, 16000):
+                raise narration_provider.NarrationUnavailable("job_character_limit")
+            for i, beat in enumerate(beats):
+                details.append(narration_provider.generate(
+                    beat.narration, os.path.join(out_dir, f"vo_{i:02d}.wav"),
+                    narration_context))
+            deepgram_audio = bool(beats)
+        except Exception:
+            # Consistent voice across the video. A partial provider failure
+            # falls back for every beat; successful paid audio stays cached.
+            log("Deepgram unavailable or budget reached; using the permitted local voice.")
+            details = []
+    if not deepgram_audio:
+        refusal = voice_config.voice_refusal(voice)
+        if refusal:
+            raise RuntimeError(f"Narration unavailable: {refusal}")
+        model, config = voice_config.model_files(voice)
 
     use_cuda = os.environ.get("PIPER_CUDA", "").strip() == "1"
     wavs, durations = [], []
     for i, beat in enumerate(beats):
         wav = os.path.join(out_dir, f"vo_{i:02d}.wav")
-        cmd = [voice_config.executable(), "-m", model, "--config", config, "-f", wav]
-        if delivery != "standard":
-            cmd += ["--length-scale", str(settings["length_scale"]),
-                    "--sentence-silence", str(settings["sentence_silence"])]
-        if use_cuda:
-            cmd.append("--cuda")
-        proc = subprocess.run(cmd, input=beat.narration, text=True,
-                              capture_output=True, timeout=180)
-        if proc.returncode != 0 or not os.path.isfile(wav):
-            raise RuntimeError(f"Piper failed on beat {i}: {proc.stderr[:300]}")
+        if not deepgram_audio:
+            cmd = [voice_config.executable(), "-m", model, "--config", config, "-f", wav]
+            if delivery != "standard":
+                cmd += ["--length-scale", str(settings["length_scale"]),
+                        "--sentence-silence", str(settings["sentence_silence"])]
+            if use_cuda:
+                cmd.append("--cuda")
+            proc = subprocess.run(cmd, input=beat.narration, text=True,
+                                  capture_output=True, timeout=180)
+            if proc.returncode != 0 or not os.path.isfile(wav):
+                raise RuntimeError(f"Local narration failed on beat {i}.")
+            details.append({"provider": "piper", "model": voice_config.VOICES[voice]["id"], "cached": False})
         spoken_duration = _probe_duration(wav)
         if spoken_duration <= 0:
             raise RuntimeError("Piper failed: narration produced no audio")
@@ -183,7 +206,9 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
         padding = max(settings["pause"], minimum - spoken_duration)
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", wav,
-             "-af", f"apad=pad_dur={padding:.4f}", pad], check=True)
+             "-af", f"apad=pad_dur={padding:.4f}",
+             "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", pad], check=True,
+            timeout=120)
         wavs.append(pad)
         durations.append(_probe_duration(pad))
         log(f"   🎙️ beat {i+1}: {durations[-1]:.1f}s")
@@ -199,6 +224,8 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
          "-i", concat_list, "-c", "copy", vo], check=True)
     log(f"   🔊 voiceover total: {sum(durations):.1f}s")
+    if narration_metadata is not None:
+        narration_metadata.extend(details)
     return vo, durations
 
 
@@ -282,7 +309,7 @@ def _segment(src: str, seconds: float, out: str, push_in: bool):
          "-stream_loop", "-1", "-i", src, "-t", f"{seconds + 0.2:.3f}",
          "-vf", vf, "-an", "-r", str(FPS),
          *video_encode_args(QUALITY_FAST), out],
-        check=True)
+        check=True, timeout=max(120, seconds * 40))
 
 
 def estimated_transcript(beats, durations: list[float]) -> dict:

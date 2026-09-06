@@ -1,12 +1,12 @@
 """Private worker child for long-running Faceless and Ranking pipelines.
 
-No web routes or database writes. The parent owns leases, cancellation,
-validation, credit settlement and promotion into owner-scoped storage.
+No web routes. The parent owns leases, cancellation and project settlement.
+The child records provider dispatch/usage in the same database before sending
+paid requests and returns only local output and non-secret provenance.
 """
 import json
 import os
 import sys
-from types import SimpleNamespace
 
 
 def run(workdir: str) -> None:
@@ -27,8 +27,14 @@ def run(workdir: str) -> None:
             handle.write(value)
         os.replace(temporary, os.path.join(workdir, "tool-stage.txt"))
 
-    result = service.run(None, SimpleNamespace(params=payload["params"]),
-                         workdir, on_stage=stage)
+    from sqlalchemy import select
+    from db import Job, SessionLocal, TERMINAL_JOB_STATUSES
+    with SessionLocal() as session:
+        job = session.execute(select(Job).where(
+            Job.id == payload["job_id"], Job.user_id == payload["user_id"])).scalar_one()
+        if job.status in TERMINAL_JOB_STATUSES or job.cancel_requested_at:
+            raise RuntimeError("Job no longer accepts rendering.")
+        result = service.run(session, job, workdir, on_stage=stage)
     with open(os.path.join(workdir, "tool-result.json"), "w", encoding="utf-8") as handle:
         json.dump(result, handle)
 

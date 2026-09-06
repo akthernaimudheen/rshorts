@@ -15,6 +15,11 @@ export VOICE_COMMERCIAL_CLEARANCE=false
 export PYTHONIOENCODING=utf-8
 # Keep this low-spec local preview responsive without reducing render quality.
 export CLIP_WORKERS="${CLIP_WORKERS:-1}"
+# Licensed-media adapters for this authenticated private beta. General defaults
+# remain opt-in; the source policy is recorded in docs/STOCK_MEDIA_TERMS.md.
+export STOCK_OPENVERSE_ENABLED="${STOCK_OPENVERSE_ENABLED:-true}"
+export STOCK_WIKIMEDIA_ENABLED="${STOCK_WIKIMEDIA_ENABLED:-true}"
+export STOCK_USER_AGENT="${STOCK_USER_AGENT:-rshorts/1.0 (+https://github.com/akthernaimudheen/rshorts)}"
 
 if [ ! -f preview.sqlite3 ]; then
   echo "Preview database missing. Initialise and seed a private test account first."

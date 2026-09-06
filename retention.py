@@ -216,6 +216,8 @@ def delete_user_data(db, *, user_id: str, dry_run: bool = True,
         return plan
 
     backend = storage.backend()
+    import narration_provider
+    narration_provider.cleanup_cache(user_id=plan.user_id)
     for asset in db.execute(
             select(Asset).where(Asset.user_id == plan.user_id)).scalars():
         try:

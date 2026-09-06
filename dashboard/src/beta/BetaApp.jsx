@@ -376,6 +376,7 @@ function ClipCard({ clip }) {
           <p className="clip-card__expiry"><Clock3 size={12} /> Kept until {formatDate(clip.expiresAt)}</p>
         )}
         {clip.voiceCommercialStatus === 'unverified' && <p className="clip-card__expiry">Amy narration · Private test export · Commercial use unverified</p>}
+        {clip.narration?.some((item) => item.provider === 'deepgram') && <p className="clip-card__expiry">AI-generated narration · Deepgram · Provider terms apply</p>}
         {clip.attribution?.length > 0 && (
           <details className="clip-card__credits">
             <summary>Visual credits</summary>
@@ -385,6 +386,8 @@ function ClipCard({ clip }) {
                   <strong>{item.provider === 'rshorts-generated' ? 'Generated visual' : item.provider}</strong>
                   {item.author && <span> by {item.author}</span>}
                   {item.license && <small>{item.license}</small>}
+                  {item.changes && <small>{item.changes}</small>}
+                  {item.license_url && <a href={item.license_url} target="_blank" rel="noreferrer">License</a>}
                   {item.attribution_url && (
                     <a href={item.attribution_url} target="_blank" rel="noreferrer">Source</a>
                   )}

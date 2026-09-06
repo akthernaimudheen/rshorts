@@ -218,15 +218,24 @@ def _close_attempt(session, job: Job, outcome: str, error_code=None,
         attempt.internal_error = internal_error
 
 
-def succeed(session, *, job_id: str) -> bool:
+def succeed(session, *, job_id: str, quantity: float = 0.0) -> bool:
     """Terminal. Idempotent: replaying is a no-op, not a second settlement."""
     job = session.get(Job, job_id)
+    if job is not None:
+        import entitlements
+        entitlements._lock_user(session, job.user_id)
+        session.refresh(job)
     if job is None or job.status in TERMINAL_JOB_STATUSES:
+        return False
+    if job.cancel_requested_at is not None:
+        mark_cancelled(session, job_id=job_id)
         return False
     job.status = JobStatus.succeeded
     job.progress = 100
     job.finished_at = utcnow()
     _close_attempt(session, job, "succeeded")
+    session.flush()
+    entitlements.commit_for_job(session, job_id=job.id, quantity=quantity)
     session.commit()
     return True
 
@@ -242,6 +251,10 @@ def fail(session, *, job_id: str, error_code: str = "internal_error",
     Either way `internal_error` (traces, paths) stays out of `error_message`,
     which is the only field the browser sees."""
     job = session.get(Job, job_id)
+    if job is not None:
+        import entitlements
+        entitlements._lock_user(session, job.user_id)
+        session.refresh(job)
     if job is None or job.status in TERMINAL_JOB_STATUSES:
         return False
 
@@ -266,6 +279,8 @@ def fail(session, *, job_id: str, error_code: str = "internal_error",
     job.error_code = error_code
     job.error_message = user_message
     job.internal_error = internal_error
+    session.flush()
+    entitlements.release_for_job(session, job_id=job.id)
     session.commit()
     return True
 
@@ -273,7 +288,14 @@ def fail(session, *, job_id: str, error_code: str = "internal_error",
 def request_cancel(session, *, job_id: str, user_id: str) -> bool:
     """Cooperative cancel. A queued job stops immediately; a running one is
     marked and the worker's next heartbeat tells it to stop."""
-    job = session.get(Job, job_id)
+    import entitlements
+    if session.execute(select(Job.id).where(
+            Job.id == job_id, Job.user_id == user_id)).scalar_one_or_none() is None:
+        return False
+    entitlements._lock_user(session, user_id)
+    job = session.execute(select(Job).where(
+        Job.id == job_id, Job.user_id == user_id
+    ).execution_options(populate_existing=True)).scalar_one_or_none()
     if job is None or job.user_id != user_id:
         return False
     if job.status in TERMINAL_JOB_STATUSES:
@@ -282,17 +304,25 @@ def request_cancel(session, *, job_id: str, user_id: str) -> bool:
     if job.status is JobStatus.queued:
         job.status = JobStatus.cancelled
         job.finished_at = utcnow()
+        session.flush()
+        entitlements.release_for_job(session, job_id=job.id)
     session.commit()
     return True
 
 
 def mark_cancelled(session, *, job_id: str) -> bool:
     job = session.get(Job, job_id)
+    if job is not None:
+        import entitlements
+        entitlements._lock_user(session, job.user_id)
+        session.refresh(job)
     if job is None or job.status in TERMINAL_JOB_STATUSES:
         return False
     job.status = JobStatus.cancelled
     job.finished_at = utcnow()
     _close_attempt(session, job, "cancelled")
+    session.flush()
+    entitlements.release_for_job(session, job_id=job.id)
     session.commit()
     return True
 
@@ -318,6 +348,16 @@ def reconcile_stale(session, *, redis_client=None) -> dict:
 
     requeued = failed = 0
     for job in stuck:
+        import entitlements
+        entitlements._lock_user(session, job.user_id)
+        session.refresh(job)
+        if job.status not in (JobStatus.claimed, JobStatus.running):
+            continue
+        if job.heartbeat_at and as_aware(job.heartbeat_at) >= stale_before:
+            continue
+        if job.cancel_requested_at:
+            mark_cancelled(session, job_id=job.id)
+            continue
         if job.attempt_count < job.max_attempts:
             job.status = JobStatus.queued
             job.claimed_by = None
@@ -338,6 +378,8 @@ def reconcile_stale(session, *, redis_client=None) -> dict:
             job.internal_error = (f"no heartbeat since "
                                   f"{as_aware(job.heartbeat_at)}")
             _close_attempt(session, job, "abandoned", "worker_lost")
+            session.flush()
+            entitlements.release_for_job(session, job_id=job.id)
             failed += 1
     session.commit()
     if requeued or failed:

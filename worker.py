@@ -549,7 +549,8 @@ def run_tool_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
     report = os.path.join(workdir, "tool-stage.txt")
     manifest = os.path.join(workdir, "tool-result.json")
     with open(payload, "w", encoding="utf-8") as handle:
-        json.dump({"kind": job.kind.value, "params": job.params}, handle)
+        json.dump({"kind": job.kind.value, "params": job.params,
+                   "job_id": job.id, "user_id": job.user_id}, handle)
     last_stage = None
 
     def progress():
@@ -563,10 +564,14 @@ def run_tool_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
             on_stage(stage)
             last_stage = stage
 
+    child_env = dict(os.environ)
+    # The child must account against the parent's exact environment database,
+    # including when a caller supplies a non-default Session (tests/operations).
+    child_env["DATABASE_URL"] = db.get_bind().url.render_as_string(hide_password=False)
     proc = run_command_with_heartbeat(
         db, job_id=job.id,
         cmd=[sys.executable, "-u", "tool_runner.py", workdir],
-        env=dict(os.environ), cwd=os.path.dirname(os.path.abspath(__file__)),
+        env=child_env, cwd=os.path.dirname(os.path.abspath(__file__)),
         timeout=int(os.environ.get("WORKER_JOB_TIMEOUT", "5400")),
         on_tick=progress)
     if proc.returncode:
@@ -600,7 +605,10 @@ def process_job(db, job: Job, *, redis_client=None) -> str:
                         display_name=clip["name"], duration=clip["duration"],
                         meta=clip.get("meta"))
 
-        jobqueue.succeed(db, job_id=job.id)
+        if not jobqueue.succeed(db, job_id=job.id, quantity=time.time() - started):
+            db.refresh(job)
+            if job.status == JobStatus.cancelled:
+                raise Cancelled()
         # Exactly once: commit_for_job is a no-op on an already-settled
         # reservation, so a replayed completion cannot double-charge.
         entitlements.commit_for_job(db, job_id=job.id,
@@ -694,6 +702,11 @@ def run_forever(*, redis_client=None, once: bool = False,
             # leaves a claimed row nobody will ever finish.
             if idle_rounds % 12 == 0:
                 jobqueue.reconcile_stale(db, redis_client=redis_client)
+                import usage_ledger
+                usage_ledger.reconcile(db)
+                db.commit()
+                import narration_provider
+                narration_provider.cleanup_cache()
 
             job = jobqueue.claim(db, worker=worker)
             if job is None:

@@ -108,11 +108,33 @@ def _upload(client, name="clip.mp4", data=MP4):
 # --------------------------------------------------------------------------- #
 
 ANON_ROUTES = [
+    ("GET", "/api/usage"),
     ("GET", "/api/auth/me"), ("GET", "/api/entitlements"),
     ("GET", "/api/jobs"), ("GET", "/api/clips"), ("GET", "/api/auth/csrf"),
     ("POST", "/api/process"), ("POST", "/api/uploads"),
     ("POST", "/api/sources/youtube"),
 ]
+
+
+def test_usage_history_is_private_paginated_and_read_only(env):
+    first = _signup(env, "ledger-one@example.com")
+    second = _signup(env, "ledger-two@example.com")
+    owner = first.get("/api/auth/me").json()["user"]["id"]
+    with env["Maker"]() as session:
+        job = dbmod.Job(user_id=owner, kind=dbmod.JobKind.clip)
+        session.add(job)
+        session.flush()
+        entitlements.reserve(session, user_id=owner, job_id=job.id, credits=3)
+        session.commit()
+    result = first.get("/api/usage?limit=1").json()
+    assert len(result["operations"]) == 1
+    assert result["operations"][0]["creditsReserved"] == 3
+    assert "provider_cost_micros" not in str(result)
+    assert "provider_request_id" not in str(result)
+    assert second.get(f"/api/usage?user_id={owner}").json()["operations"] == []
+    assert first.get("/api/usage?offset=1").json()["operations"] == []
+    assert first.get("/api/usage?limit=1000").status_code == 422
+    assert first.post("/api/usage", json={"credits": -100}).status_code in (404, 405)
 
 
 @pytest.mark.parametrize("method,path", ANON_ROUTES)

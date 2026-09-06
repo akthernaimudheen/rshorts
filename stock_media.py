@@ -7,7 +7,7 @@ before it enters a render.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import html
@@ -17,6 +17,7 @@ import ipaddress
 import re
 import socket
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,7 +60,8 @@ class Asset:
     height: int = 0
     duration: float = 0.0
     title: str = ""
-    verified_standalone_rights: bool = True
+    verified_standalone_rights: bool = False
+    license_url: str = ""
 
     def provenance(self, query: str) -> dict:
         data = {
@@ -72,6 +74,8 @@ class Asset:
             "retrieval_date": datetime.now(timezone.utc).date().isoformat(),
             "media_type": self.media_type,
             "query": query,
+            "license_url": self.license_url,
+            "changes": "Cropped, resized and incorporated into a narrated video; stills may be animated.",
         }
         return data
 
@@ -98,8 +102,16 @@ def commercially_usable(asset: Asset) -> bool:
         return text == "pexels license"
     if asset.provider == "pixabay":
         return text == "pixabay content license"
-    return (text in _PUBLIC_DOMAIN or text in _ATTRIBUTION
-            or text.startswith("cc by ") or text.startswith("cc-by-"))
+    if asset.provider not in {"openverse", "wikimedia"}:
+        return False
+    link = urllib.parse.urlparse(asset.license_url)
+    if link.hostname != "creativecommons.org" or link.scheme != "https":
+        return False
+    if text in _PUBLIC_DOMAIN:
+        return link.path.rstrip("/") in {"/publicdomain/zero/1.0", "/publicdomain/mark/1.0"}
+    match = re.fullmatch(r"(?:cc[ -])?by(?:[ -](1\.0|2\.0|2\.5|3\.0|4\.0))?", text)
+    return bool(match and re.fullmatch(r"/licenses/by/(?:1\.0|2\.0|2\.5|3\.0|4\.0)/?", link.path)
+                and (not match.group(1) or f"/{match.group(1)}" in link.path))
 
 
 def has_obvious_watermark(asset: Asset) -> bool:
@@ -120,12 +132,16 @@ def acceptable(asset: Asset, required_seconds: float = 0.0) -> bool:
         return False
     if not commercially_usable(asset) or has_obvious_watermark(asset):
         return False
-    if asset.width and asset.width < 720:
+    if asset.width < 720:
         return False
-    if asset.height and asset.height < 720:
+    if asset.height < 720:
         return False
-    if asset.media_type == "video" and asset.duration:
-        return asset.duration >= min(max(required_seconds, 2.0), 12.0)
+    if asset.provider in {"openverse", "wikimedia"} and not asset.license_url:
+        return False
+    if "by" in _normalise_license(asset.license) and not asset.author:
+        return False
+    if asset.media_type == "video":
+        return asset.duration >= max(required_seconds, 2.0)
     return True
 
 
@@ -172,6 +188,11 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _NoApiRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # API credentials must not follow a redirect to another host
+
+
 def relevance_score(asset: Asset, query: str, required_seconds: float) -> tuple:
     words = {w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2}
     text = f"{asset.title} {asset.source_url}".lower()
@@ -185,7 +206,7 @@ def relevance_score(asset: Asset, query: str, required_seconds: float) -> tuple:
 def _json(url: str, headers: dict | None = None) -> dict:
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    with urllib.request.urlopen(request, timeout=API_TIMEOUT) as response:
+    with urllib.request.build_opener(_NoApiRedirect).open(request, timeout=API_TIMEOUT) as response:
         raw = response.read(MAX_JSON_BYTES + 1)
     if len(raw) > MAX_JSON_BYTES:
         raise ValueError("provider response exceeded the JSON size limit")
@@ -216,6 +237,7 @@ def _pexels(query: str) -> list[Asset]:
             download_url=chosen["link"], source_url=page,
             asset_id=str(video.get("id") or ""), author=user.get("name") or "",
             license="Pexels License", attribution_url=page,
+            license_url="https://www.pexels.com/license/",
             width=int(chosen.get("width") or 0),
             height=int(chosen.get("height") or 0),
             duration=float(video.get("duration") or 0),
@@ -247,6 +269,7 @@ def _pixabay(query: str) -> list[Asset]:
             download_url=chosen["url"], source_url=page,
             asset_id=str(hit.get("id") or ""), author=hit.get("user") or "",
             license="Pixabay Content License", attribution_url=page,
+            license_url="https://pixabay.com/service/license-summary/",
             width=int(chosen.get("width") or 0),
             height=int(chosen.get("height") or 0),
             duration=float(hit.get("duration") or 0),
@@ -260,16 +283,18 @@ def _openverse(query: str) -> list[Asset]:
         "q": query, "page_size": 20, "license": "cc0,pdm,by"})
     data = _json(url)
     assets = []
-    for hit in data.get("results", []):
-        direct = hit.get("url") or ""
+    for hit in data.get("results", [])[:5]:
         page = hit.get("foreign_landing_url") or hit.get("detail_url") or ""
-        assets.append(Asset(
-            provider="openverse", media_type="image", download_url=direct,
-            source_url=page, asset_id=str(hit.get("id") or ""),
-            author=hit.get("creator") or "", license=hit.get("license") or "",
-            attribution_url=page, width=int(hit.get("width") or 0),
-            height=int(hit.get("height") or 0), title=hit.get("title") or "",
-            verified_standalone_rights=bool(direct and page)))
+        parsed = urllib.parse.urlparse(page)
+        # Index metadata is not permission evidence. Only the source for which
+        # we have an official verification adapter is eligible at present.
+        title = urllib.parse.unquote(parsed.path.removeprefix("/wiki/"))
+        if parsed.hostname != "commons.wikimedia.org" or not title.startswith("File:"):
+            continue
+        for verified in _wikimedia(title, exact=True):
+            if commercially_usable(verified):
+                assets.append(replace(verified, provider="openverse",
+                                      asset_id=str(hit.get("id") or verified.asset_id)))
     return assets
 
 
@@ -279,14 +304,18 @@ def _strip_html(value) -> str:
     return html.unescape(re.sub(r"<[^>]+>", " ", str(value or ""))).strip()
 
 
-def _wikimedia(query: str) -> list[Asset]:
+def _wikimedia(query: str, *, exact=False) -> list[Asset]:
     params = {
         "action": "query", "format": "json", "formatversion": "2",
         "generator": "search", "gsrnamespace": "6", "gsrlimit": "20",
         "gsrsearch": query, "prop": "imageinfo",
-        "iiprop": "url|size|mime|extmetadata", "iiurlwidth": "1920",
+        "iiprop": "url|size|mime|extmetadata|metadata", "iiurlwidth": "1920",
         "origin": "*",
     }
+    if exact:
+        for key in ("generator", "gsrnamespace", "gsrlimit", "gsrsearch"):
+            params.pop(key)
+        params["titles"] = query
     data = _json("https://commons.wikimedia.org/w/api.php?"
                  + urllib.parse.urlencode(params))
     assets = []
@@ -294,23 +323,31 @@ def _wikimedia(query: str) -> list[Asset]:
         info = (page.get("imageinfo") or [{}])[0]
         meta = info.get("extmetadata") or {}
         mime = info.get("mime") or ""
-        media_type = "video" if mime.startswith("video/") else (
-            "image" if mime.startswith("image/") else "")
+        media_type = "video" if mime in {"video/ogg", "video/webm", "video/mp4"} else (
+            "image" if mime in {"image/jpeg", "image/png", "image/webp"} else "")
         direct = (
             info.get("thumburl") if media_type == "image" else None
         ) or info.get("url") or ""
         source = info.get("descriptionurl") or info.get("descriptionshorturl") or ""
+        metadata = {item.get("name"): item.get("value") for item in info.get("metadata", [])}
+        license_url = _strip_html(meta.get("LicenseUrl"))
+        if license_url.startswith("http://creativecommons.org/"):
+            license_url = "https://" + license_url[7:]
         assets.append(Asset(
             provider="wikimedia", media_type=media_type,
             download_url=direct, source_url=source,
             asset_id=str(page.get("pageid") or page.get("title") or ""),
             author=_strip_html(meta.get("Artist")),
             license=_strip_html(meta.get("LicenseShortName")),
+            license_url=license_url,
+            duration=float(info.get("duration") or metadata.get("length") or 0),
             attribution_url=source, width=int(info.get("thumbwidth")
                                               or info.get("width") or 0),
             height=int(info.get("thumbheight") or info.get("height") or 0),
             title=page.get("title") or "",
-            verified_standalone_rights=bool(direct and source)))
+            verified_standalone_rights=bool(
+                direct and source and _https_reference(license_url)
+                and not _strip_html(meta.get("Restrictions")))))
     return assets
 
 
@@ -340,16 +377,22 @@ def _load_json(path: str) -> dict | None:
         return None
 
 
-def cached_for_query(cache_dir: str, provider: str, query: str):
+def cached_for_query(cache_dir: str, provider: str, query: str, required_seconds=0):
     pointer = os.path.join(cache_dir, f"query-{_query_key(provider, query)}.json")
     data = _load_json(pointer)
-    if not data:
+    if not data or data.get("version") != 2 or time.time() - data.get("saved_at", 0) > 86400:
+        return None
+    try:
+        asset = Asset(**data["asset"])
+        if asset.provider != provider or not acceptable(asset, required_seconds):
+            return None
+    except (KeyError, TypeError, ValueError):
         return None
     filename = data.get("filename", "")
     if not filename or os.path.basename(filename) != filename:
         return None
     path = os.path.join(cache_dir, filename)
-    if not os.path.isfile(path) or os.path.getsize(path) == 0:
+    if os.path.islink(path) or not os.path.isfile(path) or not 0 < os.path.getsize(path) <= MAX_ASSET_BYTES:
         return None
     return path, data.get("provenance") or {}
 
@@ -369,6 +412,8 @@ def download_cached(asset: Asset, query: str, cache_dir: str):
     key = _asset_key(asset.provider, query, asset.asset_id)
     filename = f"{key}{_extension(asset)}"
     destination = os.path.join(cache_dir, filename)
+    if os.path.islink(destination):
+        raise ValueError("invalid stock cache file")
     provenance = asset.provenance(query)
     if not os.path.isfile(destination) or os.path.getsize(destination) == 0:
         _validate_download_url(asset.download_url)
@@ -377,6 +422,7 @@ def download_cached(asset: Asset, query: str, cache_dir: str):
         opener = urllib.request.build_opener(_SafeRedirectHandler)
         fd, temporary = tempfile.mkstemp(prefix=".stock-", dir=cache_dir)
         total = 0
+        started = time.monotonic()
         try:
             with os.fdopen(fd, "wb") as handle, opener.open(
                     request, timeout=DOWNLOAD_TIMEOUT) as response:
@@ -388,7 +434,7 @@ def download_cached(asset: Asset, query: str, cache_dir: str):
                     if not chunk:
                         break
                     total += len(chunk)
-                    if total > MAX_ASSET_BYTES:
+                    if total > MAX_ASSET_BYTES or time.monotonic() - started > DOWNLOAD_TIMEOUT * 2:
                         raise ValueError("asset exceeds the download size limit")
                     handle.write(chunk)
             if total == 0:
@@ -399,10 +445,35 @@ def download_cached(asset: Asset, query: str, cache_dir: str):
                 os.remove(temporary)
     pointer = os.path.join(
         cache_dir, f"query-{_query_key(asset.provider, query)}.json")
-    with open(pointer, "w", encoding="utf-8") as handle:
-        json.dump({"filename": filename, "provenance": provenance}, handle,
-                  ensure_ascii=False, indent=2)
+    _save_json(pointer, {"version": 2, "saved_at": time.time(), "asset": asdict(asset),
+                         "filename": filename, "provenance": provenance})
     return destination, provenance
+
+
+def _save_json(path, data):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".metadata-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _search_cached(provider, adapter, query, cache_dir):
+    path = os.path.join(cache_dir, f"search-v2-{_query_key(provider, query)}.json")
+    data = _load_json(path)
+    if data and time.time() - data.get("saved_at", 0) < 86400:
+        try:
+            return [Asset(**item) for item in data["assets"]]
+        except (KeyError, TypeError, ValueError):
+            pass
+    assets = adapter(query)
+    # Cache empty searches too. Pixabay requires at least 24-hour API caching.
+    _save_json(path, {"saved_at": time.time(), "assets": [asdict(a) for a in assets]})
+    return assets
 
 
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
@@ -418,31 +489,54 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
 
     defaults = {"pexels": True, "pixabay": True,
                 "openverse": False, "wikimedia": False}
+    images = []
     for provider, adapter in ADAPTERS.items():
         if not enabled(provider, defaults[provider]):
             continue
+        cooldown_path = os.path.join(cache_dir, f"cooldown-{provider}.json")
+        cooldown = _load_json(cooldown_path) or {}
+        if cooldown.get("until", 0) > time.time():
+            continue
         for query in clean_queries:
-            hit = cached_for_query(cache_dir, provider, query)
+            hit = cached_for_query(cache_dir, provider, query, required_seconds)
             if hit:
-                return (*hit, "cache")
+                if hit[1].get("media_type") == "video":
+                    return (*hit, "cache")
+                images.append((None, query, hit))
+                continue
             try:
-                candidates = [a for a in adapter(query)
+                candidates = [a for a in _search_cached(provider, adapter, query, cache_dir)
                               if acceptable(a, required_seconds)]
                 candidates.sort(
                     key=lambda a: relevance_score(a, query, required_seconds),
                     reverse=True)
                 for asset in candidates:
+                    if asset.media_type == "image":
+                        images.append((asset, query, None))
+                        continue
                     try:
                         path, provenance = download_cached(
                             asset, query, cache_dir)
                         return path, provenance, "network"
                     except (OSError, ValueError, urllib.error.URLError) as exc:
                         log(f"   {provider} asset skipped: {type(exc).__name__}")
-            except (OSError, ValueError, urllib.error.URLError,
+            except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError,
                     urllib.error.HTTPError) as exc:
                 # Includes timeout, shape drift, quota and 429 responses.
                 log(f"   {provider} unavailable for '{query}': "
                     f"{type(exc).__name__}")
+                if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+                    retry = (exc.headers or {}).get("Retry-After", "300")
+                    seconds = min(max(int(retry), 60), 86400) if str(retry).isdigit() else 300
+                    _save_json(cooldown_path, {"until": time.time() + seconds})
+                    break  # do not retry other queries against a rate-limited API
+    for asset, query, hit in images:
+        if hit:
+            return (*hit, "cache")
+        try:
+            return (*download_cached(asset, query, cache_dir), "network")
+        except (OSError, ValueError, urllib.error.URLError):
+            log("   Still-image download unavailable; trying next licensed asset")
     return None
 
 
@@ -457,6 +551,8 @@ def write_attributions(out_dir: str, entries: list[dict]) -> tuple[str, str]:
             f"{index}. Beat {item.get('beat', index)} — {item.get('provider', '')}",
             f"   Author: {item.get('author') or 'Not supplied'}",
             f"   License: {item.get('license') or 'Not supplied'}",
+            f"   License URL: {item.get('license_url') or 'See source terms'}",
+            f"   Changes: {item.get('changes') or 'Generated locally'}",
             f"   Source: {item.get('source_url') or 'Generated locally'}",
             f"   Attribution: {item.get('attribution_url') or 'Not required'}",
             "",

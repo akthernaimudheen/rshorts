@@ -2,6 +2,9 @@ import io
 import json
 import os
 import subprocess
+import time
+import urllib.error
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
@@ -45,7 +48,7 @@ def test_pixabay_adapter_records_provenance(monkeypatch):
     assert asset.source_url == asset.attribution_url
 
 
-def test_openverse_adapter_keeps_licence_and_source(monkeypatch):
+def test_openverse_rejects_unverified_index_metadata(monkeypatch):
     monkeypatch.setattr(stock_media, "_json", lambda *_args, **_kwargs: {
         "results": [{
             "id": "ov-1", "url": "https://cdn.example/photo.jpg",
@@ -54,9 +57,7 @@ def test_openverse_adapter_keeps_licence_and_source(monkeypatch):
             "width": 1600, "height": 2400, "title": "Forest path",
         }],
     })
-    asset = stock_media._openverse("forest path")[0]
-    assert asset.media_type == "image" and asset.license == "by"
-    assert stock_media.acceptable(asset)
+    assert stock_media._openverse("forest path") == []
 
 
 def test_wikimedia_adapter_reads_extmetadata(monkeypatch):
@@ -70,6 +71,7 @@ def test_wikimedia_adapter_reads_extmetadata(monkeypatch):
                 "extmetadata": {
                     "Artist": {"value": "<b>Example Author</b>"},
                     "LicenseShortName": {"value": "CC BY 4.0"},
+                    "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0/"},
                 },
             }],
         }]},
@@ -149,7 +151,8 @@ def _asset(provider="pexels", asset_id="1", media_type="video"):
         source_url="https://source.example/asset", asset_id=asset_id,
         author="A", license=licence,
         attribution_url="https://source.example/asset",
-        width=1080, height=1920, duration=9)
+        width=1080, height=1920, duration=9, verified_standalone_rights=True,
+        license_url="https://creativecommons.org/publicdomain/zero/1.0/")
 
 
 def test_cache_hit_skips_provider_call(tmp_path, monkeypatch):
@@ -159,6 +162,7 @@ def test_cache_hit_skips_provider_call(tmp_path, monkeypatch):
     media.write_bytes(b"cached")
     pointer = tmp_path / f"query-{stock_media._query_key('pexels', query)}.json"
     pointer.write_text(json.dumps({
+        "version": 2, "saved_at": time.time(), "asset": asdict(_asset()),
         "filename": media.name, "provenance": provenance}), encoding="utf-8")
     monkeypatch.setenv("STOCK_PEXELS_ENABLED", "true")
     monkeypatch.setenv("STOCK_PIXABAY_ENABLED", "false")
@@ -229,3 +233,62 @@ def test_gradient_only_after_all_searches_fail(tmp_path, monkeypatch):
         return_provenance=True)
     assert os.path.basename(paths[0]) == "card_00.mp4"
     assert credits[0]["provider"] == "rshorts-generated"
+
+
+def test_openverse_verifies_commons_source(monkeypatch):
+    monkeypatch.setattr(stock_media, "_json", lambda *_a: {"results": [{
+        "id": "ov1", "foreign_landing_url": "https://commons.wikimedia.org/wiki/File:Ocean.jpg"}]})
+    calls = []
+    monkeypatch.setattr(stock_media, "_wikimedia", lambda title, exact=False:
+        calls.append((title, exact)) or [_asset("wikimedia", media_type="image")])
+    asset = stock_media._openverse("ocean")[0]
+    assert calls == [("File:Ocean.jpg", True)]
+    assert asset.provider == "openverse" and asset.asset_id == "ov1"
+    assert stock_media.acceptable(asset)
+
+
+def test_empty_search_is_cached_for_24_hours(tmp_path):
+    calls = []
+    adapter = lambda query: calls.append(query) or []
+    for _ in range(2):
+        assert stock_media._search_cached("pixabay", adapter, "ocean", str(tmp_path)) == []
+    assert calls == ["ocean"]
+
+
+def test_video_is_preferred_over_earlier_image(tmp_path, monkeypatch):
+    monkeypatch.setattr(stock_media, "enabled", lambda *_a: True)
+    monkeypatch.setattr(stock_media, "ADAPTERS", {
+        "openverse": lambda q: [_asset("openverse", media_type="image")],
+        "wikimedia": lambda q: [_asset("wikimedia")],
+    })
+    monkeypatch.setattr(stock_media, "download_cached", lambda a, q, c: ("ok", a.provenance(q)))
+    result = stock_media.fetch(["ocean"], 5, str(tmp_path))
+    assert result[1]["provider"] == "wikimedia"
+
+
+@pytest.mark.parametrize("overrides", [{"width": 0}, {"height": 0}, {"duration": 0},
+                                     {"duration": 3}, {"verified_standalone_rights": False}])
+def test_unknown_or_inadequate_media_is_rejected(overrides):
+    assert not stock_media.acceptable(replace(_asset(), **overrides), 5)
+
+
+def test_cache_revalidates_duration(tmp_path):
+    query = "ocean"
+    (tmp_path / "cached.mp4").write_bytes(b"cached")
+    pointer = tmp_path / f"query-{stock_media._query_key('pexels', query)}.json"
+    pointer.write_text(json.dumps({"version": 2, "saved_at": time.time(),
+        "asset": asdict(_asset()), "filename": "cached.mp4", "provenance": _asset().provenance(query)}))
+    assert stock_media.cached_for_query(str(tmp_path), "pexels", query, 5)
+    assert not stock_media.cached_for_query(str(tmp_path), "pexels", query, 12)
+
+
+def test_rate_limit_cooldown_stops_queries_and_later_beats(tmp_path, monkeypatch):
+    monkeypatch.setattr(stock_media, "enabled", lambda *_a: True)
+    calls = []
+    def limited(query):
+        calls.append(query)
+        raise urllib.error.HTTPError("https://api.example", 429, "quota", {"Retry-After": "600"}, None)
+    monkeypatch.setattr(stock_media, "ADAPTERS", {"pexels": limited})
+    for _ in range(2):
+        assert stock_media.fetch(["one", "two", "three"], 5, str(tmp_path), log=lambda _: None) is None
+    assert calls == ["one"]
