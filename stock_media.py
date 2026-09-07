@@ -193,14 +193,49 @@ class _NoApiRedirect(urllib.request.HTTPRedirectHandler):
         return None  # API credentials must not follow a redirect to another host
 
 
+def _duration_fit(asset: Asset, required_seconds: float) -> int:
+    """How well a clip's length suits the beat, coarse buckets, higher better.
+
+    Length was previously a yes/no test on `duration >= required`, which ranks
+    a 90-second clip exactly level with a 9-second one for an 8-second beat.
+    They are not equivalent: the segment builder trims from the start, so a
+    very long clip contributes its opening seconds and nothing else, and those
+    are usually the establishing frames rather than the interesting part.
+    Something a little longer than the beat is the ideal.
+    """
+    if asset.media_type == "image":
+        return 2                      # stills are looped and always fit
+    if required_seconds <= 0:
+        return 2
+    ratio = asset.duration / required_seconds
+    if ratio < 1:
+        return 0                      # too short; would need looping
+    if ratio <= 3:
+        return 3                      # ideal: room to trim, still on-subject
+    if ratio <= 8:
+        return 2
+    return 1                          # usable, but we see only the opening
+
+
 def relevance_score(asset: Asset, query: str, required_seconds: float) -> tuple:
+    """Rank candidates for one beat. Sorted descending, so bigger is better.
+
+    Word matches are scored as a FRACTION of the query rather than a count.
+    Counting rewarded long queries for incidental overlap: "aerial view of a
+    mountain lake" matching two words scored the same as "ocean waves"
+    matching both of its own, even though the second is an exact hit.
+    """
     words = {w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2}
-    text = f"{asset.title} {asset.source_url}".lower()
-    matches = sum(word in text for word in words)
+    haystack = " ".join(filter(None, (
+        asset.title, asset.source_url, getattr(asset, "tags", "") or "")))
+    text = haystack.lower()
+    matched = sum(word in text for word in words)
+    # Bucketed so near-identical relevance does not outweigh orientation.
+    coverage = round(matched / len(words), 1) if words else 0.0
     portrait = asset.height > asset.width > 0
-    enough = asset.media_type == "image" or asset.duration >= required_seconds
     pixels = min(asset.width * asset.height, 8_000_000)
-    return (asset.media_type == "video", matches, portrait, enough, pixels)
+    return (asset.media_type == "video", coverage, portrait,
+            _duration_fit(asset, required_seconds), pixels)
 
 
 def _json(url: str, headers: dict | None = None) -> dict:
@@ -477,8 +512,15 @@ def _search_cached(provider, adapter, query, cache_dir):
 
 
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
-          log=print):
-    """Try provider priority first, then each query in its authored order."""
+          log=print, *, exclude: set[str] | None = None):
+    """Try provider priority first, then each query in its authored order.
+
+    `exclude` holds "provider:asset_id" markers already used elsewhere in the
+    same video, so one clip cannot appear in two beats. It matters more since
+    the script prompt asks for a broad safety-net query per beat: those are
+    similar by design and tend to return the same asset.
+    """
+    used = exclude or set()
     clean_queries = []
     for query in queries:
         query = " ".join(str(query or "").split())[:100]
@@ -487,8 +529,15 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
         if len(clean_queries) == 3:
             break
 
+    # Openverse and Wikimedia are on by default now. Both are keyless, both
+    # were already written and tested, and both go through exactly the same
+    # commercially_usable() verification as the paid-tier providers - Openverse
+    # results are additionally re-verified against Commons before acceptance.
+    # They mostly contribute stills, which become Ken Burns segments. That is
+    # a plain improvement on the alternative for a beat nothing else matches,
+    # which is a flat gradient card.
     defaults = {"pexels": True, "pixabay": True,
-                "openverse": False, "wikimedia": False}
+                "openverse": True, "wikimedia": True}
     images = []
     for provider, adapter in ADAPTERS.items():
         if not enabled(provider, defaults[provider]):
@@ -499,6 +548,12 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
             continue
         for query in clean_queries:
             hit = cached_for_query(cache_dir, provider, query, required_seconds)
+            # Keyed on the asset's own provider rather than the loop
+            # variable: Openverse relabels assets it re-verifies through
+            # Commons, so the two differ and the loop variable would
+            # mis-key the marker.
+            if hit and f"{hit[1].get('provider')}:{hit[1].get('asset_id')}" in used:
+                hit = None            # already used in an earlier beat
             if hit:
                 if hit[1].get("media_type") == "video":
                     return (*hit, "cache")
@@ -506,7 +561,8 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                 continue
             try:
                 candidates = [a for a in _search_cached(provider, adapter, query, cache_dir)
-                              if acceptable(a, required_seconds)]
+                              if acceptable(a, required_seconds)
+                              and f"{a.provider}:{a.asset_id}" not in used]
                 candidates.sort(
                     key=lambda a: relevance_score(a, query, required_seconds),
                     reverse=True)

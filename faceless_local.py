@@ -87,7 +87,9 @@ class _Beat(BaseModel):
                     "(e.g. 'city traffic timelapse', 'hands typing laptop').")
     visual_alternatives: list[str] = Field(
         default_factory=list,
-        description="Up to two different concrete stock searches for the same beat.")
+        description="Exactly two fallbacks, each BROADER than the last. The "
+                    "second must be a common subject a stock library is "
+                    "certain to have (e.g. 'ocean waves', 'city street').")
 
     def visual_queries(self) -> list[str]:
         queries = [self.visual_query, *self.visual_alternatives]
@@ -117,10 +119,38 @@ Write EXACTLY {beats} beats. Rules:
 - Beat 1 is the hook: open a curiosity gap in one sentence, no throat-clearing.
 - Each narration is 1-2 sentences, plain spoken English, ~12-28 words.
 - The last beat lands a payoff or a takeaway. No "like and subscribe".
-- visual_query must be a literal thing a stock library would have footage of.
-  Prefer motion (timelapse, aerial, slow motion) and avoid text/logos/charts.
-- visual_alternatives must contain exactly two distinct, literal searches for
-  the same narration beat. Change the subject or camera action, not just word order.
+
+VISUAL SEARCHES - this is where most scripts fail, so read carefully.
+
+Stock libraries index footage by plain physical subjects. They have "rain
+window night". They have nothing at all for "uncertainty", "opportunity",
+"the future of work" or any other abstraction. A query that names an idea
+instead of an object returns zero results and the beat ends up as a blank
+coloured card.
+
+- Every query names something a camera can point at: a person doing a thing,
+  a place, an object, weather, an animal, a machine.
+- Shape it as subject + action or subject + setting. Two to four words.
+  Good: "hands kneading dough", "empty subway platform", "storm clouds
+  timelapse", "surfer paddling out".
+  Useless: "innovation", "feeling stuck", "data insights", "growth mindset".
+- No adjectives of mood or judgement. "lonely" and "inspiring" are not
+  filmable; "man alone on bench" is.
+- Avoid text, logos, charts, screenshots and recognisable brands.
+- Prefer motion: timelapse, aerial, slow motion, handheld.
+
+- visual_alternatives is a BROADENING LADDER, not three synonyms. Each step
+  trades specificity for the near-certainty of a match:
+    visual_query        the precise shot you actually want
+    alternative 1       the same idea, different subject or camera
+    alternative 2       a broad, common subject that always exists
+  Example for a beat about ocean plastic:
+    "plastic bottle floating underwater" / "diver collecting rubbish" /
+    "ocean waves"
+  The last one is deliberately generic. It is the safety net.
+
+- Do not reuse the same subject across beats. Repeated footage in one video
+  reads as a mistake.
 - Do not number the beats or add stage directions inside narration.
 """
     data, _cost = llm_backend.generate_json(prompt, _Script)
@@ -259,12 +289,19 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                 *, return_provenance: bool = False):
     os.makedirs(STOCK_CACHE, exist_ok=True)
     paths, provenance = [], []
+    # The same clip appearing in two beats of one short reads as a bug to a
+    # viewer, and the broadening ladder makes it likely: the generic safety-net
+    # query is the same shape for every beat, so it returns the same asset.
+    used: set[str] = set()
     for i, (beat, dur) in enumerate(zip(beats, durations)):
         found = stock_media.fetch(
-            beat.visual_queries(), dur, STOCK_CACHE, log=log)
+            beat.visual_queries(), dur, STOCK_CACHE, log=log, exclude=used)
         if found:
             path, credit, source = found
             credit = {**credit, "beat": i + 1}
+            marker = f"{credit.get('provider')}:{credit.get('asset_id')}"
+            if credit.get("asset_id"):
+                used.add(marker)
             paths.append(path)
             provenance.append(credit)
             label = "cached" if source == "cache" else credit["provider"]
