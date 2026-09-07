@@ -74,11 +74,12 @@ def describe_capability() -> dict:
         # without it, using rank badges, labels and each source's own audio.
         # A requested narrator must run or fail explicitly; never silently drop it.
         "narration": {
-            "optional": True,
+            "optional": False,
             "defaultOn": False,
-            "voices": voice_config.catalogue(),
+            "voices": [{"id": voice_config.default_voice(), "available": False,
+                        "reason": "Narration has been switched off for Ranking Video."}],
             "defaultVoice": voice_config.default_voice(),
-            "available": bool(voice_config.available_voices()),
+            "available": False,
             "commercialBlocker": (narration_blocker() or {}).get("blocker"),
         },
     }
@@ -143,13 +144,11 @@ def validate_request(*, urls, criterion: str, narrate: bool = False,
 
     chosen = voice or voice_config.default_voice()
     if narrate:
-        refusal = narration_refusal(chosen)
-        if refusal:
-            raise RankingError(refusal)
+        raise RankingError("Ranking videos use the original source audio. Narration is disabled.")
 
     return {"urls": clean_sources(urls),
             "criterion": clean_criterion(criterion),
-            "narration": bool(narrate),
+            "narration": False,
             "voice": chosen}
 
 
@@ -167,11 +166,9 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     # Re-check stored requests against current policy. A selected narrator
     # that became unavailable must fail safely, never become a silent output.
     chosen_voice = params.get("voice") or voice_config.default_voice()
-    narrate = bool(params.get("narration"))
-    if narrate:
-        refusal = narration_refusal(chosen_voice)
-        if refusal:
-            raise RankingError(f"Narration unavailable: {refusal}")
+    narrate = False
+    if params.get("narration"):
+        raise RankingError("Narration unavailable: Ranking videos use the original source audio.")
 
     stage("validating")
     urls = clean_sources(urls)
@@ -184,10 +181,14 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         voice=chosen_voice,
         music=False,
         narrate=narrate,
+        review_only=bool(params.get('review_before_render')) and not bool(params.get('review_approved')),
+        reviewed=params.get('review_result') if params.get('review_approved') else None,
         log=_relay(),
         on_stage=stage,
         check_cancelled=check_cancelled)
 
+    if result.get('review'):
+        return result
     path = result.get("video_path")
     if not path:
         raise RankingError("The countdown could not be rendered.")

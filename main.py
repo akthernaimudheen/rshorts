@@ -1657,6 +1657,11 @@ def get_viral_clips(transcript_result, video_duration):
             ns, ne = snap_clip_to_words(s.get("start", 0), s.get("end", 0), words, video_duration,
                                         min_duration=min_secs, max_duration=max_secs)
             s["start"], s["end"] = ns, ne
+            from moment_boundaries import complete_moment
+            boundary_segments = [{'start': w['s'], 'end': w['e'], 'text': w['w']} for w in words]
+            ns, ne, warnings = complete_moment(ns, ne, {'segments': boundary_segments}, video_duration)
+            s['start'], s['end'] = ns, ne
+            s['boundary_warnings'] = warnings
 
         # Aggregate cost across both passes.
         cost_analysis = None
