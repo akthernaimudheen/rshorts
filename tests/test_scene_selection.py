@@ -186,6 +186,8 @@ def test_a_nonzero_offset_seeks_before_the_input(monkeypatch):
     """Before -i, so ffmpeg jumps instead of decoding and discarding
     everything up to the offset."""
     seen = {}
+    # A long source, so the offset is comfortable and is not clamped.
+    monkeypatch.setattr(faceless_local, "_probe_duration", lambda p: 60.0)
     monkeypatch.setattr(faceless_local.subprocess, "run",
                         lambda cmd, **kw: seen.setdefault("cmd", cmd))
     faceless_local._segment("in.mp4", 5.0, "out.mp4", push_in=True, start=12.5)
@@ -266,3 +268,105 @@ def test_a_usable_cached_clip_carries_its_evidence(library, monkeypatch):
                                inspect_budget=3)
     assert result[1]["asset_id"] == "cached"
     assert result[1]["vision"]["shows"] is True
+
+
+# --------------------------------------------------------------------------- #
+# the offset must never cost a clean segment
+# --------------------------------------------------------------------------- #
+
+def test_the_offset_yields_when_the_clip_would_run_out(monkeypatch):
+    """_segment runs with -stream_loop -1, and acceptable() only guarantees a
+    source as long as the BEAT. Seeking eats that margin, so a clip just long
+    enough wraps to frame one partway through and the viewer sees a hard cut.
+    Reported as shaking on the first sample."""
+    seen = {}
+    monkeypatch.setattr(faceless_local, "_probe_duration", lambda p: 8.0)
+    monkeypatch.setattr(faceless_local.subprocess, "run",
+                        lambda cmd, **kw: seen.setdefault("cmd", cmd))
+
+    # Wants 7s starting at 3s, from an 8s clip: only 5s remain.
+    faceless_local._segment("in.mp4", 7.0, "out.mp4", push_in=True, start=3.0)
+
+    cmd = seen["cmd"]
+    offset = float(cmd[cmd.index("-ss") + 1]) if "-ss" in cmd else 0.0
+    assert offset + 7.0 <= 8.0 + 1e-6,         f"seeking to {offset}s leaves less than the 7s the beat needs"
+
+
+def test_a_comfortable_offset_is_left_alone(monkeypatch):
+    monkeypatch.setattr(faceless_local, "_probe_duration", lambda p: 30.0)
+    seen = {}
+    monkeypatch.setattr(faceless_local.subprocess, "run",
+                        lambda cmd, **kw: seen.setdefault("cmd", cmd))
+    faceless_local._segment("in.mp4", 6.0, "out.mp4", push_in=True, start=4.0)
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("-ss") + 1] == "4.000"
+
+
+def test_an_unprobeable_source_keeps_the_offset(monkeypatch):
+    """A failed probe must not silently discard a verified interval."""
+    monkeypatch.setattr(faceless_local, "_probe_duration", lambda p: 0.0)
+    seen = {}
+    monkeypatch.setattr(faceless_local.subprocess, "run",
+                        lambda cmd, **kw: seen.setdefault("cmd", cmd))
+    faceless_local._segment("in.mp4", 5.0, "out.mp4", push_in=True, start=2.0)
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("-ss") + 1] == "2.000"
+
+
+def test_a_clip_shorter_than_the_beat_seeks_to_zero(monkeypatch):
+    """Looping is unavoidable here; adding an offset only makes it worse."""
+    monkeypatch.setattr(faceless_local, "_probe_duration", lambda p: 3.0)
+    seen = {}
+    monkeypatch.setattr(faceless_local.subprocess, "run",
+                        lambda cmd, **kw: seen.setdefault("cmd", cmd))
+    faceless_local._segment("in.mp4", 6.0, "out.mp4", push_in=True, start=1.5)
+    assert "-ss" not in seen["cmd"] or seen["cmd"][seen["cmd"].index("-ss") + 1] == "0.000"
+
+
+# --------------------------------------------------------------------------- #
+# verification must never make a video worse
+# --------------------------------------------------------------------------- #
+
+def test_exhausting_the_budget_falls_back_to_the_best_ranked_clip(library):
+    """The flaw that made verified videos look worse than unverified ones.
+
+    Three well-ranked candidates were rejected, the budget ran out, and the
+    FOURTH - lower ranked, lower quality, and unverified - was accepted. That
+    loses the production quality without gaining the relevance. Ranking's
+    choice is the floor.
+    """
+    library["shelf"][("pexels", LADDER[0])] = [
+        _asset("pexels", "best"), _asset("pexels", "second"),
+        _asset("pexels", "third"), _asset("pexels", "fourth")]
+
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: _bad(), inspect_budget=3)
+
+    assert result[1]["asset_id"] == "best",         "a lower-ranked clip was preferred over the one ranking chose"
+
+
+def test_a_verified_match_still_wins_over_the_best_ranked(library):
+    """Non-degradation is a floor, not a ceiling: when something does show the
+    action, it is still preferred over the top-ranked mismatch."""
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "pretty"),
+                                               _asset("pexels", "correct")]
+    verdicts = {"pretty": _bad(), "correct": _good()}
+
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: verdicts[prov["asset_id"]], inspect_budget=3)
+    assert result[1]["asset_id"] == "correct"
+
+
+def test_the_fallback_still_carries_the_rejection_evidence(library):
+    """Falling back must not silently relabel a mismatch as a good scene."""
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "only")]
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: _bad("a fire truck, not an emergency room"),
+        inspect_budget=3)
+
+    assert result[1]["asset_id"] == "only"
+    assert result[1]["vision"]["shows"] is False
+    assert "fire truck" in result[1]["vision"]["reason"]

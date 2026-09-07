@@ -33,6 +33,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, asdict
 
 log = logging.getLogger("scene_vision")
@@ -72,6 +73,21 @@ def enabled() -> bool:
 
 def model_name() -> str:
     return os.environ.get("SCENE_VISION_MODEL", "").strip() or DEFAULT_MODEL
+
+
+def retries() -> int:
+    """Extra attempts after a transient provider failure.
+
+    Gemini returns 503 "this model is currently experiencing high demand"
+    often enough that a single attempt left most scenes uninspected: two runs
+    of a five-beat sample verified 1 and then 3 of 5, with the rest failing
+    this way. A check that silently does not run is the failure this whole
+    module exists to prevent, so a transient error is worth one more ask.
+
+    Bounded to two extra attempts. Past that the demand is not a spike and
+    waiting longer just makes the render slower for the same answer.
+    """
+    return _int("SCENE_VISION_RETRIES", 2, 4)
 
 
 def max_candidates() -> int:
@@ -347,15 +363,43 @@ def verify(path: str, must_show: MustShow, cache_dir: str,
         say("   scene check skipped: no frames could be read")
         return NOT_INSPECTED
 
-    try:
-        raw = _ask(frames, must_show.describe(), api_key)
-    except Exception as exc:                  # provider, network, parse
-        say(f"   scene check unavailable: {type(exc).__name__}")
+    raw = None
+    attempts = retries() + 1
+    for attempt in range(attempts):
+        try:
+            raw = _ask(frames, must_show.describe(), api_key)
+            break
+        except Exception as exc:              # provider, network, parse
+            transient = _is_transient(exc)
+            if transient and attempt + 1 < attempts:
+                # Short, increasing pause. A demand spike clears in seconds;
+                # anything longer is not worth holding a render for.
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            say(f"   scene check unavailable: {type(exc).__name__}"
+                f"{' (retried)' if attempt else ''}")
+            return NOT_INSPECTED
+    if raw is None:
         return NOT_INSPECTED
 
     verdict = _coerce(raw, frames)
     _store(cache_dir, key, verdict)
     return verdict
+
+
+def _is_transient(exc: Exception) -> bool:
+    """Worth asking again, as opposed to a bad request that will always fail.
+
+    Matched on the status code in the message rather than the exception class,
+    because the client wraps several of these into one ServerError type and a
+    404 for an unknown model must not be retried three times.
+    """
+    text = f"{type(exc).__name__} {exc}"
+    if any(code in text for code in ("429", "500", "502", "503", "504")):
+        return True
+    return any(word in text.lower()
+               for word in ("unavailable", "timeout", "temporarily",
+                            "high demand", "overloaded"))
 
 
 def _coerce(raw: dict, frames: list) -> Verdict:

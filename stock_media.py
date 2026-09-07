@@ -796,6 +796,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     # Downloaded, looked at, and found wanting. Kept because the alternative
     # to a mediocre clip is a coloured gradient, which is worse.
     rejected = []
+    # The first clip ranking would have chosen - which is exactly what this
+    # function returned before verification existed. Held so that a failed
+    # search for a verified match can fall back to it.
+    best_ranked = None
 
     def _finish(path, provenance, source, index):
         return path, {**provenance, "match": match_tier(index)}, source
@@ -852,7 +856,21 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         log(f"   {provider} asset skipped: {type(exc).__name__}")
                         continue
 
-                    if inspect is None or inspected_count >= inspect_budget:
+                    if best_ranked is None:
+                        best_ranked = (path, provenance, index)
+
+                    if inspect is None:
+                        return _finish(path, provenance, "network", index)
+                    if inspected_count >= inspect_budget:
+                        # Budget spent and nothing has passed. Taking whatever
+                        # candidate happens to be next is how verification made
+                        # videos WORSE: it rejected the well-ranked clips, ran
+                        # out of budget, and accepted a lower-ranked unverified
+                        # one - losing the production quality without gaining
+                        # the relevance. Fall back to what ranking chose
+                        # instead, which is what this returned before
+                        # verification existed.
+                        path, provenance, index = best_ranked
                         return _finish(path, provenance, "network", index)
 
                     inspected_count += 1
@@ -894,6 +912,17 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     # Nothing passed inspection. The best rejected candidate still beats a
     # gradient card, and the evidence rides along so a review screen can show
     # the scene as unverified rather than finished.
+    if best_ranked is not None:
+        # Nothing was verified. Return what ranking would have picked, so a
+        # verified run is never visually worse than an unverified one. The
+        # rejection evidence rides along when there is any, so a review screen
+        # can still say the scene is unconfirmed.
+        path, provenance, index = best_ranked
+        note = next((item[3] for item in rejected if item[0] == path), None)
+        log("   no candidate showed the required action; keeping the best ranked")
+        if note is not None:
+            provenance = {**provenance, "vision": note.as_evidence()}
+        return _finish(path, provenance, "network", index)
     if rejected:
         rejected.sort(key=lambda item: (item[2], -item[3].confidence))
         path, provenance, index, verdict = rejected[0]

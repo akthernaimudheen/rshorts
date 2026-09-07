@@ -283,3 +283,68 @@ def test_evidence_records_what_answered_it(tmp_path, monkeypatch, frames):
     assert evidence["promptVersion"] == scene_vision.PROMPT_VERSION
     assert evidence["model"] == scene_vision.model_name()
     assert "reason" in evidence
+
+
+# --------------------------------------------------------------------------- #
+# transient provider failures
+# --------------------------------------------------------------------------- #
+
+def test_a_503_is_retried(tmp_path, monkeypatch, frames):
+    """Gemini returns 503 'high demand' often enough that a single attempt
+    left most scenes uninspected - two sample runs verified 1 and then 3 of 5,
+    the rest failing this way. A check that silently does not run is the
+    failure this module exists to prevent."""
+    monkeypatch.setattr(scene_vision.time, "sleep", lambda s: None)
+    calls = []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("503 UNAVAILABLE. high demand")
+        return {"shows": True, "confidence": 0.9, "start": 2, "end": 6}
+
+    monkeypatch.setattr(scene_vision, "_ask", flaky)
+    verdict = scene_vision.verify("c.mp4", DOCTOR, str(tmp_path))
+    assert verdict.inspected is True
+    assert len(calls) == 3
+
+
+def test_a_permanent_error_is_not_retried(tmp_path, monkeypatch, frames):
+    """A 404 for an unknown model will fail identically three times."""
+    monkeypatch.setattr(scene_vision.time, "sleep", lambda s: None)
+    calls = []
+
+    def broken(*a, **k):
+        calls.append(1)
+        raise RuntimeError("404 NOT_FOUND. model does not exist")
+
+    monkeypatch.setattr(scene_vision, "_ask", broken)
+    assert scene_vision.verify("c.mp4", DOCTOR, str(tmp_path)).inspected is False
+    assert len(calls) == 1
+
+
+def test_retries_are_bounded(tmp_path, monkeypatch, frames):
+    monkeypatch.setattr(scene_vision.time, "sleep", lambda s: None)
+    monkeypatch.setenv("SCENE_VISION_RETRIES", "9999")
+    calls = []
+
+    def always_down(*a, **k):
+        calls.append(1)
+        raise RuntimeError("503 UNAVAILABLE")
+
+    monkeypatch.setattr(scene_vision, "_ask", always_down)
+    scene_vision.verify("c.mp4", DOCTOR, str(tmp_path))
+    assert len(calls) <= 5, f"a dead provider was asked {len(calls)} times"
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("503 UNAVAILABLE", True),
+    ("429 RESOURCE_EXHAUSTED", True),
+    ("model is currently experiencing high demand", True),
+    ("504 Gateway Timeout", True),
+    ("404 NOT_FOUND", False),
+    ("400 INVALID_ARGUMENT", False),
+    ("permission denied", False),
+])
+def test_transient_classification(message, expected):
+    assert scene_vision._is_transient(RuntimeError(message)) is expected

@@ -378,6 +378,23 @@ def _segment(src: str, seconds: float, out: str, push_in: bool,
     open on an establishing beat before anything happens. When the scene has
     been inspected, this is the point the action was actually seen to start.
     """
+    # Clamp the offset so the clip cannot run out mid-segment.
+    #
+    # This runs with -stream_loop -1, and acceptable() only guarantees a source
+    # at least as long as the BEAT. Seeking eats that margin, so a clip just
+    # long enough wraps back to frame one partway through and the viewer sees a
+    # hard jump. Reported as "shaking" on the first sample, and it could only
+    # happen on offset beats, which is why the pre-verification render looked
+    # smoother.
+    #
+    # Losing some of the action is better than a visible cut, so the offset
+    # yields rather than the duration.
+    if start > 0:
+        available = _probe_duration(src)
+        if available > 0:
+            latest = available - seconds
+            if latest < start:
+                start = max(0.0, latest)
     frames = max(1, round(seconds * FPS))
     z_expr = ("min(1+0.0009*on,1.18)" if push_in
               else "if(lte(on,1),1.18,max(1.18-0.0009*on,1))")
