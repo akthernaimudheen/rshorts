@@ -23,7 +23,7 @@ export function ApplicationScreen({ onRefresh, onSignOut }) {
   return <main className="beta-admin"><header><span className="kicker">rshorts / Beta access</span><button onClick={onSignOut}>Sign out</button></header>
     <h1>{status ? 'Your application' : 'Apply for the creator beta'}</h1>
     {error && <p role="alert">{error}</p>}
-    {status ? <section><h2>{status}</h2><p>{messages[status] || 'Your account is approved.'}</p><button onClick={onRefresh}>Check status</button></section>
+    {status ? <section><h2>{status}</h2><p>{messages[status] || 'Your account is approved.'}</p>{status === 'pending' && <p className="admin-hint">This page checks for a decision automatically — you can leave it open.</p>}<button onClick={onRefresh}>Check status</button></section>
       : data?.registrationOpen ? <form onSubmit={submit}><p>Tell us what you plan to create. Approval includes 30 credits once.</p>
         <label>Name<input name="name" required maxLength={120}/></label>
         <label>What will you use rshorts for?<textarea name="use" required minLength={10} maxLength={2000}/></label>

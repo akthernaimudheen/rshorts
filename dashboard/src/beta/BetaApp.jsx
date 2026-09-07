@@ -1257,6 +1257,35 @@ export default function BetaApp() {
     document.title = `${displayProductName(name)} · Private beta`;
   }, [config]);
 
+  // While an application is pending, approval happens somewhere else entirely
+  // — in the operator's admin panel — and nothing pushes that back here. Left
+  // alone, the applicant sits on "awaiting review" with zero credits until
+  // they happen to reload, which reads as "my approval did not work".
+  //
+  // Only 'pending' is polled. 'application_required' waits on the applicant,
+  // not the operator, and rejected or suspended accounts are not going to
+  // change under them in the next few seconds.
+  const pendingReview = Boolean(
+    user && config?.approvalBetaEnabled && user.betaStatus === 'pending',
+  );
+
+  useEffect(() => {
+    if (!pendingReview) return undefined;
+
+    // A hidden tab left open all day should not keep polling a single-worker
+    // box; checking on the way back covers that case for free and faster.
+    const check = () => { if (!document.hidden) loadSession(); };
+    const timer = setInterval(check, 20000);
+    const onVisible = () => { if (!document.hidden) loadSession(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [pendingReview, loadSession]);
+
   if (!ready) return <LoadingScreen />;
   if (window.location.pathname === '/privacy') return <LegalPage config={config} page="privacy" />;
   if (window.location.pathname === '/terms') return <LegalPage config={config} page="terms" />;
