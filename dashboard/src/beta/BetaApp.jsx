@@ -1049,7 +1049,12 @@ function StudioShell({ config, user, onSignedOut }) {
           </div>
           <div className="topbar-account">
             <span>{entitlements?.creditsRemaining ?? '—'} credits</span>
-            <span className="topbar-avatar">{user.email.slice(0, 1).toUpperCase()}</span>
+            {/* The signed-in address, not just an initial. With two accounts in
+                play - an operator and a beta user - an avatar letter is not
+                enough to tell them apart, and reading another account's credit
+                balance as your own is a genuinely confusing few minutes. */}
+            <span className="topbar-email" title={user.email}>{user.email}</span>
+            <span className="topbar-avatar" title={user.email}>{user.email.slice(0, 1).toUpperCase()}</span>
           </div>
         </header>
 

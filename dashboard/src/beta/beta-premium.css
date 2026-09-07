@@ -375,3 +375,19 @@ input::placeholder, textarea::placeholder { color: #89919f; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* The signed-in address. Truncated rather than wrapped so the topbar keeps its
+   height, and dropped below the tablet breakpoint where the avatar and its
+   title attribute carry the same information without crowding the bar. */
+.topbar-email {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: .72;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 820px) {
+  .topbar-email { display: none; }
+}
