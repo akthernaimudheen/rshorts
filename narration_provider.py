@@ -52,14 +52,36 @@ def model():
     return value
 
 
-def speed():
-    try:
-        value = float(os.environ.get("DEEPGRAM_TTS_SPEED", "1.0"))
-    except ValueError:
-        raise NarrationUnavailable("invalid_speed") from None
-    if not math.isfinite(value) or not 0.7 <= value <= 1.5:
-        raise NarrationUnavailable("invalid_speed")
-    return value
+# Pace per narration delivery. Piper honoured the delivery preset and this
+# provider did not, so paid narration came out at a flat 1.0 whatever the tool
+# asked for - which is most of why it read as level.
+#
+# The range is deliberately narrow. Deepgram allows 0.7 to 1.5, but past about
+# 1.15 the phrasing stops sounding urgent and starts sounding hurried, and the
+# ends of sentences - where the emphasis lives - get clipped.
+DELIVERY_SPEED = {
+    "standard": 1.0,
+    "calm": 0.95,
+    "energetic": 1.08,
+}
+
+
+def speed(delivery: str | None = None):
+    """Speaking rate, from the delivery unless an operator has pinned one.
+
+    An explicit DEEPGRAM_TTS_SPEED still wins, because it exists to let an
+    operator correct a voice that runs fast or slow without touching code.
+    """
+    raw = os.environ.get("DEEPGRAM_TTS_SPEED", "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            raise NarrationUnavailable("invalid_speed") from None
+        if not math.isfinite(value) or not 0.7 <= value <= 1.5:
+            raise NarrationUnavailable("invalid_speed")
+        return value
+    return DELIVERY_SPEED.get(str(delivery or "standard"), 1.0)
 
 
 def configured():
@@ -240,13 +262,17 @@ def _request(text, voice_model, speaking_speed, destination):
                                    0, provider_request_id=request_id)
 
 
-def generate(text, destination, context):
-    """One bounded paid request or a private cache hit. Static errors only."""
+def generate(text, destination, context, delivery=None):
+    """One bounded paid request or a private cache hit. Static errors only.
+
+    `delivery` selects the speaking rate. It participates in the cache key, so
+    changing the pace does not serve back audio recorded at the old one.
+    """
     if not configured() or context is None:
         raise NarrationUnavailable("not_configured")
     if not text.strip() or len(text) > _integer("DEEPGRAM_MAX_CHARS_REQUEST", 2000, 2000):
         raise NarrationUnavailable("character_limit")
-    voice_model, speaking_speed = model(), speed()
+    voice_model, speaking_speed = model(), speed(delivery)
     key = _key(text, voice_model, speaking_speed)
     root = _user_cache(context.user_id)
     root.mkdir(parents=True, mode=0o700, exist_ok=True)

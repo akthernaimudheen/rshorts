@@ -220,10 +220,20 @@ def test_a_nonsense_offset_falls_back_to_zero(bad, monkeypatch):
     assert seen and (seen[0] == 0.0 or seen[0] >= 0.0)
 
 
-def test_the_service_passes_offsets_from_the_provenance():
+def test_the_service_renders_a_shot_list():
+    """Several shots can sit inside one narration beat, so the picture is
+    driven by the shot list rather than one clip per beat. Each shot carries
+    its own source offset, which is where the verified interval now lands."""
     source = _inspect.getsource(__import__("faceless_service").run)
-    assert "sourceStart" in source
-    assert "offsets=offsets" in source
+    assert "shots=True" in source
+    assert "shot_list=shots" in source
+
+
+def test_every_shot_carries_its_own_offset_and_length():
+    import faceless_local
+    source = _inspect.getsource(faceless_local._one_shot)
+    assert '"seconds": span' in source
+    assert 'sourceStart' in source
 
 
 def test_a_cached_clip_is_inspected_too(library, monkeypatch):

@@ -144,3 +144,79 @@ def test_the_prompt_bans_constructs_a_narrator_mangles():
     prompt = _prompt().lower()
     for item in ("numbers and symbols", "abbreviations", "semicolons"):
         assert item in prompt
+
+
+# --------------------------------------------------------------------------- #
+# several shots inside one narration beat
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("seconds,expected", [
+    (1.5, 1), (3.0, 1), (4.5, 1),
+    (6.5, 2), (8.0, 2),
+    (11.0, 3), (14.0, 3), (30.0, 3),
+])
+def test_longer_beats_get_more_shots(seconds, expected):
+    """A beat is a unit of meaning, a shot is a unit of attention, and they
+    are not the same length. One clip held for a whole beat is several seconds
+    of a single slow zoom, which reads as slow however good the writing is."""
+    import faceless_local as fl
+    assert len(fl.shot_plan(seconds)) == expected
+
+
+@pytest.mark.parametrize("seconds", [2.0, 3.7, 6.5, 8.0, 11.0, 13.3])
+def test_the_shots_add_up_to_the_beat_exactly(seconds):
+    """Narration length is fixed by the audio. If the picture were short the
+    video would run out before the sentence finished."""
+    import faceless_local as fl
+    assert sum(fl.shot_plan(seconds)) == pytest.approx(seconds, abs=1e-6)
+
+
+@pytest.mark.parametrize("seconds", [4.5, 6.5, 8.0, 11.0, 20.0])
+def test_no_shot_is_too_short_to_register(seconds):
+    """Below about two seconds a viewer notices something changed without
+    taking in what it was, so the cut costs attention and returns nothing."""
+    import faceless_local as fl
+    plan = fl.shot_plan(seconds)
+    if len(plan) > 1:
+        assert min(plan) >= fl.MIN_SHOT_SECONDS - 1e-6
+
+
+def test_shot_count_is_capped():
+    import faceless_local as fl
+    assert len(fl.shot_plan(600.0)) <= fl.MAX_SHOTS_PER_BEAT
+
+
+@pytest.mark.parametrize("seconds", [0.0, -1.0])
+def test_a_beat_with_no_length_plans_no_shots(seconds):
+    import faceless_local as fl
+    assert fl.shot_plan(seconds) == []
+
+
+def test_later_shots_lead_with_a_different_query():
+    """Otherwise the second angle is the same clip trimmed twice."""
+    import inspect
+
+    import faceless_local as fl
+    source = inspect.getsource(fl.fetch_broll)
+    assert "queries[shot_index:] + queries[:shot_index]" in source
+
+
+def test_one_unmatched_shot_does_not_blank_the_whole_beat():
+    """The gradient card falls back per shot, not per beat."""
+    import inspect
+
+    import faceless_local as fl
+    source = inspect.getsource(fl._one_shot)
+    assert "_gradient_card" in source
+    assert 'card_{beat_index:02d}_{shot_index}.mp4' in source
+
+
+def test_the_per_beat_path_still_works():
+    """shots=False must behave exactly as it did, so nothing that has not
+    opted in changes."""
+    import inspect
+
+    import faceless_local as fl
+    sig = inspect.signature(fl.fetch_broll)
+    assert sig.parameters["shots"].default is False
+    assert inspect.signature(fl.assemble).parameters["shot_list"].default is None

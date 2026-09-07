@@ -270,7 +270,7 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
             for i, beat in enumerate(beats):
                 details.append(narration_provider.generate(
                     beat.narration, os.path.join(out_dir, f"vo_{i:02d}.wav"),
-                    narration_context))
+                    narration_context, delivery=delivery))
             deepgram_audio = bool(beats)
         except Exception:
             # Consistent voice across the video. A partial provider failure
@@ -357,15 +357,123 @@ def _gradient_card(query: str, dest: str, seconds: float, idx: int):
          "-vf", vf, "-an", "-t", f"{dur}", dest], check=True)
 
 
+# A narration beat is a unit of MEANING; a shot is a unit of ATTENTION, and
+# they are not the same length. One clip held for a whole beat is five to eight
+# seconds of a single slow zoom, which reads as slow however good the writing
+# is. Cutting inside a beat is what creates pace.
+#
+# The floor matters more than the ceiling. Below about two seconds a viewer
+# registers that something changed without taking in what it was, so the shot
+# costs attention and returns nothing. Long beats get more shots; short ones
+# stay whole rather than being chopped into flicker.
+MIN_SHOT_SECONDS = 2.2
+TARGET_SHOT_SECONDS = 3.4
+MAX_SHOTS_PER_BEAT = 3
+
+
+def shot_plan(seconds: float) -> list:
+    """Split one beat's duration into shot lengths.
+
+    Returns a single-entry plan for anything too short to cut, so a terse beat
+    keeps one clean shot instead of two glimpses.
+    """
+    if seconds <= 0:
+        return []
+    # Rounded, not floored: flooring made a 6.5s beat one shot, because
+    # 6.5/3.4 is 1.9. Two shots of 3.25s is much closer to the target
+    # than one of 6.5s.
+    count = round(seconds / TARGET_SHOT_SECONDS)
+    count = max(1, min(count, MAX_SHOTS_PER_BEAT))
+    while count > 1 and seconds / count < MIN_SHOT_SECONDS:
+        count -= 1
+    if count == 1:
+        return [round(seconds, 3)]
+    # The last shot absorbs the rounding, so the total is exact and the
+    # narration never runs past the picture.
+    each = round(seconds / count, 3)
+    plan = [each] * (count - 1)
+    plan.append(round(seconds - each * (count - 1), 3))
+    return plan
+
+
+def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
+              shot_total, log):
+    """Find footage for one shot inside a beat.
+
+    Returns {path, seconds, start, provenance}. Falls back to a gradient card
+    for this shot alone rather than the whole beat, so one unmatched angle does
+    not blank several seconds of video.
+    """
+    must_show = scene_vision.MustShow(
+        subject=beat.must_show_subject or "",
+        action=beat.must_show_action or "")
+
+    def _inspect(path, provenance):
+        return scene_vision.verify(path, must_show, STOCK_CACHE,
+                                   duration=span, log_fn=log)
+
+    budget = scene_vision.max_candidates() if scene_vision.enabled() else 0
+    found = stock_media.fetch(queries, span, STOCK_CACHE, log=log,
+                              exclude=used,
+                              inspect=_inspect if budget else None,
+                              inspect_budget=budget)
+    label = f"beat {beat_index + 1}"
+    if shot_total > 1:
+        label += f" shot {shot_index + 1}/{shot_total}"
+
+    if found:
+        path, credit, source = found
+        vision = credit.get("vision") or {}
+        credit = {**credit, "beat": beat_index + 1, "shot": shot_index + 1,
+                  "sourceStart": float(vision.get("start") or 0.0)}
+        if credit.get("asset_id"):
+            used.add(f"{credit.get('provider')}:{credit.get('asset_id')}")
+        source_label = "cached" if source == "cache" else credit["provider"]
+        log(f"   🎞️ {label}: {source_label} '{credit['query']}' ({span:.1f}s)")
+        return {"path": path, "seconds": span,
+                "start": credit["sourceStart"], "provenance": credit}
+
+    card = os.path.join(out_dir, f"card_{beat_index:02d}_{shot_index}.mp4")
+    _gradient_card(beat.visual_query, card, span, beat_index)
+    log(f"   🎨 {label}: gradient card (no footage matched)")
+    return {"path": card, "seconds": span, "start": 0.0,
+            "provenance": {"beat": beat_index + 1, "shot": shot_index + 1,
+                           "provider": "rshorts-generated", "source_url": "",
+                           "asset_id": f"gradient-{beat_index + 1}-{shot_index + 1}",
+                           "author": "rshorts",
+                           "license": "First-party generated visual",
+                           "attribution_url": "", "media_type": "generated",
+                           "match": "none", "sourceStart": 0.0,
+                           "query": beat.visual_query,
+                           "retrieval_date": time.strftime("%Y-%m-%d")}}
+
+
 def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=print,
-                *, return_provenance: bool = False):
+                *, return_provenance: bool = False, shots: bool = False):
     os.makedirs(STOCK_CACHE, exist_ok=True)
     paths, provenance = [], []
     # The same clip appearing in two beats of one short reads as a bug to a
     # viewer, and the broadening ladder makes it likely: the generic safety-net
     # query is the same shape for every beat, so it returns the same asset.
     used: set[str] = set()
+    shot_list = []
     for i, (beat, dur) in enumerate(zip(beats, durations)):
+        if shots:
+            # Each shot is shorter than the beat, which also widens the pool:
+            # acceptable() rejects a clip shorter than what it must cover, so
+            # asking for 3s instead of 8s qualifies far more footage.
+            plan = shot_plan(dur)
+            queries = beat.visual_queries()
+            for shot_index, span in enumerate(plan):
+                # Later shots lead with a different query from the ladder, so
+                # the second angle is a different subject rather than the same
+                # clip trimmed twice. The full ladder still follows as
+                # fallback.
+                ordered = queries[shot_index:] + queries[:shot_index]
+                entry = _one_shot(beat, span, ordered, used, out_dir,
+                                  i, shot_index, len(plan), log)
+                shot_list.append(entry)
+            continue
         must_show = scene_vision.MustShow(
             subject=beat.must_show_subject or "",
             action=beat.must_show_action or "")
@@ -412,6 +520,8 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             "media_type": "generated", "query": beat.visual_query,
         })
         log(f"   🎨 beat {i+1}: gradient card (all media searches failed)")
+    if shots:
+        return shot_list
     return (paths, provenance) if return_provenance else paths
 
 
@@ -504,24 +614,11 @@ def _music_bed(out_dir: str, total: float) -> str | None:
     return bed
 
 
-def assemble(script: _Script, broll: list[str], durations: list[float],
-             vo_wav: str, out_dir: str, log=print, music: bool = True,
-             offsets: list[float] | None = None) -> str:
-    log("🎬 Assembling...")
-    segs = []
-    for i, (src, dur) in enumerate(zip(broll, durations)):
-        seg = os.path.join(out_dir, f"seg_{i:02d}.mp4")
-        # Absent offsets means "read from the beginning", which is exactly the
-        # previous behaviour, so an uninspected render is unchanged.
-        start = 0.0
-        if offsets and i < len(offsets):
-            try:
-                start = max(0.0, float(offsets[i]))
-            except (TypeError, ValueError):
-                start = 0.0
-        _segment(src, dur, seg, push_in=(i % 2 == 0), start=start)
-        segs.append(seg)
-
+def _finish_assembly(script, segs, vo_wav, out_dir, log, music):
+    """Concatenate the shots, lay the voiceover over them and burn
+    captions. Shared by the per-beat and per-shot paths, which differ
+    only in how the segment list was built.
+    """
     concat_list = os.path.join(out_dir, "seg_concat.txt")
     with open(concat_list, "w") as fh:
         for s in segs:
@@ -578,6 +675,42 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
     log(f"✅ {final}")
     return final
 
+
+
+def assemble(script: _Script, broll: list[str], durations: list[float],
+             vo_wav: str, out_dir: str, log=print, music: bool = True,
+             offsets: list[float] | None = None,
+             shot_list: list | None = None) -> str:
+    log("🎬 Assembling...")
+    segs = []
+
+    # A shot list replaces the per-beat clip list. Each entry already carries
+    # its own length and source offset, so several shots can sit inside one
+    # narration beat without the narration or the captions changing at all -
+    # the total picture length is identical either way.
+    if shot_list:
+        for i, shot in enumerate(shot_list):
+            seg = os.path.join(out_dir, f"seg_{i:02d}.mp4")
+            _segment(shot["path"], float(shot["seconds"]), seg,
+                     push_in=(i % 2 == 0),
+                     start=max(0.0, float(shot.get("start") or 0.0)))
+            segs.append(seg)
+        return _finish_assembly(script, segs, vo_wav, out_dir, log, music)
+
+    for i, (src, dur) in enumerate(zip(broll, durations)):
+        seg = os.path.join(out_dir, f"seg_{i:02d}.mp4")
+        # Absent offsets means "read from the beginning", which is exactly the
+        # previous behaviour, so an uninspected render is unchanged.
+        start = 0.0
+        if offsets and i < len(offsets):
+            try:
+                start = max(0.0, float(offsets[i]))
+            except (TypeError, ValueError):
+                start = 0.0
+        _segment(src, dur, seg, push_in=(i % 2 == 0), start=start)
+        segs.append(seg)
+
+    return _finish_assembly(script, segs, vo_wav, out_dir, log, music)
 
 def _slug(text: str) -> str:
     keep = "".join(c if c.isalnum() or c in " -_" else "" for c in text)

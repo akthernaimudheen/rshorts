@@ -218,20 +218,24 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         check_cancelled()
 
     stage("reframing")            # visuals
-    broll, attribution = faceless_local.fetch_broll(
-        script.beats, durations, workdir, log=_relay(stage),
-        return_provenance=True)
+    shots = faceless_local.fetch_broll(
+        script.beats, durations, workdir, log=_relay(stage), shots=True)
+    broll = [shot["path"] for shot in shots]
+    attribution = [shot["provenance"] for shot in shots]
     faceless_local.stock_media.write_attributions(workdir, attribution)
     # Where to start reading each clip. Zero unless the scene was inspected
     # and the action was seen to begin later than the first frame.
-    offsets = [float(entry.get("sourceStart") or 0.0) for entry in attribution]
+
     if check_cancelled:
         check_cancelled()
 
     stage("captioning")
+    # Several shots may sit inside one narration beat, so the picture is
+    # driven by the shot list rather than the per-beat durations. The total
+    # length is identical either way, so narration and captions are unchanged.
     final = faceless_local.assemble(script, broll, durations, vo_wav, workdir,
                                     log=_relay(stage), music=False,
-                                    offsets=offsets)
+                                    shot_list=shots)
 
     stage("encoding")
     if not final or not os.path.isfile(final):
