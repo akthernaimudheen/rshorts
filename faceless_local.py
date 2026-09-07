@@ -62,6 +62,17 @@ FACELESS_CAPTION_STYLE = {
 VOICE_DELIVERIES = {
     "standard": {"length_scale": 1.0, "sentence_silence": 0.2, "pause": 0.35},
     "calm": {"length_scale": 1.06, "sentence_silence": 0.16, "pause": 0.18},
+    # Faceless shorts, where a level read is the complaint. length_scale below
+    # 1.0 speeds Piper up; 0.94 is roughly six per cent quicker, which reads as
+    # conversational rather than rushed. Deliberately not lower - past about
+    # 0.90 the consonants start to smear and it sounds sped-up rather than
+    # energetic.
+    #
+    # The gaps close more than the speed does. Most of the flatness in a
+    # synthetic read is dead air between sentences and after each beat, not
+    # the words themselves, so sentence_silence and pause tighten
+    # proportionally further than length_scale.
+    "energetic": {"length_scale": 0.94, "sentence_silence": 0.1, "pause": 0.2},
 }
 
 
@@ -127,10 +138,51 @@ def write_script(topic: str, beats: int, log=print) -> _Script:
 
 TOPIC: {topic}
 
-Write EXACTLY {beats} beats. Rules:
-- Beat 1 is the hook: open a curiosity gap in one sentence, no throat-clearing.
-- Each narration is 1-2 sentences, plain spoken English, ~12-28 words.
-- The last beat lands a payoff or a takeaway. No "like and subscribe".
+Write EXACTLY {beats} beats.
+
+STORY SHAPE
+
+- Beat 1 is the hook. Open a gap in one sentence and start already inside the
+  interesting part. No throat-clearing: not "in this video", not "have you
+  ever wondered", not "let me explain".
+- Every middle beat moves the story on. Cause, then consequence, then the turn
+  the viewer did not expect. If a beat could be deleted and nothing would be
+  lost, it is filler - replace it with something that changes what the viewer
+  understands.
+- The LAST beat has two jobs, in this order.
+    1. Pay off the hook. Answer the thing you opened with, plainly and
+       completely.
+    2. Then leave a door open: name the bigger, stranger or more specific
+       thing this connects to that you did NOT cover, so the viewer feels
+       there is more of this worth watching.
+  Do not withhold the answer to manufacture a cliffhanger - that reads as a
+  cheat and it is the wrong instinct. Satisfy the question first, then reveal
+  it was a doorway.
+    Weak:   "And that is why triage saves lives."
+    Right:  "That is why triage saves lives. Though nobody agrees what happens
+             when two people arrive with the same score."
+- No "like and subscribe", no "let me know in the comments", no summary of
+  what the viewer just watched.
+
+WRITING FOR A SPEAKING VOICE
+
+A synthetic narrator reads this aloud. It cannot act, and it cannot stress a
+word in the middle of a sentence. Write so it does not have to.
+
+- Short clauses. A sentence needing a breath in the middle will not get one.
+- Vary the length on purpose. Three medium sentences in a row flatten into a
+  drone. A four-word sentence straight after a long one lands hard.
+- Put the important word at the END of its clause. The end of a phrase carries
+  emphasis for free; the middle carries none.
+- Contractions and spoken words: "it's", "doesn't", "they'll". Written-register
+  connectives - "moreover", "additionally", "furthermore", "thus" - sound wrong
+  out loud.
+- Write numbers and symbols as words: "twenty", not "20"; "per cent", not "%".
+  No abbreviations, no parentheses, no semicolons, nothing you would have to
+  spell out.
+- One rhetorical question per script, in beat 1 only. A second one nags.
+
+- Each narration is 1-2 sentences, ~12-28 words.
 
 VISUAL SEARCHES - this is where most scripts fail, so read carefully.
 

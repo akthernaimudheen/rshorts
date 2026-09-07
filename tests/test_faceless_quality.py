@@ -62,3 +62,85 @@ def test_delivery_settings_are_explicit_and_bounded(tmp_path, monkeypatch, deliv
 def test_unknown_delivery_refused_before_synthesis(tmp_path):
     with pytest.raises(ValueError, match="Unknown narration delivery"):
         pipeline.synth_voice([], "amy", str(tmp_path), delivery="unknown")
+
+
+# --------------------------------------------------------------------------- #
+# story shape and speakable narration
+# --------------------------------------------------------------------------- #
+
+def test_the_energetic_preset_is_faster_with_tighter_gaps():
+    """Creator feedback was that the read is flat. Most of the flatness in a
+    synthetic voice is dead air between sentences rather than the words, so
+    the gaps close proportionally more than the speed does."""
+    import faceless_local as fl
+    standard = fl.VOICE_DELIVERIES["standard"]
+    energetic = fl.VOICE_DELIVERIES["energetic"]
+
+    assert energetic["length_scale"] < standard["length_scale"]
+    assert energetic["sentence_silence"] < standard["sentence_silence"]
+    assert energetic["pause"] < standard["pause"]
+
+    speed_change = 1 - energetic["length_scale"] / standard["length_scale"]
+    gap_change = 1 - energetic["sentence_silence"] / standard["sentence_silence"]
+    assert gap_change > speed_change
+
+
+def test_the_speed_up_stays_short_of_sounding_sped_up():
+    """Past roughly 0.90 the consonants smear and it reads as fast-forward
+    rather than conversational."""
+    import faceless_local as fl
+    assert fl.VOICE_DELIVERIES["energetic"]["length_scale"] >= 0.90
+
+
+def test_faceless_uses_the_energetic_delivery():
+    import inspect
+
+    import faceless_service
+    source = inspect.getsource(faceless_service.run)
+    assert 'delivery="energetic"' in source
+
+
+def test_ranking_narration_is_not_changed_by_this():
+    """Scoped to faceless. The countdown tool has its own pacing."""
+    import inspect
+
+    import ranking_service
+    assert "energetic" not in inspect.getsource(ranking_service)
+
+
+def _prompt():
+    import inspect
+
+    import faceless_local
+    return inspect.getsource(faceless_local.write_script)
+
+
+def test_the_ending_pays_off_before_it_opens_a_door():
+    """Order matters. Withholding the answer to manufacture a cliffhanger is
+    the wrong instinct and the prompt says so explicitly."""
+    prompt = _prompt()
+    assert "Pay off the hook" in prompt
+    assert "leave a door open" in prompt
+    assert "withhold" in prompt.lower()
+    assert prompt.index("Pay off the hook") < prompt.index("leave a door open")
+
+
+def test_the_prompt_forbids_the_usual_short_form_filler():
+    prompt = _prompt().lower()
+    for phrase in ("like and subscribe", "in this video", "throat-clearing"):
+        assert phrase in prompt
+
+
+def test_the_prompt_writes_for_a_voice_not_a_page():
+    """A synthetic narrator cannot stress a word mid-sentence, so the writing
+    has to place emphasis where the voice gets it for free."""
+    prompt = _prompt()
+    assert "END of its clause" in prompt
+    assert "contractions" in prompt.lower()
+    assert "Vary the length" in prompt
+
+
+def test_the_prompt_bans_constructs_a_narrator_mangles():
+    prompt = _prompt().lower()
+    for item in ("numbers and symbols", "abbreviations", "semicolons"):
+        assert item in prompt
