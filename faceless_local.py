@@ -315,6 +315,10 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             "beat": i + 1, "provider": "rshorts-generated",
             "source_url": "", "asset_id": f"gradient-{i + 1}",
             "author": "rshorts", "license": "First-party generated visual",
+            # Not a match at all. Recorded so a review screen can show this
+            # scene as unillustrated rather than presenting a coloured
+            # gradient as finished footage.
+            "match": "none",
             "attribution_url": "",
             "retrieval_date": time.strftime("%Y-%m-%d"),
             "media_type": "generated", "query": beat.visual_query,

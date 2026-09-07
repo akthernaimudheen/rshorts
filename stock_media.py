@@ -707,14 +707,45 @@ def _search_cached(provider, adapter, query, cache_dir):
     return assets
 
 
+# What a returned asset actually is, relative to what the beat asked for.
+# Recorded on the provenance so nothing downstream has to guess: the tiers
+# read identically today, and a gradient card is indistinguishable from an
+# exact match once it is a file on disk.
+MATCH_EXACT = "exact"        # the precise shot the script asked for
+MATCH_RELATED = "related"    # the second rung: same idea, different subject
+MATCH_GENERIC = "generic"    # the safety net, deliberately broad
+MATCH_TIERS = (MATCH_EXACT, MATCH_RELATED, MATCH_GENERIC)
+
+
+def match_tier(query_index: int) -> str:
+    """Map a position in the broadening ladder to a match tier."""
+    if query_index <= 0:
+        return MATCH_EXACT
+    return MATCH_RELATED if query_index == 1 else MATCH_GENERIC
+
+
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
           log=print, *, exclude: set[str] | None = None):
-    """Try provider priority first, then each query in its authored order.
+    """Find one asset for a beat, most precise query first.
+
+    ORDER MATTERS, and it used to be wrong. The loops were provider-major:
+    every query was tried against Pexels before Pixabay was consulted at all.
+    Combined with the broadening ladder in the script prompt, that meant the
+    deliberately generic safety-net query beat an exact match sitting on the
+    next provider - the pipeline would rather have "ocean waves" from the
+    first provider than "diver collecting rubbish" from the second, which is
+    the opposite of what the ladder is for.
+
+    Now query-major: the precise query is tried against every provider before
+    the first fallback is considered at all.
+
+    Returns (path, provenance, source). The provenance carries `match`, one of
+    MATCH_TIERS, so a caller can tell an exact hit from the safety net.
 
     `exclude` holds "provider:asset_id" markers already used elsewhere in the
     same video, so one clip cannot appear in two beats. It matters more since
-    the script prompt asks for a broad safety-net query per beat: those are
-    similar by design and tend to return the same asset.
+    the ladder asks for a broad query per beat: those are similar by design
+    and tend to return the same asset.
     """
     used = exclude or set()
     clean_queries = []
@@ -725,35 +756,46 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
         if len(clean_queries) == 3:
             break
 
-    # Openverse and Wikimedia are on by default now. Both are keyless, both
-    # were already written and tested, and both go through exactly the same
-    # commercially_usable() verification as the paid-tier providers - Openverse
-    # results are additionally re-verified against Commons before acceptance.
-    # They mostly contribute stills, which become Ken Burns segments. That is
-    # a plain improvement on the alternative for a beat nothing else matches,
-    # which is a flat gradient card.
+    # Openverse and Wikimedia are keyless and go through the same
+    # commercially_usable() verification as the paid providers - Openverse
+    # results are additionally re-verified against Commons. Archive is
+    # restricted to institutional collections. They mostly contribute stills,
+    # which become Ken Burns segments, and that beats a flat gradient card.
     defaults = {"pexels": True, "pixabay": True,
                 "openverse": True, "wikimedia": True, "archive": True}
-    images = []
+
+    live = []
     for provider, adapter in ADAPTERS.items():
         if not enabled(provider, defaults[provider]):
             continue
-        cooldown_path = os.path.join(cache_dir, f"cooldown-{provider}.json")
-        cooldown = _load_json(cooldown_path) or {}
+        cooldown = _load_json(os.path.join(cache_dir, f"cooldown-{provider}.json")) or {}
         if cooldown.get("until", 0) > time.time():
             continue
-        for query in clean_queries:
+        live.append((provider, adapter))
+
+    # Providers rate-limited during THIS call. Held separately from the
+    # on-disk cooldown so a 429 stops the later queries in this job too,
+    # rather than only the next one.
+    limited: set[str] = set()
+    images = []
+
+    def _finish(path, provenance, source, index):
+        return path, {**provenance, "match": match_tier(index)}, source
+
+    for index, query in enumerate(clean_queries):
+        for provider, adapter in live:
+            if provider in limited:
+                continue
             hit = cached_for_query(cache_dir, provider, query, required_seconds)
-            # Keyed on the asset's own provider rather than the loop
-            # variable: Openverse relabels assets it re-verifies through
-            # Commons, so the two differ and the loop variable would
-            # mis-key the marker.
+            # Keyed on the asset's own provider rather than the loop variable:
+            # Openverse relabels assets it re-verifies through Commons, so the
+            # two differ and the loop variable would mis-key the marker.
             if hit and f"{hit[1].get('provider')}:{hit[1].get('asset_id')}" in used:
                 hit = None            # already used in an earlier beat
             if hit:
                 if hit[1].get("media_type") == "video":
-                    return (*hit, "cache")
-                images.append((None, query, hit))
+                    return _finish(hit[0], hit[1], "cache", index)
+                images.append((None, query, hit, index))
                 continue
             try:
                 candidates = [a for a in _search_cached(provider, adapter, query, cache_dir)
@@ -764,12 +806,11 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     reverse=True)
                 for asset in candidates:
                     if asset.media_type == "image":
-                        images.append((asset, query, None))
+                        images.append((asset, query, None, index))
                         continue
                     try:
-                        path, provenance = download_cached(
-                            asset, query, cache_dir)
-                        return path, provenance, "network"
+                        path, provenance = download_cached(asset, query, cache_dir)
+                        return _finish(path, provenance, "network", index)
                     except (OSError, ValueError, urllib.error.URLError) as exc:
                         log(f"   {provider} asset skipped: {type(exc).__name__}")
             except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError,
@@ -780,13 +821,18 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                 if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
                     retry = (exc.headers or {}).get("Retry-After", "300")
                     seconds = min(max(int(retry), 60), 86400) if str(retry).isdigit() else 300
-                    _save_json(cooldown_path, {"until": time.time() + seconds})
-                    break  # do not retry other queries against a rate-limited API
-    for asset, query, hit in images:
+                    _save_json(os.path.join(cache_dir, f"cooldown-{provider}.json"),
+                               {"until": time.time() + seconds})
+                    limited.add(provider)
+
+    # Stills only once no provider had video for any rung. Ordered by the rung
+    # they came from, so the most precise still wins.
+    for asset, query, hit, index in sorted(images, key=lambda item: item[3]):
         if hit:
-            return (*hit, "cache")
+            return _finish(hit[0], hit[1], "cache", index)
         try:
-            return (*download_cached(asset, query, cache_dir), "network")
+            path, provenance = download_cached(asset, query, cache_dir)
+            return _finish(path, provenance, "network", index)
         except (OSError, ValueError, urllib.error.URLError):
             log("   Still-image download unavailable; trying next licensed asset")
     return None
