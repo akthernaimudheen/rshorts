@@ -25,7 +25,7 @@ import os
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 
 import accounts
 import approval_beta
@@ -185,9 +185,42 @@ def _user_json(user):
             "emailVerified": user.email_verified_at is not None}
 
 
-def _job_json(job: Job):
+def queue_position(db, job: Job) -> int | None:
+    """How many jobs must finish before this one starts, plus itself.
+
+    None once the job is no longer waiting, so the client can tell "not
+    queued" from "next up" rather than reading 0 as either.
+
+    The count spans all tenants because the constraint does: MAX_CONCURRENT_JOBS
+    is global, so a user waiting behind somebody else's render is waiting
+    whether or not we admit it. Only a count crosses the tenant boundary - no
+    identity, no job detail - and a queue depth is the one fact a waiting user
+    genuinely needs.
+    """
+    if job.status not in (JobStatus.queued, JobStatus.claimed):
+        return None
+    ahead = db.execute(
+        select(func.count()).select_from(Job).where(
+            Job.status.in_((JobStatus.running, JobStatus.claimed)),
+            Job.id != job.id)
+    ).scalar_one()
+    # Ordered by creation, matching the order the worker claims in.
+    waiting = db.execute(
+        select(func.count()).select_from(Job).where(
+            Job.status == JobStatus.queued,
+            Job.created_at < job.created_at,
+            Job.id != job.id)
+    ).scalar_one()
+    return int(ahead) + int(waiting) + 1
+
+
+def _job_json(job: Job, db=None):
+    """`db` is optional so the serialiser stays usable where no queue context
+    exists; position is simply omitted rather than guessed."""
+    position = queue_position(db, job) if db is not None else None
     return {
         "id": job.id,
+        "queuePosition": position,
         "kind": getattr(job, "kind", None).value if getattr(job, "kind", None) else "clip",
         "status": job.status.value,
         "progress": job.progress,
@@ -580,7 +613,7 @@ def list_jobs(user=Depends(require_user), db=Depends(get_db), limit: int = 50):
         select(Job).where(Job.user_id == user.id)
         .order_by(desc(Job.created_at)).limit(max(1, min(limit, 200)))
     ).scalars().all()
-    return {"jobs": [_job_json(j) for j in rows]}
+    return {"jobs": [_job_json(j, db) for j in rows]}
 
 
 @router.get("/api/status/{job_id}")
@@ -592,7 +625,7 @@ def job_status(job_id: str, user=Depends(require_user), db=Depends(get_db)):
                             Asset.deleted_at.is_(None))
         .order_by(Asset.created_at)
     ).scalars().all()
-    return {"job": _job_json(job), "clips": [_clip_json(c) for c in clips]}
+    return {"job": _job_json(job, db), "clips": [_clip_json(c) for c in clips]}
 
 
 @router.post("/api/jobs/{job_id}/cancel")

@@ -45,6 +45,19 @@ const STATUS_META = {
   cancelled: { label: 'Cancelled', tone: 'muted' },
 };
 
+// Measured on this host: a clip job takes roughly five to seven minutes, and
+// only one runs at a time. The estimate is deliberately coarse and always
+// hedged - a precise-looking ETA that slips is worse than an honest range.
+const MINUTES_PER_JOB_AHEAD = 6;
+
+function queueLine(position) {
+  if (!position || position < 1) return null;
+  if (position === 1) return 'Next to start';
+  const ahead = position - 1;
+  const wait = ahead * MINUTES_PER_JOB_AHEAD;
+  return `Position ${position} in the queue - roughly ${wait} min, ${ahead} ${ahead === 1 ? 'video' : 'videos'} ahead`;
+}
+
 const STAGE_LABELS = {
   quality_review: 'Reviewing video quality',
   awaiting_review: 'Review selected moments',
@@ -458,7 +471,12 @@ function JobCard({ job, onCancel }) {
   const toolStages = job.kind === 'faceless'
     ? { selecting: 'Writing your script', transcribing: 'Recording narration', reframing: 'Building visual scenes' }
     : job.kind === 'ranking' ? { selecting: 'Ranking your sources', reframing: 'Assembling the countdown' } : {};
-  const stage = toolStages[job.stage] || STAGE_LABELS[job.stage] || (active ? 'Preparing your clips' : meta.label);
+  // While queued the position is the only informative thing to say; the stage
+  // is "waiting" by definition and repeating that explains nothing.
+  const queued = queueLine(job.queuePosition);
+  const stage = queued
+    || toolStages[job.stage] || STAGE_LABELS[job.stage]
+    || (active ? 'Preparing your clips' : meta.label);
 
   return (
     <article className={classNames('job-card', active && 'job-card--active')}>
