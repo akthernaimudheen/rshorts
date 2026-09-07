@@ -812,6 +812,26 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                 hit = None            # already used in an earlier beat
             if hit:
                 if hit[1].get("media_type") == "video":
+                    # A cache hit is a clip nobody has looked at yet. Returning
+                    # it unexamined meant verification quietly stopped
+                    # happening as the stock cache filled: the first render of
+                    # a topic was checked and every later one was not. Found by
+                    # a sample run reporting 3 of 4 scenes verified with no
+                    # obvious reason for the fourth.
+                    #
+                    # Re-inspecting costs nothing on the second pass because
+                    # the verdict cache is content-addressed on the same file.
+                    if inspect is not None and inspected_count < inspect_budget:
+                        inspected_count += 1
+                        verdict = inspect(hit[0], hit[1])
+                        if verdict is not None and getattr(verdict, "inspected", False):
+                            if verdict.usable():
+                                return _finish(hit[0],
+                                               {**hit[1], "vision": verdict.as_evidence()},
+                                               "cache", index)
+                            log(f"   rejected cached '{query}': {verdict.reason}")
+                            rejected.append((hit[0], hit[1], index, verdict))
+                            continue
                     return _finish(hit[0], hit[1], "cache", index)
                 images.append((None, query, hit, index))
                 continue

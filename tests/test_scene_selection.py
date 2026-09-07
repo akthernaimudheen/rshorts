@@ -222,3 +222,47 @@ def test_the_service_passes_offsets_from_the_provenance():
     source = _inspect.getsource(__import__("faceless_service").run)
     assert "sourceStart" in source
     assert "offsets=offsets" in source
+
+
+def test_a_cached_clip_is_inspected_too(library, monkeypatch):
+    """A cache hit is a clip nobody has looked at yet.
+
+    Returning it unexamined meant verification quietly stopped happening as
+    the stock cache filled: the first render of a topic was checked and every
+    later one was not. Found by a sample run reporting 3 of 4 scenes verified
+    with no obvious reason for the fourth.
+    """
+    monkeypatch.setattr(
+        stock_media, "cached_for_query",
+        lambda cache_dir, provider, query, seconds: (
+            "/tmp/cached.mp4",
+            {"asset_id": "cached", "provider": provider,
+             "media_type": "video", "query": query})
+        if provider == "pexels" and query == LADDER[0] else None)
+    library["shelf"][("pixabay", LADDER[0])] = [_asset("pixabay", "fresh")]
+
+    looked = []
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: looked.append(prov["asset_id"]) or (
+            _bad() if prov["asset_id"] == "cached" else _good()),
+        inspect_budget=3)
+
+    assert "cached" in looked, "a cached clip was returned without inspection"
+    assert result[1]["asset_id"] == "fresh"
+
+
+def test_a_usable_cached_clip_carries_its_evidence(library, monkeypatch):
+    monkeypatch.setattr(
+        stock_media, "cached_for_query",
+        lambda cache_dir, provider, query, seconds: (
+            "/tmp/c.mp4",
+            {"asset_id": "cached", "provider": provider,
+             "media_type": "video", "query": query})
+        if provider == "pexels" and query == LADDER[0] else None)
+
+    result = stock_media.fetch(LADDER, 5.0, library["dir"],
+                               inspect=lambda p, prov: _good(),
+                               inspect_budget=3)
+    assert result[1]["asset_id"] == "cached"
+    assert result[1]["vision"]["shows"] is True

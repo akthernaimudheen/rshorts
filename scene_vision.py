@@ -41,7 +41,15 @@ log = logging.getLogger("scene_vision")
 # verdict from an older prompt answers a different question.
 PROMPT_VERSION = "1"
 
-DEFAULT_MODEL = "gemini-flash-latest"
+# Pinned to a lite model rather than the "latest" alias. Three reasons:
+# classifying what is in a frame does not need a frontier model; the alias
+# routes to whatever is newest and therefore busiest, and returned
+# 503 "this model is currently experiencing high demand" while this was being
+# built; and an alias that silently changes model invalidates every cached
+# verdict without the cache key noticing, because the key records the name it
+# was given rather than the model that answered. hook_grounding.py already
+# defaults to the same family.
+DEFAULT_MODEL = "gemini-3.1-flash-lite"
 
 
 # --------------------------------------------------------------------------- #
