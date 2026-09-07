@@ -16,11 +16,13 @@ WorkingDirectory=/root/projects/shortsmith
 # env.sh, whose strictness is what surfaced this in the first place.
 Environment=HOME=/root
 
-# Bound to loopback on purpose. cloudflared reaches it over localhost, so
-# there is no reason to offer the API to the rest of the network — 0.0.0.0
-# here would publish the beta to every device on the LAN.
+# Bound to 0.0.0.0 *inside the WSL VM*, which is not the same as exposing it
+# to the LAN: WSL2 sits behind a NAT-ed virtual adapter, so this listens on
+# the VM interface only. It has to. cloudflared runs as a Windows service,
+# outside this VM, so a bind to 127.0.0.1 here is unreachable to it - which
+# took the site down for a few minutes when it was first set that way.
 ExecStart=/root/projects/shortsmith/local/systemd/service-exec.sh \
-    python -m uvicorn app:app --host 127.0.0.1 --port 8000 --proxy-headers
+    python -m uvicorn app:app --host 0.0.0.0 --port 8000 --proxy-headers
 
 Restart=always
 RestartSec=3
