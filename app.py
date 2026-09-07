@@ -16,6 +16,7 @@ import math
 import itertools
 import functools
 import asyncio
+import concurrent.futures
 import signal
 import socket
 from datetime import datetime, timezone, timedelta
@@ -1989,23 +1990,125 @@ async def run_job(job_id, job_data):
         # inside a yt-dlp/httpx error) — scrub before it reaches client logs.
         jobs[job_id]['logs'].append(_scrub_secrets(f"Execution error: {str(e)}"))
 
+# --------------------------------------------------------------------------- #
+# Health
+#
+# Two probes that answer genuinely different questions, because conflating them
+# is how a monitor stays green through an outage:
+#
+#   /health, /health/live   Is this process alive? Never touches a dependency,
+#                           so a restart loop is distinguishable from a broken
+#                           database.
+#   /health/ready           Can this instance actually serve a request? That
+#                           requires the database, so it checks.
+#
+# Readiness used to return 200 unconditionally. With the database hosted
+# elsewhere that is close to useless: a paused or unreachable Postgres leaves
+# every real endpoint returning 500 while the probe reports the service
+# healthy, which is the exact failure an uptime monitor exists to catch.
+# --------------------------------------------------------------------------- #
+
+# The probe is cached so a monitor on a short interval cannot amplify into
+# connection-pool pressure, and bounded so a hung database fails the probe
+# instead of hanging it.
+_READY_TTL = float(os.environ.get("HEALTH_DB_TTL_SECONDS", "5"))
+_READY_TIMEOUT = float(os.environ.get("HEALTH_DB_TIMEOUT_SECONDS", "3"))
+_ready_state = {"checked": 0.0, "ok": False, "reason": "not yet probed"}
+_ready_lock = asyncio.Lock()
+
+# One thread, reused. A blocking call cannot be cancelled, so timing out on
+# asyncio.to_thread would abandon its worker: with a hung database and a
+# monitor on an interval, abandoned workers accumulate until the shared
+# threadpool that serves real requests is exhausted, and a database outage
+# becomes a total outage. A dedicated single-worker executor bounds that to one
+# stuck thread no matter how long the database stays down.
+_probe_pool = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="health-probe")
+_probe_inflight = None
+
+
+def _probe_database():
+    """One cheap round-trip. Blocking; runs on the probe thread."""
+    import db as _db
+    from sqlalchemy import text as _text
+    with _db.engine.connect() as conn:
+        conn.execute(_text("SELECT 1"))
+
+
+async def _database_ready():
+    """(ok, reason). Cached for _READY_TTL seconds."""
+    global _probe_inflight
+
+    if time.monotonic() - _ready_state["checked"] < _READY_TTL:
+        return _ready_state["ok"], _ready_state["reason"]
+
+    async with _ready_lock:
+        # Re-check: another request may have refreshed while we waited, and a
+        # thundering herd of probes should still produce one query.
+        if time.monotonic() - _ready_state["checked"] < _READY_TTL:
+            return _ready_state["ok"], _ready_state["reason"]
+
+        # Reuse a probe still running from a previous timeout rather than
+        # queueing another behind it.
+        if _probe_inflight is None or _probe_inflight.done():
+            _probe_inflight = _probe_pool.submit(_probe_database)
+        pending = _probe_inflight
+
+        # Waited on by polling rather than asyncio.wait_for, so nothing is
+        # cancelled and nothing is abandoned; the future outlives the timeout
+        # and the next probe picks it up.
+        deadline = time.monotonic() + _READY_TIMEOUT
+        while not pending.done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+
+        if not pending.done():
+            _ready_state.update(checked=time.monotonic(), ok=False,
+                                reason="database timeout")
+        else:
+            try:
+                pending.result()
+                _ready_state.update(checked=time.monotonic(), ok=True,
+                                    reason=None)
+            except Exception as exc:
+                # Exception type only. A driver error can carry the DSN, and
+                # this endpoint is unauthenticated.
+                _ready_state.update(
+                    checked=time.monotonic(), ok=False,
+                    reason=f"database error ({type(exc).__name__})")
+    return _ready_state["ok"], _ready_state["reason"]
+
+
 @app.get("/health")
 async def health():
-    """Lightweight liveness probe for uptime monitoring."""
+    """Liveness. Deliberately dependency-free."""
+    return {"status": "ok"}
+
+
+@app.get("/health/live")
+async def health_live():
+    """Liveness under the conventional path, so an orchestrator or uptime
+    monitor configured with /health/live gets an answer rather than a 404 it
+    would report as an outage. Was allow-listed without an implementation."""
     return {"status": "ok"}
 
 
 @app.get("/health/ready")
 async def health_ready():
-    """Readiness probe for the Docker HEALTHCHECK (Dockerfile). Traefik's docker
-    provider drops a container from the load balancer as soon as it turns
-    unhealthy, so answering 503 from the moment SIGTERM arrives pulls this
-    instance out of rotation while it can still serve, instead of after its
-    socket is gone. Only SIGTERM flips it: a drain triggered by the instance
-    marker starts while the new container is still booting, and going
-    unready then would leave nobody routable."""
+    """Readiness: this instance can serve real traffic.
+
+    Reports 503 while draining. Traefik's docker provider drops a container
+    from the load balancer as soon as it turns unhealthy, so answering 503 from
+    the moment SIGTERM arrives pulls this instance out of rotation while it can
+    still serve, instead of after its socket is gone. Only SIGTERM flips it: a
+    drain triggered by the instance marker starts while the new container is
+    still booting, and going unready then would leave nobody routable."""
     if _stopping:
         return JSONResponse({"status": "stopping"}, status_code=503)
+
+    ok, reason = await _database_ready()
+    if not ok:
+        return JSONResponse({"status": "unready", "reason": reason},
+                            status_code=503)
     return {"status": "ready"}
 
 # PHASE 3: route registration removed. api_beta.py owns this path with

@@ -78,8 +78,6 @@ def test_allow_list_has_no_route_without_an_implementation(routes):
     for entry in product_config.BETA_ALLOWED_ROUTES:
         method, _, path = entry.partition(" ")
         method, path = method.strip().upper(), path.strip()
-        if path in ("/health", "/health/live", "/health/ready"):
-            continue          # provided by the legacy health handlers
         if (method, path) not in registered:
             missing.append(entry)
 
