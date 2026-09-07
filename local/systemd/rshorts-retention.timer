@@ -1,0 +1,15 @@
+[Unit]
+Description=Sweep expired rshorts assets hourly
+
+[Timer]
+# Retention is advertised to users as 24 hours. Nothing has been sweeping,
+# so the promise has been kept by nobody and the store only grows. Hourly is
+# frequent enough that "24 hours" is true to within an hour, and cheap enough
+# to ignore.
+OnBootSec=10min
+OnUnitActiveSec=1h
+AccuracySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

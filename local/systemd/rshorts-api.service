@@ -1,0 +1,39 @@
+[Unit]
+Description=rshorts API (FastAPI/uvicorn)
+Documentation=file:///root/projects/shortsmith/local/systemd/README.md
+After=network-online.target
+Wants=network-online.target
+
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=exec
+WorkingDirectory=/root/projects/shortsmith
+
+# systemd starts services with no HOME, while env.sh runs under set -u and
+# reaches for ~/.local/bin and ~/.nvm. Declare it here rather than loosening
+# env.sh, whose strictness is what surfaced this in the first place.
+Environment=HOME=/root
+
+# Bound to loopback on purpose. cloudflared reaches it over localhost, so
+# there is no reason to offer the API to the rest of the network — 0.0.0.0
+# here would publish the beta to every device on the LAN.
+ExecStart=/root/projects/shortsmith/local/systemd/service-exec.sh \
+    python -m uvicorn app:app --host 127.0.0.1 --port 8000 --proxy-headers
+
+Restart=always
+RestartSec=3
+
+TimeoutStopSec=30
+KillSignal=SIGINT
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rshorts-api
+
+[Install]
+WantedBy=multi-user.target
