@@ -919,15 +919,28 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
         # can still say the scene is unconfirmed.
         path, provenance, index = best_ranked
         note = next((item[3] for item in rejected if item[0] == path), None)
-        log("   no candidate showed the required action; keeping the best ranked")
+        log("   no candidate showed the required action; keeping the best "
+            "ranked and marking the scene for review")
+        # Marked, not silently kept. The clip is still the best available and
+        # still beats a gradient card, but a scene nothing verified must be
+        # distinguishable downstream from one that passed - otherwise an
+        # unresolved scene is indistinguishable from a finished one.
+        provenance = {**provenance, "needsReview": True,
+                      "reviewReason": ("no candidate was verified to show the "
+                                       "required action")}
         if note is not None:
-            provenance = {**provenance, "vision": note.as_evidence()}
+            provenance = {**provenance, "vision": note.as_evidence(),
+                          "reviewReason": note.reason or provenance["reviewReason"]}
         return _finish(path, provenance, "network", index)
     if rejected:
         rejected.sort(key=lambda item: (item[2], -item[3].confidence))
         path, provenance, index, verdict = rejected[0]
-        log("   no candidate showed the required action; using the closest")
-        return _finish(path, {**provenance, "vision": verdict.as_evidence()},
+        log("   no candidate showed the required action; using the closest "
+            "and marking the scene for review")
+        return _finish(path, {**provenance, "vision": verdict.as_evidence(),
+                              "needsReview": True,
+                              "reviewReason": verdict.reason or
+                              "the verifier rejected this footage"},
                        "network", index)
     return None
 

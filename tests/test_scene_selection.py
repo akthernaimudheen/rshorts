@@ -380,3 +380,48 @@ def test_the_fallback_still_carries_the_rejection_evidence(library):
     assert result[1]["asset_id"] == "only"
     assert result[1]["vision"]["shows"] is False
     assert "fire truck" in result[1]["vision"]["reason"]
+
+
+# --------------------------------------------------------------------------- #
+# an unresolved scene must be visible as unresolved
+# --------------------------------------------------------------------------- #
+
+def test_a_rejected_clip_that_is_still_used_is_marked_for_review(library):
+    """Keeping the best available clip is right - it beats a gradient card.
+    Keeping it SILENTLY is not: an unresolved scene would be indistinguishable
+    from a finished one everywhere downstream."""
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "only")]
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: _bad("a fire truck, not an emergency room"),
+        inspect_budget=3)
+
+    assert result[1]["needsReview"] is True
+    assert "fire truck" in result[1]["reviewReason"]
+
+
+def test_a_verified_scene_is_not_marked(library):
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "good")]
+    result = stock_media.fetch(LADDER, 5.0, library["dir"],
+                               inspect=lambda p, prov: _good(),
+                               inspect_budget=3)
+    assert not result[1].get("needsReview")
+
+
+def test_an_uninspected_scene_is_not_marked(library):
+    """Verification never ran, so there is nothing to review. Marking every
+    scene when the provider is down would make the flag meaningless."""
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "only")]
+    never = Verdict(shows=True, confidence=0.0, reason="not inspected",
+                    inspected=False)
+    result = stock_media.fetch(LADDER, 5.0, library["dir"],
+                               inspect=lambda p, prov: never, inspect_budget=3)
+    assert not result[1].get("needsReview")
+
+
+def test_a_gradient_card_is_always_unresolved():
+    import inspect
+
+    import faceless_local
+    source = inspect.getsource(faceless_local._one_shot)
+    assert '"needsReview": True' in source

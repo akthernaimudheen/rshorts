@@ -220,3 +220,23 @@ def test_the_per_beat_path_still_works():
     sig = inspect.signature(fl.fetch_broll)
     assert sig.parameters["shots"].default is False
     assert inspect.signature(fl.assemble).parameters["shot_list"].default is None
+
+
+def test_assembly_gets_the_beat_durations_for_caption_timing():
+    """Captions are timed to narration beats, not to shots - several shots can
+    sit inside one beat and the words do not move.
+
+    Regression: factoring the assembly tail into a helper left 
+    behind as a local of the caller, so every render crashed at caption
+    timing. The whole suite passed anyway, because nothing exercises assemble
+    end to end - ffmpeg is stubbed everywhere.
+    """
+    import inspect
+
+    import faceless_local as fl
+    sig = inspect.signature(fl._finish_assembly)
+    assert "durations" in sig.parameters
+
+    source = inspect.getsource(fl.assemble)
+    for call in [line for line in source.splitlines() if "_finish_assembly" in line]:
+        assert "durations" in call or call.strip().endswith(",")

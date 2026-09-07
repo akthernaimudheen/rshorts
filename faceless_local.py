@@ -444,6 +444,10 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
                            "license": "First-party generated visual",
                            "attribution_url": "", "media_type": "generated",
                            "match": "none", "sourceStart": 0.0,
+            "needsReview": True,
+            "reviewReason": "no footage matched this line",
+                           "needsReview": True,
+                           "reviewReason": "no footage matched this line",
                            "query": beat.visual_query,
                            "retrieval_date": time.strftime("%Y-%m-%d")}}
 
@@ -614,7 +618,7 @@ def _music_bed(out_dir: str, total: float) -> str | None:
     return bed
 
 
-def _finish_assembly(script, segs, vo_wav, out_dir, log, music):
+def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations):
     """Concatenate the shots, lay the voiceover over them and burn
     captions. Shared by the per-beat and per-shot paths, which differ
     only in how the segment list was built.
@@ -695,7 +699,8 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
                      push_in=(i % 2 == 0),
                      start=max(0.0, float(shot.get("start") or 0.0)))
             segs.append(seg)
-        return _finish_assembly(script, segs, vo_wav, out_dir, log, music)
+        return _finish_assembly(script, segs, vo_wav, out_dir, log, music,
+                                durations)
 
     for i, (src, dur) in enumerate(zip(broll, durations)):
         seg = os.path.join(out_dir, f"seg_{i:02d}.mp4")
@@ -710,7 +715,8 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
         _segment(src, dur, seg, push_in=(i % 2 == 0), start=start)
         segs.append(seg)
 
-    return _finish_assembly(script, segs, vo_wav, out_dir, log, music)
+    return _finish_assembly(script, segs, vo_wav, out_dir, log, music,
+                            durations)
 
 def _slug(text: str) -> str:
     keep = "".join(c if c.isalnum() or c in " -_" else "" for c in text)
