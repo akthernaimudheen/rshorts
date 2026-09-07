@@ -1,5 +1,6 @@
 """Google authorization-code sign-in with state, nonce and PKCE."""
 import base64
+import logging
 import hashlib
 import hmac
 import os
@@ -15,11 +16,13 @@ from sqlalchemy.exc import IntegrityError
 import accounts
 import approval_beta as beta
 import api_security
+from job_errors import redact
 from api_deps import get_db, set_session_cookie
 from api_security import SafeError, check_rate_limit, client_ip
 from db import User, UserStatus, utcnow
 
 router = APIRouter()
+log = logging.getLogger("google_login")
 COOKIE = "google_state"
 
 
@@ -54,8 +57,20 @@ def start(request: Request, db=Depends(get_db)):
     return response
 
 
+# Google signs the id_token against its own clock. This host is a WSL2 VM,
+# which drifts whenever Windows suspends it - measured 4s behind Google while
+# debugging a sign-in that failed for exactly this reason. google-auth defaults
+# to clock_skew_in_seconds=0, so a host even one second behind rejects every
+# token as "used too early". Sixty seconds is the tolerance Google's own
+# samples use; it is not a security decision of any weight, because the token
+# is single-use and checked against nonce, audience and issuer besides.
+CLOCK_SKEW_SECONDS = 60
+
+
 def verify_identity(encoded, client, nonce):
-    claims = id_token.verify_oauth2_token(encoded, GoogleRequest(), client)
+    claims = id_token.verify_oauth2_token(
+        encoded, GoogleRequest(), client,
+        clock_skew_in_seconds=CLOCK_SKEW_SECONDS)
     if claims.get("iss") not in ("accounts.google.com", "https://accounts.google.com") or claims.get("email_verified") is not True or not claims.get("sub") or not claims.get("email") or not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
         raise ValueError("invalid identity")
     if claims.get("azp", client) != client:
@@ -84,7 +99,16 @@ def callback(request: Request, state: str = "", code: str = "", db=Depends(get_d
             "code_verifier": attempt.verifier}, timeout=15)
         result.raise_for_status()
         claims = verify_identity(result.json()["id_token"], client, attempt.nonce)
-    except Exception:
+    except Exception as exc:
+        # The user-facing message stays deliberately vague - a sign-in error
+        # should not narrate the server's internals to an anonymous caller.
+        # But swallowing the reason entirely made a real production failure
+        # undiagnosable: the journal showed a 400 and nothing else, and the
+        # cause (clock skew) was invisible. Log the type and message for the
+        # operator; redact so a provider response cannot carry a secret into
+        # the log.
+        log.warning("google sign-in verification failed: %s: %s",
+                    type(exc).__name__, redact(str(exc))[:300])
         raise SafeError(400, "Google sign-in could not be verified. Please try again.") from None
     identity = db.get(beta.GoogleIdentity, claims["sub"])
     if identity:

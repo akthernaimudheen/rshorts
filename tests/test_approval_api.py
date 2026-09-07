@@ -60,7 +60,7 @@ def test_google_state_and_verified_identity(env, monkeypatch):
         def raise_for_status(self): pass
         def json(self): return {'id_token':'signed-test-token'}
     monkeypatch.setattr(google_login.httpx, 'post', lambda *a, **k: TokenResponse())
-    monkeypatch.setattr(google_login.id_token, 'verify_oauth2_token', lambda *a: {'sub':'google-sub','email':'verified@example.com','email_verified':True,'iss':'https://accounts.google.com','nonce':nonce})
+    monkeypatch.setattr(google_login.id_token, 'verify_oauth2_token', lambda *a, **k: {'sub':'google-sub','email':'verified@example.com','email_verified':True,'iss':'https://accounts.google.com','nonce':nonce})
     callback = '/api/auth/google/callback?state=' + params['state'][0] + '&code=test'
     result = c.get(callback, follow_redirects=False)
     assert result.status_code == 303

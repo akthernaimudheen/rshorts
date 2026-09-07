@@ -72,7 +72,7 @@ def _sign_in_with_google(env, monkeypatch, *, sub=GOOGLE_SUB, email=APPLICANT):
                         lambda *a, **k: TokenResponse())
     monkeypatch.setattr(
         google_login.id_token, "verify_oauth2_token",
-        lambda *a: {"sub": sub, "email": email, "email_verified": True,
+        lambda *a, **k: {"sub": sub, "email": email, "email_verified": True,
                     "iss": "https://accounts.google.com",
                     "nonce": params["nonce"][0]})
 
@@ -235,7 +235,7 @@ def test_google_login_never_takes_over_an_existing_password_account(
                         lambda *a, **k: TokenResponse())
     monkeypatch.setattr(
         google_login.id_token, "verify_oauth2_token",
-        lambda *a: {"sub": "attacker-sub", "email": "admin@example.com",
+        lambda *a, **k: {"sub": "attacker-sub", "email": "admin@example.com",
                     "email_verified": True,
                     "iss": "https://accounts.google.com",
                     "nonce": params["nonce"][0]})
@@ -268,7 +268,7 @@ def test_an_unverified_google_email_is_refused(beta_env, monkeypatch):
                         lambda *a, **k: TokenResponse())
     monkeypatch.setattr(
         google_login.id_token, "verify_oauth2_token",
-        lambda *a: {"sub": "unverified-sub", "email": "nope@example.com",
+        lambda *a, **k: {"sub": "unverified-sub", "email": "nope@example.com",
                     "email_verified": False,
                     "iss": "https://accounts.google.com",
                     "nonce": params["nonce"][0]})
