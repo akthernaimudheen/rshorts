@@ -23,16 +23,22 @@ import logging
 import os
 import sys
 
-import entitlements
-import jobqueue
-import retention
-from db import SessionLocal
-
-# Load .env exactly as app.py and main.py do. Without this the worker reads
-# a bare environment: llm_configured() is always False, every job silently
-# takes the --skip-analysis path, and the customer gets one full-length
-# vertical conversion instead of short clips. The failure is quiet because
-# the fallback is a legitimate mode - it just is not the product.
+# MUST come before any project import. db.py builds its engine at module import
+# time from DATABASE_URL, so importing it first and loading .env afterwards
+# gives the worker a SQLite engine pointed at local_dev.sqlite3 while the API
+# talks to Postgres. It is silent: the worker starts, logs "worker started",
+# polls an empty local queue forever, and every real job sits queued.
+#
+# That happened. The guard in db.database_url() did not catch it either,
+# because it only refuses when APP_ENV is production - and APP_ENV comes from
+# the same .env that had not been loaded yet, so both were missing together
+# and the fallback looked legitimate.
+#
+# Without this the worker also reads a bare environment for everything else:
+# llm_configured() is always False, every job silently takes the
+# --skip-analysis path, and the customer gets one full-length vertical
+# conversion instead of short clips.
+#
 # load_dotenv never overrides an already-exported variable, so an operator
 # setting is still authoritative and tests stay isolated.
 try:
@@ -41,6 +47,11 @@ try:
     load_dotenv()
 except ImportError:  # dotenv is optional in minimal environments
     pass
+
+import entitlements  # noqa: E402
+import jobqueue  # noqa: E402
+import retention  # noqa: E402
+from db import SessionLocal  # noqa: E402
 
 log = logging.getLogger("opsctl")
 

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import re
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 
 import entitlements as wallet
 from db import (CreditReservation, Job, JobStatus, ReservationStatus,
@@ -292,17 +292,24 @@ def settle_project(session, *, user_id, project_id, success=None):
 
 
 def reconcile(session, *, limit=200):
-    """Bounded recovery for terminal jobs whose settlement was interrupted."""
+    """Bounded recovery for terminal jobs whose settlement was interrupted.
+
+    Job.id is cast to text in the joins below. It is a uuid in Postgres while
+    project_id is String(36) by design - a durable snapshot that outlives the
+    job row - and Postgres refuses to compare the two. SQLite compares them
+    happily, which is why this ran green in every test and failed on the first
+    real production poll.
+    """
     rows = session.execute(select(CreditReservation.user_id).outerjoin(
         UsageOperation, UsageOperation.reservation_id == CreditReservation.id
-    ).outerjoin(Job, Job.id == UsageOperation.project_id).where(
+    ).outerjoin(Job, cast(Job.id, String(36)) == UsageOperation.project_id).where(
         CreditReservation.status == ReservationStatus.held,
         (Job.id.is_(None)) | Job.status.in_(TERMINAL_JOB_STATUSES)
     ).distinct().limit(limit)).scalars().all()
     for user_id in rows:
         wallet.release_stale_holds(session, user_id=user_id)
     pending = session.execute(select(UsageOperation.user_id, UsageOperation.project_id)
-        .outerjoin(Job, Job.id == UsageOperation.project_id).where(
+        .outerjoin(Job, cast(Job.id, String(36)) == UsageOperation.project_id).where(
             UsageOperation.reservation_id.is_(None),
             UsageOperation.status.in_(["reserved", "running", "awaiting_project"]),
             (Job.id.is_(None)) | Job.status.in_(TERMINAL_JOB_STATUSES)
