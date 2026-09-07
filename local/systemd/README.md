@@ -24,34 +24,72 @@ file here and running `systemctl daemon-reload` is enough — no copy to forget.
 
 ## The WSL problem, which is the whole problem
 
-`systemctl enable` makes a unit start when **the distribution boots**. It does
-not make the distribution boot. Windows starts WSL on demand and stops it once
-nothing is using it, so on a fresh Windows boot with nobody logged into a
-terminal, nothing above is running and the site is down.
+**Read this before anything else. It decides whether the site is up.**
 
-Two things are needed on the Windows side, and neither is optional if you want
-the beta to survive a reboot.
+`systemctl enable` makes a unit start when the distribution boots. It does not
+keep the distribution running. Windows shuts the WSL2 VM down once no
+Windows-side process holds a handle to it — and systemd services do not count,
+because they live *inside* the VM. cloudflared does not count either: it runs
+as a Windows service, and a refused connection is not a handle.
 
-**1. Stop WSL shutting itself down when idle.** In `%UserProfile%\.wslconfig`:
+This was measured on 2026-09-07, not inferred:
+
+```
+no wsl.exe handle held       502 502 502 502 502 502
+one `wsl -d Ubuntu -- sleep` 200 200 200 200 200 200
+```
+
+It is easy to miss because it does not look like this problem. The site works
+perfectly while you are working on it — every `wsl` command you run boots the
+VM — and then dies a minute after you stop. Before these units existed, the
+backend ran in a terminal window, and *that terminal* was the handle keeping
+everything alive. Moving to systemd removed it.
+
+### Fix it, one of two ways
+
+**Option A — Scheduled Task (no restart, survives reboots).** Run in
+PowerShell as your own user:
+
+```powershell
+schtasks /Create /TN "WSL Keepalive" /F /SC ONLOGON /RL HIGHEST ^
+  /TR "C:\Windows\System32\wsl.exe -d Ubuntu -u root -- sleep infinity"
+schtasks /Run /TN "WSL Keepalive"
+```
+
+**Option B — stop the idle shutdown.** In `%UserProfile%\.wslconfig`:
 
 ```ini
 [wsl2]
 vmIdleTimeout = -1
 ```
 
-**2. Start the distribution at boot.** A Scheduled Task, triggered *At startup*,
-set to *Run whether user is logged on or not*:
+Then `wsl --shutdown` and start the distro again. This costs a deliberate
+outage of a minute or two, because `.wslconfig` is only read when the VM boots.
 
+Option A is the one to reach for first: no downtime, and it also solves
+starting the VM after a Windows reboot, which Option B on its own does not.
+
+### The limitation neither option removes
+
+WSL distributions are per-user, so the keep-alive has to run in **your** user
+context — a task running as SYSTEM would boot a different, empty WSL instance.
+That means the site is up only while you are logged into Windows.
+
+For a 40-person invited beta that is survivable if you know it. For a public
+launch it is not, and no amount of configuration here fixes it: it is the
+reason the launch plan has "move rendering off the laptop" as a phase of its
+own.
+
+### Checking
+
+```powershell
+Get-Process wsl -ErrorAction SilentlyContinue   # at least one = handle held
 ```
-Program:   C:\Windows\System32\wsl.exe
-Arguments: -d Ubuntu -u root /bin/true
+
+```bash
+wsl -e bash -lc 'uptime -p'    # "up 0 minutes" on repeated calls means the
+                               # VM is being torn down and rebooted each time
 ```
-
-Booting the distro is enough — systemd starts, and the enabled units come up
-with it.
-
-Until both are in place, treat "enabled at boot" as meaning "enabled when
-someone opens a WSL terminal".
 
 ## Operating
 
