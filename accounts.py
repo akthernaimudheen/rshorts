@@ -242,11 +242,18 @@ def issue_email_token(session, *, user_id: str, purpose: str) -> str:
 
 
 def _consume_email_token(session, *, token: str, purpose: str):
+    from sqlalchemy import update
+    claimed = session.execute(update(EmailToken).where(
+        EmailToken.token_hash == hash_secret(token), EmailToken.purpose == purpose,
+        EmailToken.used_at.is_(None), EmailToken.expires_at > utcnow()
+    ).values(used_at=utcnow())).rowcount
+    if not claimed:
+        return None
     row = session.execute(
         select(EmailToken).where(EmailToken.token_hash == hash_secret(token),
                                  EmailToken.purpose == purpose)
     ).scalar_one_or_none()
-    if row is None or row.used_at or as_aware(row.expires_at) <= utcnow():
+    if row is None:
         return None
     row.used_at = utcnow()          # single use
     session.flush()
@@ -359,7 +366,7 @@ def resolve_session(session, *, cookie_value: str | None):
     if row is None or row.revoked_at or as_aware(row.expires_at) <= utcnow():
         return None, None
     user = session.get(User, row.user_id)
-    if user is None or user.status is UserStatus.suspended:
+    if user is None or user.status is not UserStatus.active:
         return None, None
     row.last_seen_at = utcnow()
     return user, row

@@ -96,6 +96,33 @@ import product_config
 APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
 IS_PRODUCTION = APP_ENV == "production"
 
+if IS_PRODUCTION:
+    _configuration_errors = product_config.unresolved_placeholders()
+    if os.environ.get("APPROVAL_BETA_ENABLED", "false").lower() == "true":
+        _required_beta_settings = (
+            "DATABASE_URL",
+            "AUTH_PUBLIC_ORIGIN",
+            "SMTP_HOST",
+            "SMTP_FROM",
+            "SMTP_USERNAME",
+            "SMTP_PASSWORD",
+        )
+        _configuration_errors.extend(
+            name for name in _required_beta_settings
+            if not os.environ.get(name, "").strip()
+        )
+        if os.environ.get("GOOGLE_OAUTH_ENABLED", "false").lower() == "true":
+            _configuration_errors.extend(
+                name for name in (
+                    "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"
+                ) if not os.environ.get(name, "").strip()
+            )
+    if _configuration_errors:
+        raise RuntimeError(
+            "Production configuration is incomplete: "
+            + ", ".join(sorted(set(_configuration_errors)))
+        )
+
 # The upstream `cloud/` package (billing, managed keys, hosted auth) carried a
 # separate commercial licence and has been removed from this fork. It is NOT
 # reimplemented or re-derived here; the beta's accounts, entitlements and
@@ -1692,6 +1719,10 @@ import api_deps  # noqa: F401 - imported for its side-effect-free dependency gra
 import api_security
 
 app.include_router(api_beta.router)
+import api_approval
+import google_login
+app.include_router(api_approval.router)
+app.include_router(google_login.router)
 api_security.install_error_handlers(app)
 
 # CORS. A cookie-authenticated app must never pair credentials with a wildcard
@@ -6428,6 +6459,16 @@ _DASHBOARD_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "dashboard", "dist")
 
 if os.path.isdir(_DASHBOARD_DIST):
+    _DASHBOARD_INDEX = os.path.join(_DASHBOARD_DIST, "index.html")
+
+    @app.get("/privacy", response_class=FileResponse, include_in_schema=False)
+    async def _privacy_page():
+        return FileResponse(_DASHBOARD_INDEX)
+
+    @app.get("/terms", response_class=FileResponse, include_in_schema=False)
+    async def _terms_page():
+        return FileResponse(_DASHBOARD_INDEX)
+
     app.mount("/", StaticFiles(directory=_DASHBOARD_DIST, html=True), name="dashboard")
 else:
     @app.get("/", response_class=JSONResponse)

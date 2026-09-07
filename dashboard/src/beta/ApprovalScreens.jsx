@@ -1,0 +1,77 @@
+import { useEffect, useState } from 'react';
+import { api } from './api';
+import './approval.css';
+
+export function ApplicationScreen({ onRefresh, onSignOut }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.request('/api/beta/application').then(setData).catch(e => setError(e.message)); }, []);
+  async function submit(event) {
+    event.preventDefault(); setBusy(true); setError('');
+    const form = new FormData(event.currentTarget);
+    try {
+      await api.request('/api/beta/application', { method: 'POST', body: {
+        name: form.get('name'), intended_use: form.get('use'), link: form.get('link') || null,
+      } });
+      await onRefresh();
+      setData(await api.request('/api/beta/application'));
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
+  const status = data?.application?.status;
+  const messages = { pending: 'Your application is awaiting review.', rejected: 'Your application was not approved for this intake.', suspended: 'Your beta access is suspended.' };
+  return <main className="beta-admin"><header><span className="kicker">rshorts / Beta access</span><button onClick={onSignOut}>Sign out</button></header>
+    <h1>{status ? 'Your application' : 'Apply for the creator beta'}</h1>
+    {error && <p role="alert">{error}</p>}
+    {status ? <section><h2>{status}</h2><p>{messages[status] || 'Your account is approved.'}</p><button onClick={onRefresh}>Check status</button></section>
+      : data?.registrationOpen ? <form onSubmit={submit}><p>Tell us what you plan to create. Approval includes 30 credits once.</p>
+        <label>Name<input name="name" required maxLength={120}/></label>
+        <label>What will you use rshorts for?<textarea name="use" required minLength={10} maxLength={2000}/></label>
+        <label>Creator or business link (optional)<input name="link" type="url" maxLength={2048}/></label>
+        <button disabled={busy}>{busy ? 'Submitting…' : 'Submit application'}</button></form>
+      : <p>{data ? 'First beta intake closed.' : 'Loading application…'}</p>}
+  </main>;
+}
+
+const sections = ['Overview', 'Applications', 'Users', 'Credits', 'Jobs', 'Controls', 'Audit'];
+export function AdminScreen({ onClose }) {
+  const [section, setSection] = useState('Overview');
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [reason, setReason] = useState('');
+  async function load() {
+    const path = section === 'Users' ? '/api/admin/users' : `/api/admin/beta/${section === 'Controls' ? 'overview' : section.toLowerCase()}`;
+    setData(await api.request(path));
+  }
+  useEffect(() => { setData(null); setError(''); load().catch(e => setError(e.message)); }, [section]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function mutate(path, body) {
+    setBusy(true); setError('');
+    try { await api.request(path, { method: 'POST', body }); await load(); }
+    catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
+  return <main className="beta-admin"><header><span className="kicker">rshorts / Administration</span><button onClick={onClose}>Back to Studio</button></header>
+    <h1>{section}</h1><nav aria-label="Administration">{sections.map(s => <button key={s} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}</button>)}</nav>
+    {error && <p role="alert">{error}</p>}{!data ? <p>Loading…</p> : <>
+      {section === 'Overview' && <div className="admin-metrics">{Object.entries(data).map(([key, value]) => <section key={key}><h2>{key.replace(/([A-Z])/g, ' $1')}</h2><p>{String(value)}</p></section>)}</div>}
+      {section === 'Applications' && <><label>Review reason<input value={reason} onChange={e => setReason(e.target.value)} maxLength={500}/></label>{data.applications.map(a => <section key={a.userId}><h2>{a.name}</h2><p>{a.intendedUse}</p><p>{a.status} · {a.counted ? 'New applicant' : 'Existing account'}</p>{a.link && <a href={a.link} target="_blank" rel="noreferrer">Creator link</a>}<div className="admin-actions">{['approved', 'rejected', 'suspended', 'pending'].map(status => <button key={status} disabled={busy || reason.trim().length < 3 || a.status === status} onClick={() => mutate(`/api/admin/beta/applications/${a.userId}`, { status, reason })}>{status}</button>)}</div></section>)}</>}
+      {section === 'Controls' && <section><h2>Registration and generation</h2><p>{data.completedRegistrations} of 40 registrations used. Closing or rejecting applications does not free intake slots.</p><label>Reason<input value={reason} onChange={e => setReason(e.target.value)} maxLength={500}/></label><div className="admin-actions"><button disabled={busy || reason.trim().length < 3 || (!data.registrationOpen && data.completedRegistrations >= 40)} onClick={() => mutate('/api/admin/beta/controls', { registration_open: !data.registrationOpen, generation_enabled: data.generationEnabled, reason })}>{data.registrationOpen ? 'Close registration' : 'Open registration'}</button><button disabled={busy || reason.trim().length < 3} onClick={() => mutate('/api/admin/beta/controls', { registration_open: data.registrationOpen, generation_enabled: !data.generationEnabled, reason })}>{data.generationEnabled ? 'Emergency generation pause' : 'Resume generation'}</button></div></section>}
+      {section === 'Credits' && <form onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); mutate('/api/admin/credits/grant', { user_id: f.get('user'), credits: Number(f.get('credits')), reason: f.get('reason'), idempotency_key: crypto.randomUUID() }); }}><h2>Add credits</h2><label>User ID<input name="user" required/></label><label>Credits<input name="credits" type="number" min="1" max="100000" required/></label><label>Reason<input name="reason" required minLength={3} maxLength={200}/></label><button disabled={busy}>Record credit grant</button></form>}
+      {['Users', 'Credits', 'Jobs', 'Audit'].includes(section) && <div className="admin-table"><table><thead><tr>{Object.keys(Object.values(data)[0]?.[0] || {}).map(k => <th key={k}>{k}</th>)}</tr></thead><tbody>{Object.values(data)[0]?.map((row, i) => <tr key={row.id || i}>{Object.values(row).map((v, j) => <td key={j}>{typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}</td>)}</tr>)}</tbody></table>{!Object.values(data)[0]?.length && <p>No records yet.</p>}</div>}
+    </>}
+  </main>;
+}
+
+export function RecoveryScreen() {
+  const params = new URLSearchParams(window.location.hash.split('?')[1]);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  return <main className="beta-admin"><h1>Account recovery</h1><p role="status">{message}</p><form onSubmit={async e => {
+    e.preventDefault(); setBusy(true);
+    try {
+      const verify = params.get('purpose') === 'verify';
+      await api.request(verify ? '/api/auth/verify-email' : '/api/auth/reset-password', { method: 'POST', body: { token: params.get('token'), ...(verify ? {} : { new_password: new FormData(e.currentTarget).get('password') }) } });
+      window.history.replaceState(null, '', '/'); setMessage('Done. Return to sign in.');
+    } catch (error) { setMessage(error.message); } finally { setBusy(false); }
+  }}>{params.get('purpose') !== 'verify' && <label>New password<input name="password" type="password" minLength={12} maxLength={1024} required/></label>}<button disabled={busy}>Continue</button></form><a href="/">Return to sign in</a></main>;
+}

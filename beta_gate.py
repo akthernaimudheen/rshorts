@@ -71,7 +71,8 @@ class BetaScopeMiddleware:
         self._allowed = _allowed_set()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        if scope["type"] != "http" or not product_config.BETA_SCOPE_ENFORCED:
+        from approval_beta import enabled
+        if scope["type"] != "http" or (not product_config.BETA_SCOPE_ENFORCED and not enabled()):
             await self.app(scope, receive, send)
             return
 
@@ -80,7 +81,7 @@ class BetaScopeMiddleware:
 
         # The SPA itself and its bundled assets are always served; the gate is
         # about API surface, and the frontend only calls allowed endpoints.
-        if path == "/" or path.startswith(_STATIC_PREFIXES) or "." in path.rsplit("/", 1)[-1]:
+        if path == "/" or path.startswith(_STATIC_PREFIXES) or (not path.startswith("/api/") and "." in path.rsplit("/", 1)[-1]):
             await self.app(scope, receive, send)
             return
 

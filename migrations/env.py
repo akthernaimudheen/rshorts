@@ -14,6 +14,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 import db  # noqa: F401 - imported so every model registers on Base.metadata
+import approval_beta  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:

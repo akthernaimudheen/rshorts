@@ -1,0 +1,119 @@
+"""Google authorization-code sign-in with state, nonce and PKCE."""
+import base64
+import hashlib
+import hmac
+import os
+from datetime import timedelta
+from urllib.parse import urlencode, urlsplit
+import httpx
+from google.oauth2 import id_token
+from google.auth.transport.requests import Request as GoogleRequest
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import RedirectResponse
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+import accounts
+import approval_beta as beta
+import api_security
+from api_deps import get_db, set_session_cookie
+from api_security import SafeError, check_rate_limit, client_ip
+from db import User, UserStatus, utcnow
+
+router = APIRouter()
+COOKIE = "google_state"
+
+
+def settings():
+    if not beta.enabled() or os.environ.get("GOOGLE_OAUTH_ENABLED", "false").lower() != "true":
+        raise SafeError(404, "Not found.")
+    values = [os.environ.get(k, "").strip() for k in
+              ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI")]
+    url = urlsplit(values[2])
+    if not all(values) or url.path != "/api/auth/google/callback" or url.query or url.fragment or url.username or (
+        url.scheme != "https" and not (not api_security.IS_PRODUCTION and url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1"))):
+        raise SafeError(503, "Google sign-in is not configured.")
+    return values
+
+
+@router.get("/api/auth/google/start")
+def start(request: Request, db=Depends(get_db)):
+    client, _, redirect = settings()
+    check_rate_limit("login", client_ip(request))
+    state, nonce, verifier = (accounts.new_secret() for _ in range(3))
+    db.add(beta.OAuthAttempt(state_hash=accounts.hash_secret(state), nonce=nonce,
+        verifier=verifier, expires_at=utcnow() + timedelta(minutes=10)))
+    db.commit()
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
+        "client_id": client, "redirect_uri": redirect, "response_type": "code",
+        "scope": "openid email profile", "state": state, "nonce": nonce,
+        "code_challenge": challenge, "code_challenge_method": "S256"}), status_code=303)
+    response.set_cookie(COOKIE, state, max_age=600, httponly=True,
+        secure=urlsplit(redirect).scheme == "https", samesite="lax", path="/api/auth/google")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def verify_identity(encoded, client, nonce):
+    claims = id_token.verify_oauth2_token(encoded, GoogleRequest(), client)
+    if claims.get("iss") not in ("accounts.google.com", "https://accounts.google.com") or claims.get("email_verified") is not True or not claims.get("sub") or not claims.get("email") or not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
+        raise ValueError("invalid identity")
+    if claims.get("azp", client) != client:
+        raise ValueError("invalid authorized party")
+    return claims
+
+
+@router.get("/api/auth/google/callback")
+def callback(request: Request, state: str = "", code: str = "", db=Depends(get_db)):
+    client, secret, redirect = settings()
+    check_rate_limit("login", client_ip(request))
+    if not state or len(state) > 200 or not hmac.compare_digest(state, request.cookies.get(COOKIE, "")):
+        raise SafeError(400, "Sign-in expired. Please try again.")
+    key = accounts.hash_secret(state)
+    consumed = db.execute(update(beta.OAuthAttempt).where(
+        beta.OAuthAttempt.state_hash == key, beta.OAuthAttempt.used.is_(False),
+        beta.OAuthAttempt.expires_at > utcnow()).values(used=True)).rowcount
+    attempt = db.get(beta.OAuthAttempt, key)
+    db.commit()
+    if not consumed or not code or len(code) > 4096:
+        raise SafeError(400, "Sign-in expired. Please try again.")
+    try:
+        result = httpx.post("https://oauth2.googleapis.com/token", data={
+            "client_id": client, "client_secret": secret, "code": code,
+            "redirect_uri": redirect, "grant_type": "authorization_code",
+            "code_verifier": attempt.verifier}, timeout=15)
+        result.raise_for_status()
+        claims = verify_identity(result.json()["id_token"], client, attempt.nonce)
+    except Exception:
+        raise SafeError(400, "Google sign-in could not be verified. Please try again.") from None
+    identity = db.get(beta.GoogleIdentity, claims["sub"])
+    if identity:
+        user = db.get(User, identity.user_id)
+    else:
+        email = accounts.normalise_email(claims["email"])
+        # No email-based auto-linking, especially for an existing owner/admin.
+        if db.scalar(select(User.id).where(User.email_normalised == email)):
+            raise SafeError(409, "This email already has an account. Sign in with your existing password.")
+        if not beta.controls(db).registration_open:
+            raise SafeError(409, "First beta intake closed.")
+        user = User(email=email, email_normalised=email,
+            password_hash=accounts.hash_password(accounts.new_secret(48)),
+            status=UserStatus.active, email_verified_at=utcnow())
+        db.add(user)
+        db.flush()
+        db.add(beta.GoogleIdentity(subject=claims["sub"], user_id=user.id))
+    if user is None or user.status != UserStatus.active:
+        raise SafeError(403, "This account is not available.")
+    _, token, _ = accounts.start_session(db, user_id=user.id,
+        user_agent=request.headers.get("user-agent"), ip=client_ip(request))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise SafeError(409, "Please retry sign-in.") from None
+    response = RedirectResponse("/", status_code=303)
+    set_session_cookie(response, token)
+    response.delete_cookie(COOKIE, path="/api/auth/google")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response

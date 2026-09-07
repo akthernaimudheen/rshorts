@@ -71,6 +71,9 @@ def require_admin(request: Request, db=Depends(get_db)) -> User:
     if not accounts.is_admin(user):
         # 404-shaped message: an admin surface should not confirm it exists.
         raise SafeError(403, "Not permitted.", code="forbidden")
+    import approval_beta
+    if approval_beta.enabled() and approval_beta.status(db, user) != "approved":
+        raise SafeError(403, "Not permitted.", code="forbidden")
     return user
 
 
