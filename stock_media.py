@@ -102,7 +102,7 @@ def commercially_usable(asset: Asset) -> bool:
         return text == "pexels license"
     if asset.provider == "pixabay":
         return text == "pixabay content license"
-    if asset.provider not in {"openverse", "wikimedia"}:
+    if asset.provider not in {"openverse", "wikimedia", "archive"}:
         return False
     link = urllib.parse.urlparse(asset.license_url)
     if link.hostname != "creativecommons.org" or link.scheme != "https":
@@ -136,7 +136,7 @@ def acceptable(asset: Asset, required_seconds: float = 0.0) -> bool:
         return False
     if asset.height < 720:
         return False
-    if asset.provider in {"openverse", "wikimedia"} and not asset.license_url:
+    if asset.provider in {"openverse", "wikimedia", "archive"} and not asset.license_url:
         return False
     if "by" in _normalise_license(asset.license) and not asset.author:
         return False
@@ -386,11 +386,207 @@ def _wikimedia(query: str, *, exact=False) -> list[Asset]:
     return assets
 
 
+# --------------------------------------------------------------------------- #
+# Internet Archive
+#
+# The reason this provider exists: Pexels and Pixabay are stock libraries, so
+# every clip looks like stock. Film and animation footage gives a short a
+# different register, and a real body of it is public domain or CC-BY - early
+# Fleischer and Iwerks animation, the Prelinger collection, NASA, and the
+# Blender open movies.
+#
+# TWO independent conditions, because either alone is worthless here.
+#
+# 1. The item must be in a collection with INSTITUTIONAL provenance.
+# 2. It must additionally carry a CC0, PD-Mark or CC-BY licence URL.
+#
+# Condition 1 is the important one and was learned the hard way. Unlike Pexels
+# and Pixabay, which vet uploads, and Wikimedia Commons, which actively deletes
+# copyright violations, the Internet Archive reviews nothing: `licenseurl` is
+# whatever the uploader typed. Probing this adapter before it shipped returned
+# HD Disney cartoons tagged CC0, uploaded from personal email addresses, in the
+# open `opensource_movies` collection. A licence field is not a licence.
+#
+# The cost of that restriction is severe and worth stating plainly: the
+# trustworthy collections are almost entirely digitised standard definition.
+# Sampling found 0 of 6 usable in Prelinger, FedFlix, usgovfilms and
+# ComputerChronicles, and 2 of 6 in NASA. So in practice this provider
+# contributes NASA footage for space, science and engineering topics, and very
+# little else. It is not a source of film and cartoon b-roll; the HD film on
+# the Archive is mostly mislabelled copyright.
+# --------------------------------------------------------------------------- #
+
+# Collections whose contents arrive through an institution rather than an
+# anonymous upload form. `opensource_movies` is deliberately absent and must
+# stay absent: it is the Archive's open upload bucket and the source of every
+# mislabelled item found while testing.
+_ARCHIVE_COLLECTIONS = (
+    "nasa",                 # US government work
+    "prelinger",            # Prelinger Archives, ephemeral film
+    "FedFlix",              # US federal agencies via NTIS
+    "usgovfilms",           # US government films
+    "computerchronicles",   # donated to the Archive with rights
+)
+
+_ARCHIVE_SEARCH = "https://archive.org/advancedsearch.php"
+_ARCHIVE_META = "https://archive.org/metadata/"
+_ARCHIVE_DETAILS = "https://archive.org/details/"
+_ARCHIVE_DOWNLOAD = "https://archive.org/download/"
+
+# How many items to open metadata for. Each is a second HTTP round trip, so
+# this is the cost knob. It is set higher than feels comfortable because most
+# of the Archive's film catalogue is digitised standard definition - 640x360
+# is typical - and falls below the 720px floor that keeps a 9:16 crop from
+# being a visible upscale. The HD-remastered items are real but sparse, so a
+# wider scan is what makes this provider worth calling at all.
+_ARCHIVE_ITEM_LIMIT = 8
+
+
+def _archive_license_name(license_url: str) -> str:
+    """The short licence name a creativecommons.org URL stands for, or "".
+
+    commercially_usable() matches short names - "cc0", "pdm", "cc by 4.0" -
+    against its allow-list, and compares the URL separately as corroboration.
+    Passing it the URL in both fields fails every check, silently: the asset
+    looks fetched and licensed and is rejected at the last gate.
+    """
+    if not _https_reference(license_url):
+        return ""
+    link = urllib.parse.urlparse(license_url)
+    if link.hostname != "creativecommons.org":
+        return ""
+    path = link.path.rstrip("/")
+    if path == "/publicdomain/zero/1.0":
+        return "cc0"
+    if path == "/publicdomain/mark/1.0":
+        return "pdm"
+    match = re.fullmatch(r"/licenses/by/(1\.0|2\.0|2\.5|3\.0|4\.0)", path)
+    return f"cc by {match.group(1)}" if match else ""
+
+
+def _archive_pick_file(files: list) -> dict | None:
+    """The largest usable video rendition in an item, or None.
+
+    Chosen by pixel count rather than by format preference. An item often
+    carries both a low-bitrate derivative and a larger source, and picking by
+    format name reliably returned the small one - which then failed the
+    resolution floor and lost an item that was perfectly usable.
+    """
+    best, best_pixels = None, 0
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        if not str(entry.get("name") or "").lower().endswith(".mp4"):
+            continue
+        # Dimensions are required: without them the ranker cannot tell
+        # portrait from landscape and acceptable() cannot enforce a floor.
+        try:
+            width = int(entry.get("width") or 0)
+            height = int(entry.get("height") or 0)
+        except (TypeError, ValueError):
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        if width * height > best_pixels:
+            best, best_pixels = entry, width * height
+    return best
+
+
+def _archive_seconds(value) -> float:
+    """The Archive writes length either as seconds or as HH:MM:SS."""
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    if ":" in text:
+        total = 0.0
+        for part in text.split(":"):
+            try:
+                total = total * 60 + float(part)
+            except ValueError:
+                return 0.0
+        return total
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def _archive(query: str) -> list[Asset]:
+    collections = " OR ".join(_ARCHIVE_COLLECTIONS)
+    params = [
+        ("q", f"({query}) AND mediatype:(movies)"
+              f" AND collection:({collections})"
+              f" AND licenseurl:(*creativecommons*)"),
+        ("rows", "40"), ("page", "1"), ("output", "json"),
+    ]
+    for field in ("identifier", "title", "licenseurl", "creator", "downloads",
+                  "collection"):
+        params.append(("fl[]", field))
+    data = _json(_ARCHIVE_SEARCH + "?" + urllib.parse.urlencode(params))
+
+    docs = ((data.get("response") or {}).get("docs") or [])
+    # Popular items are far likelier to be correctly catalogued and to have
+    # complete derivatives, and the metadata call is the expensive part.
+    docs.sort(key=lambda d: int(d.get("downloads") or 0), reverse=True)
+
+    assets = []
+    for doc in docs[:_ARCHIVE_ITEM_LIMIT]:
+        identifier = str(doc.get("identifier") or "")
+        if not identifier or "/" in identifier:
+            continue
+        # Re-checked here rather than trusted from the query: a change in the
+        # Archive's search syntax must not silently reopen the open upload
+        # bucket, and the failure would be invisible - plausible footage with
+        # a licence field that means nothing.
+        member = doc.get("collection")
+        member = [member] if isinstance(member, str) else list(member or [])
+        if not any(c in _ARCHIVE_COLLECTIONS for c in member):
+            continue
+        license_url = str(doc.get("licenseurl") or "")
+        if license_url.startswith("http://creativecommons.org/"):
+            license_url = "https://" + license_url[7:]
+        license_name = _archive_license_name(license_url)
+        if not license_name:
+            continue
+        try:
+            meta = _json(_ARCHIVE_META + urllib.parse.quote(identifier))
+        except (OSError, ValueError, urllib.error.URLError):
+            continue
+        chosen = _archive_pick_file(meta.get("files") or [])
+        if not chosen:
+            continue
+
+        creator = doc.get("creator")
+        if isinstance(creator, list):
+            creator = ", ".join(str(c) for c in creator if c)
+        title = doc.get("title")
+        if isinstance(title, list):
+            title = " ".join(str(t) for t in title if t)
+
+        details = _ARCHIVE_DETAILS + urllib.parse.quote(identifier)
+        assets.append(Asset(
+            provider="archive", media_type="video",
+            download_url=(_ARCHIVE_DOWNLOAD + urllib.parse.quote(identifier)
+                          + "/" + urllib.parse.quote(str(chosen.get("name")))),
+            source_url=details, attribution_url=details,
+            asset_id=identifier,
+            author=str(creator or "Internet Archive"),
+            license=license_name, license_url=license_url,
+            width=int(chosen.get("width") or 0),
+            height=int(chosen.get("height") or 0),
+            duration=_archive_seconds(chosen.get("length")),
+            title=str(title or identifier),
+            verified_standalone_rights=bool(
+                _https_reference(license_url) and details)))
+    return assets
+
+
 ADAPTERS = {
     "pexels": _pexels,
     "pixabay": _pixabay,
     "openverse": _openverse,
     "wikimedia": _wikimedia,
+    "archive": _archive,
 }
 
 
@@ -537,7 +733,7 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     # a plain improvement on the alternative for a beat nothing else matches,
     # which is a flat gradient card.
     defaults = {"pexels": True, "pixabay": True,
-                "openverse": True, "wikimedia": True}
+                "openverse": True, "wikimedia": True, "archive": True}
     images = []
     for provider, adapter in ADAPTERS.items():
         if not enabled(provider, defaults[provider]):
