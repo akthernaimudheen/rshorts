@@ -725,7 +725,8 @@ def match_tier(query_index: int) -> str:
 
 
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
-          log=print, *, exclude: set[str] | None = None):
+          log=print, *, exclude: set[str] | None = None, inspect=None,
+          inspect_budget: int = 0):
     """Find one asset for a beat, most precise query first.
 
     ORDER MATTERS, and it used to be wrong. The loops were provider-major:
@@ -746,6 +747,19 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     same video, so one clip cannot appear in two beats. It matters more since
     the ladder asks for a broad query per beat: those are similar by design
     and tend to return the same asset.
+
+    `inspect` is an optional callback run on a DOWNLOADED candidate:
+    inspect(path, provenance) -> object with .usable() and .inspected. It can
+    reject a clip that matched the words but does not show the action, and the
+    search moves to the next candidate. `inspect_budget` caps how many clips
+    may be inspected for this beat, because inspection costs a model call
+    each; past the budget candidates are accepted on ranking alone, which is
+    the behaviour that existed before.
+
+    A rejected clip is still a downloaded clip. Rejections are remembered so
+    that if nothing passes, the best rejected candidate is returned rather
+    than a gradient card - an imperfect clip beats a blank screen, provided
+    the provenance says which it is.
     """
     used = exclude or set()
     clean_queries = []
@@ -778,6 +792,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     # rather than only the next one.
     limited: set[str] = set()
     images = []
+    inspected_count = 0
+    # Downloaded, looked at, and found wanting. Kept because the alternative
+    # to a mediocre clip is a coloured gradient, which is worse.
+    rejected = []
 
     def _finish(path, provenance, source, index):
         return path, {**provenance, "match": match_tier(index)}, source
@@ -810,9 +828,26 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         continue
                     try:
                         path, provenance = download_cached(asset, query, cache_dir)
-                        return _finish(path, provenance, "network", index)
                     except (OSError, ValueError, urllib.error.URLError) as exc:
                         log(f"   {provider} asset skipped: {type(exc).__name__}")
+                        continue
+
+                    if inspect is None or inspected_count >= inspect_budget:
+                        return _finish(path, provenance, "network", index)
+
+                    inspected_count += 1
+                    verdict = inspect(path, provenance)
+                    if verdict is None or not getattr(verdict, "inspected", False):
+                        # Inspection did not run - no key, unreadable frames, a
+                        # provider error. Fall back to ranking rather than
+                        # discarding a clip nobody actually looked at.
+                        return _finish(path, provenance, "network", index)
+                    if verdict.usable():
+                        return _finish(path, {**provenance,
+                                              "vision": verdict.as_evidence()},
+                                       "network", index)
+                    log(f"   rejected '{query}': {verdict.reason}")
+                    rejected.append((path, provenance, index, verdict))
             except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError,
                     urllib.error.HTTPError) as exc:
                 # Includes timeout, shape drift, quota and 429 responses.
@@ -835,6 +870,16 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
             return _finish(path, provenance, "network", index)
         except (OSError, ValueError, urllib.error.URLError):
             log("   Still-image download unavailable; trying next licensed asset")
+
+    # Nothing passed inspection. The best rejected candidate still beats a
+    # gradient card, and the evidence rides along so a review screen can show
+    # the scene as unverified rather than finished.
+    if rejected:
+        rejected.sort(key=lambda item: (item[2], -item[3].confidence))
+        path, provenance, index, verdict = rejected[0]
+        log("   no candidate showed the required action; using the closest")
+        return _finish(path, {**provenance, "vision": verdict.as_evidence()},
+                       "network", index)
     return None
 
 

@@ -218,12 +218,16 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         script.beats, durations, workdir, log=_relay(stage),
         return_provenance=True)
     faceless_local.stock_media.write_attributions(workdir, attribution)
+    # Where to start reading each clip. Zero unless the scene was inspected
+    # and the action was seen to begin later than the first frame.
+    offsets = [float(entry.get("sourceStart") or 0.0) for entry in attribution]
     if check_cancelled:
         check_cancelled()
 
     stage("captioning")
     final = faceless_local.assemble(script, broll, durations, vo_wav, workdir,
-                                    log=_relay(stage), music=False)
+                                    log=_relay(stage), music=False,
+                                    offsets=offsets)
 
     stage("encoding")
     if not final or not os.path.isfile(final):

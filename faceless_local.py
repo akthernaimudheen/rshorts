@@ -29,6 +29,7 @@ import time
 from pydantic import BaseModel, Field
 
 import llm_backend
+import scene_vision
 import stock_media
 import subtitles as _subs
 from ffmpeg_utils import (METADATA_SCRUB, QUALITY, QUALITY_FAST, audio_encode_args,
@@ -90,6 +91,17 @@ class _Beat(BaseModel):
         description="Exactly two fallbacks, each BROADER than the last. The "
                     "second must be a common subject a stock library is "
                     "certain to have (e.g. 'ocean waves', 'city street').")
+    # What has to be TRUE of the footage, as opposed to what to type into a
+    # stock library. A query finds candidates; this decides whether one of
+    # them actually illustrates the line.
+    must_show_subject: str = Field(
+        default="",
+        description="Who or what must be visible, e.g. 'a doctor and a patient'.")
+    must_show_action: str = Field(
+        default="",
+        description="What must be happening on screen, e.g. 'the doctor "
+                    "examining the patient'. Leave empty when the beat needs "
+                    "only a mood or a place rather than a specific action.")
 
     def visual_queries(self) -> list[str]:
         queries = [self.visual_query, *self.visual_alternatives]
@@ -148,6 +160,14 @@ coloured card.
     "plastic bottle floating underwater" / "diver collecting rubbish" /
     "ocean waves"
   The last one is deliberately generic. It is the safety net.
+
+- must_show_subject and must_show_action state what has to be TRUE of the
+  footage, not what to search for. A keyword search cannot tell a hospital
+  corridor from a doctor examining a patient; these fields are what the
+  checker compares the actual frames against. Fill them when the line depends
+  on a specific action. Leave must_show_action empty when any footage of the
+  place or mood would genuinely do, because a requirement that does not
+  matter will reject usable clips.
 
 - Do not reuse the same subject across beats. Repeated footage in one video
   reads as a mistake.
@@ -294,11 +314,27 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
     # query is the same shape for every beat, so it returns the same asset.
     used: set[str] = set()
     for i, (beat, dur) in enumerate(zip(beats, durations)):
+        must_show = scene_vision.MustShow(
+            subject=beat.must_show_subject or "",
+            action=beat.must_show_action or "")
+
+        def _inspect(path, provenance, _need=must_show, _dur=dur):
+            return scene_vision.verify(path, _need, STOCK_CACHE,
+                                       duration=_dur, log_fn=log)
+
+        budget = scene_vision.max_candidates() if scene_vision.enabled() else 0
         found = stock_media.fetch(
-            beat.visual_queries(), dur, STOCK_CACHE, log=log, exclude=used)
+            beat.visual_queries(), dur, STOCK_CACHE, log=log, exclude=used,
+            inspect=_inspect if budget else None, inspect_budget=budget)
         if found:
             path, credit, source = found
             credit = {**credit, "beat": i + 1}
+            # Where in the source the required action actually happens. The
+            # default of 0 is what the pipeline did before and is wrong for a
+            # lot of real footage: archival film opens on a title card and
+            # stock usually opens on an establishing beat.
+            vision = credit.get("vision") or {}
+            credit["sourceStart"] = float(vision.get("start") or 0.0)
             marker = f"{credit.get('provider')}:{credit.get('asset_id')}"
             if credit.get("asset_id"):
                 used.add(marker)
@@ -318,7 +354,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             # Not a match at all. Recorded so a review screen can show this
             # scene as unillustrated rather than presenting a coloured
             # gradient as finished footage.
-            "match": "none",
+            "match": "none", "sourceStart": 0.0,
             "attribution_url": "",
             "retrieval_date": time.strftime("%Y-%m-%d"),
             "media_type": "generated", "query": beat.visual_query,
@@ -331,9 +367,17 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
 # 4. Assemble
 # --------------------------------------------------------------------------- #
 
-def _segment(src: str, seconds: float, out: str, push_in: bool):
+def _segment(src: str, seconds: float, out: str, push_in: bool,
+             start: float = 0.0):
     """Fill src to 1080x1920 for `seconds`, looping if short, with a slow Ken
-    Burns move (alternating push in / pull out)."""
+    Burns move (alternating push in / pull out).
+
+    `start` is where to read from in the source. It defaults to the beginning,
+    which is what this did before and is the wrong choice for a lot of real
+    footage - archival film opens on a title card, and stock clips usually
+    open on an establishing beat before anything happens. When the scene has
+    been inspected, this is the point the action was actually seen to start.
+    """
     frames = max(1, round(seconds * FPS))
     z_expr = ("min(1+0.0009*on,1.18)" if push_in
               else "if(lte(on,1),1.18,max(1.18-0.0009*on,1))")
@@ -347,7 +391,12 @@ def _segment(src: str, seconds: float, out: str, push_in: bool):
     )
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error",
-         "-stream_loop", "-1", "-i", src, "-t", f"{seconds + 0.2:.3f}",
+         "-stream_loop", "-1",
+         # Input seeking, before -i, so ffmpeg jumps rather than decoding and
+         # discarding everything up to the offset. On a ten-minute source read
+         # for eight seconds that is the difference between instant and slow.
+         *(["-ss", f"{start:.3f}"] if start > 0 else []),
+         "-i", src, "-t", f"{seconds + 0.2:.3f}",
          "-vf", vf, "-an", "-r", str(FPS),
          *video_encode_args(QUALITY_FAST), out],
         check=True, timeout=max(120, seconds * 40))
@@ -387,12 +436,21 @@ def _music_bed(out_dir: str, total: float) -> str | None:
 
 
 def assemble(script: _Script, broll: list[str], durations: list[float],
-             vo_wav: str, out_dir: str, log=print, music: bool = True) -> str:
+             vo_wav: str, out_dir: str, log=print, music: bool = True,
+             offsets: list[float] | None = None) -> str:
     log("🎬 Assembling...")
     segs = []
     for i, (src, dur) in enumerate(zip(broll, durations)):
         seg = os.path.join(out_dir, f"seg_{i:02d}.mp4")
-        _segment(src, dur, seg, push_in=(i % 2 == 0))
+        # Absent offsets means "read from the beginning", which is exactly the
+        # previous behaviour, so an uninspected render is unchanged.
+        start = 0.0
+        if offsets and i < len(offsets):
+            try:
+                start = max(0.0, float(offsets[i]))
+            except (TypeError, ValueError):
+                start = 0.0
+        _segment(src, dur, seg, push_in=(i % 2 == 0), start=start)
         segs.append(seg)
 
     concat_list = os.path.join(out_dir, "seg_concat.txt")

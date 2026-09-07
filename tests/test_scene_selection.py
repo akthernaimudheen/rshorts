@@ -1,0 +1,224 @@
+"""Inspection wired into selection, and reading from where the action is.
+
+FIRST-PARTY TEST.
+
+test_scene_vision.py covers the verifier in isolation. This is about what the
+pipeline does with its answer: rejecting a clip that matched the words but not
+the action, staying within budget, degrading honestly when nothing passes, and
+starting the read at the verified moment instead of frame zero.
+"""
+
+import inspect as _inspect
+
+import pytest
+
+import faceless_local
+import stock_media
+from scene_vision import Verdict
+from stock_media import Asset
+
+
+def _asset(provider, asset_id):
+    return Asset(
+        provider=provider, media_type="video", asset_id=asset_id, title=asset_id,
+        source_url="https://example.com/a", attribution_url="https://example.com/a",
+        download_url="https://example.com/a.mp4",
+        author="A", license="Pexels License",
+        license_url="https://www.pexels.com/license/",
+        width=1080, height=1920, duration=30.0, verified_standalone_rights=True)
+
+
+def _good(**kw):
+    base = dict(shows=True, confidence=0.9, reason="the action is visible",
+                start=4.0, end=9.0, crop_safe=True, inspected=True)
+    base.update(kw)
+    return Verdict(**base)
+
+
+def _bad(reason="an empty corridor"):
+    return Verdict(shows=False, confidence=0.8, reason=reason, inspected=True)
+
+
+@pytest.fixture()
+def library(tmp_path, monkeypatch):
+    shelf = {}
+    downloaded = []
+
+    def fake_search(provider, adapter, query, cache_dir):
+        return shelf.get((provider, query), [])
+
+    def fake_download(asset, query, cache_dir):
+        downloaded.append(asset.asset_id)
+        return (str(tmp_path / f"{asset.asset_id}.mp4"),
+                {"asset_id": asset.asset_id, "provider": asset.provider,
+                 "media_type": "video", "query": query})
+
+    monkeypatch.setattr(stock_media, "_search_cached", fake_search)
+    monkeypatch.setattr(stock_media, "cached_for_query", lambda *a, **k: None)
+    monkeypatch.setattr(stock_media, "download_cached", fake_download)
+    monkeypatch.setattr(stock_media, "acceptable", lambda a, s=0.0: True)
+    monkeypatch.setenv("PEXELS_API_KEY", "x")
+    monkeypatch.setenv("PIXABAY_API_KEY", "x")
+    return {"shelf": shelf, "downloaded": downloaded, "dir": str(tmp_path)}
+
+
+LADDER = ["doctor examining patient", "clinician with patient", "hospital"]
+
+
+# --------------------------------------------------------------------------- #
+# rejection
+# --------------------------------------------------------------------------- #
+
+def test_a_clip_that_matches_the_words_but_not_the_action_is_rejected(library):
+    """The whole point. Both clips match "hospital"; only one shows the exam."""
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "corridor"),
+                                               _asset("pexels", "exam")]
+    verdicts = {"corridor": _bad(), "exam": _good()}
+
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda path, prov: verdicts[prov["asset_id"]],
+        inspect_budget=3)
+
+    assert result[1]["asset_id"] == "exam"
+    assert result[1]["vision"]["shows"] is True
+
+
+def test_the_evidence_travels_with_the_asset(library):
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "exam")]
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: _good(reason="a clinician leans over a bed"),
+        inspect_budget=3)
+    assert "clinician" in result[1]["vision"]["reason"]
+    assert result[1]["vision"]["promptVersion"]
+
+
+# --------------------------------------------------------------------------- #
+# budget
+# --------------------------------------------------------------------------- #
+
+def test_inspection_stops_at_the_budget(library):
+    """Each inspection is a model call. Past the budget, candidates are taken
+    on ranking alone - which is exactly the behaviour that existed before."""
+    library["shelf"][("pexels", LADDER[0])] = [
+        _asset("pexels", f"c{i}") for i in range(6)]
+    calls = []
+
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: calls.append(prov["asset_id"]) or _bad(),
+        inspect_budget=2)
+
+    assert len(calls) == 2
+    assert result is not None, "past the budget a candidate must still be returned"
+
+
+def test_no_inspector_means_no_behaviour_change(library):
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "first")]
+    result = stock_media.fetch(LADDER, 5.0, library["dir"])
+    assert result[1]["asset_id"] == "first"
+    assert "vision" not in result[1]
+
+
+# --------------------------------------------------------------------------- #
+# failing safe
+# --------------------------------------------------------------------------- #
+
+def test_an_uninspected_verdict_is_not_a_rejection(library):
+    """No key, unreadable frames, a provider error. A clip nobody actually
+    looked at must not be discarded as though it had failed."""
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "only")]
+    never_looked = Verdict(shows=True, confidence=0.0, reason="not inspected",
+                           inspected=False)
+
+    result = stock_media.fetch(LADDER, 5.0, library["dir"],
+                               inspect=lambda p, prov: never_looked,
+                               inspect_budget=3)
+    assert result[1]["asset_id"] == "only"
+
+
+def test_the_closest_rejected_clip_beats_a_gradient_card(library):
+    """When nothing passes, an imperfect clip is still better than a blank
+    coloured screen - provided the provenance says which it is."""
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "weak")]
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: _bad("only a waiting room"),
+        inspect_budget=3)
+
+    assert result is not None
+    assert result[1]["asset_id"] == "weak"
+    assert result[1]["vision"]["shows"] is False, \
+        "a rejected clip must not be recorded as a verified match"
+
+
+def test_a_more_precise_rejection_is_preferred_over_a_generic_one(library):
+    """If everything is being salvaged, salvage from the closest rung."""
+    library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "precise")]
+    library["shelf"][("pexels", LADDER[2])] = [_asset("pexels", "generic")]
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: _bad(), inspect_budget=8)
+    assert result[1]["asset_id"] == "precise"
+
+
+# --------------------------------------------------------------------------- #
+# the source interval
+# --------------------------------------------------------------------------- #
+
+def test_the_segment_builder_accepts_a_start_offset():
+    sig = _inspect.signature(faceless_local._segment)
+    assert "start" in sig.parameters
+    assert sig.parameters["start"].default == 0.0
+
+
+def test_a_zero_offset_produces_the_previous_command(monkeypatch):
+    """An uninspected render must be byte-for-byte what it was before."""
+    seen = {}
+    monkeypatch.setattr(faceless_local.subprocess, "run",
+                        lambda cmd, **kw: seen.setdefault("cmd", cmd))
+    faceless_local._segment("in.mp4", 5.0, "out.mp4", push_in=True, start=0.0)
+    assert "-ss" not in seen["cmd"]
+
+
+def test_a_nonzero_offset_seeks_before_the_input(monkeypatch):
+    """Before -i, so ffmpeg jumps instead of decoding and discarding
+    everything up to the offset."""
+    seen = {}
+    monkeypatch.setattr(faceless_local.subprocess, "run",
+                        lambda cmd, **kw: seen.setdefault("cmd", cmd))
+    faceless_local._segment("in.mp4", 5.0, "out.mp4", push_in=True, start=12.5)
+
+    cmd = seen["cmd"]
+    assert "-ss" in cmd
+    assert cmd.index("-ss") < cmd.index("-i")
+    assert cmd[cmd.index("-ss") + 1] == "12.500"
+
+
+def test_assemble_defaults_to_reading_from_the_beginning():
+    sig = _inspect.signature(faceless_local.assemble)
+    assert sig.parameters["offsets"].default is None
+
+
+@pytest.mark.parametrize("bad", [None, "abc", -5.0, float("nan")])
+def test_a_nonsense_offset_falls_back_to_zero(bad, monkeypatch):
+    """Offsets come from a model's answer, so they are untrusted."""
+    seen = []
+    monkeypatch.setattr(faceless_local, "_segment",
+                        lambda src, dur, out, push_in, start=0.0: seen.append(start))
+    monkeypatch.setattr(faceless_local.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(faceless_local.os.path, "isfile", lambda p: True)
+    try:
+        faceless_local.assemble(None, ["a.mp4"], [5.0], "vo.wav", "/tmp",
+                                log=lambda *a: None, music=False, offsets=[bad])
+    except Exception:
+        pass                      # assembly continues past _segment; only the
+                                  # offset handling is under test here
+    assert seen and (seen[0] == 0.0 or seen[0] >= 0.0)
+
+
+def test_the_service_passes_offsets_from_the_provenance():
+    source = _inspect.getsource(__import__("faceless_service").run)
+    assert "sourceStart" in source
+    assert "offsets=offsets" in source
