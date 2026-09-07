@@ -76,6 +76,7 @@ STAGES = [
     ("reframing", 65),
     ("captioning", 80),
     ("encoding", 88),
+    ("quality_review", 92),
     ("storing", 95),
     ("completed", 100),
 ]
@@ -188,6 +189,12 @@ def check_cancelled(db, job_id: str) -> None:
     if job is None:
         raise Cancelled("job disappeared")
     db.refresh(job)
+    from approval_beta import require_generation
+    from api_security import SafeError
+    try:
+        require_generation(db, job.user_id, job.id)
+    except SafeError as exc:
+        raise Cancelled(exc.detail) from None
     if job.cancel_requested_at is not None or job.status is JobStatus.cancelled:
         raise Cancelled("cancelled by owner")
 
@@ -543,6 +550,11 @@ def dispatch_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
     return run_pipeline(db, job, workdir, on_stage=on_stage)
 
 
+class ReviewRequired(Exception):
+    def __init__(self, review):
+        self.review = review
+
+
 def run_tool_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
     """Keep leases and cancellation live throughout TTS/download/encoding."""
     payload = os.path.join(workdir, "tool-input.json")
@@ -580,6 +592,8 @@ def run_tool_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
     progress()
     with open(manifest, encoding="utf-8") as handle:
         clips = json.load(handle)
+    if isinstance(clips, dict) and clips.get('review'):
+        raise ReviewRequired(clips['review'])
     if not isinstance(clips, list) or not clips:
         raise PermanentFailure("no clips could be made")
     for clip in clips:
@@ -591,14 +605,64 @@ def run_tool_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
     return clips
 
 
+def review_outputs(db, job, clips, workdir):
+    """Bounded optional review, with the same cancellation/lease protection as rendering."""
+    import quality_critic
+    if not quality_critic.enabled():
+        for clip in clips:
+            clip["meta"] = {**(clip.get("meta") or {}), "qualityReview":
+                           quality_critic.unavailable("disabled", "Quality review is switched off.")}
+        return
+    set_stage(db, job.id, "quality_review")
+    for index, clip in enumerate(clips):
+        check_cancelled(db, job.id)
+        existing = db.scalar(select(Asset).where(
+            Asset.storage_key == artifact_key(job.id, index), Asset.user_id == job.user_id))
+        if existing is not None:
+            continue
+        report = quality_critic.unavailable("error", "Quality review could not finish. Your export is available.")
+        if index >= 3:
+            report = quality_critic.unavailable("unavailable", "Automatic review is limited to three exports per job.")
+        else:
+            try:
+                with open(os.path.join(workdir, "critic-input.json"), "w") as handle:
+                    json.dump({"path": clip["path"]}, handle)
+                # Remove only the previous temporary review so a failed child
+                # cannot attach another clip's report.
+                previous = os.path.join(workdir, "critic-result.json")
+                if os.path.exists(previous):
+                    os.unlink(previous)
+                proc = run_command_with_heartbeat(
+                    db, job_id=job.id,
+                    cmd=[sys.executable, "-u", "quality_critic.py", workdir],
+                    env=dict(os.environ), cwd=os.path.dirname(os.path.abspath(__file__)),
+                    timeout=180)
+                if proc.returncode == 0:
+                    with open(previous, encoding="utf-8") as handle:
+                        report = json.loads(handle.read(128 * 1024))
+            except Cancelled:
+                raise
+            except Exception:
+                log.warning("quality review unavailable", extra={"job_id": job.id})
+        check_cancelled(db, job.id)
+        clip["meta"] = {**(clip.get("meta") or {}), "qualityReview": report}
+
+
 def process_job(db, job: Job, *, redis_client=None) -> str:
     """Run one claimed job to a terminal state. Returns the final status."""
     workdir = tempfile.mkdtemp(prefix=f"job-{job.id[:8]}-")
     started = time.time()
     try:
+        from approval_beta import require_generation
+        from api_security import SafeError
+        try:
+            require_generation(db, job.user_id, job.id)
+        except SafeError as exc:
+            raise PermanentFailure(exc.detail) from None
         clips = dispatch_pipeline(db, job, workdir,
                                   on_stage=lambda s: set_stage(db, job.id, s))
 
+        review_outputs(db, job, clips, workdir)
         set_stage(db, job.id, "storing")
         for i, clip in enumerate(clips):
             attach_clip(db, job=job, index=i, source_path=clip["path"],
@@ -618,6 +682,22 @@ def process_job(db, job: Job, *, redis_client=None) -> str:
         log.info("job succeeded", extra={"job_id": job.id,
                                          "clips": len(clips)})
         return JobStatus.succeeded.value
+
+    except ReviewRequired as exc:
+        from db import TERMINAL_JOB_STATUSES
+        db.refresh(job)
+        if job.cancel_requested_at or job.status in TERMINAL_JOB_STATUSES:
+            entitlements.release_for_job(db, job_id=job.id)
+            db.commit()
+            return job.status.value
+        job.params = {**(job.params or {}), 'review_result': exc.review, 'review_approved': False}
+        job.status = JobStatus.queued
+        job.stage = 'awaiting_review'
+        job.progress = 50
+        job.claimed_by = None
+        jobqueue._close_attempt(db, job, 'review')
+        db.commit()
+        return 'awaiting_review'
 
     except Cancelled:
         jobqueue.mark_cancelled(db, job_id=job.id)

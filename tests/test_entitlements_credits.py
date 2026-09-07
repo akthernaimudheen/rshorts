@@ -214,6 +214,53 @@ def test_terminal_jobs_do_not_count_against_concurrency(session, user):
     ent.check_concurrent_jobs(session, user.id)     # must not raise
 
 
+@pytest.mark.parametrize("status", list(db.JobStatus))
+def test_displayed_active_jobs_match_admission_for_every_status(session, user, status):
+    user.max_concurrent_jobs = 1
+    job = _job(session, user)
+    job.status = status
+    job.kind = db.JobKind.faceless
+    session.flush()
+    summary = ent.summary(session, user.id)
+    active = status in (db.JobStatus.queued, db.JobStatus.claimed, db.JobStatus.running)
+    assert summary["activeJobCount"] == int(active)
+    assert [j["id"] for j in summary["activeJobs"]] == ([job.id] if active else [])
+    assert summary["creditsHeld"] == 0
+    if active:
+        with pytest.raises(ent.LimitExceeded):
+            ent.check_concurrent_jobs(session, user.id)
+    else:
+        ent.check_concurrent_jobs(session, user.id)
+
+
+def test_summary_counts_all_slots_and_only_owners_jobs(session, user):
+    other = db.User(email="other@example.test", email_normalised="other@example.test",
+                    password_hash="x", status=db.UserStatus.active)
+    session.add(other)
+    session.flush()
+    _job(session, other, "other-job")
+    for i in range(7):
+        _job(session, user, f"active-{i}")
+    summary = ent.summary(session, user.id)
+    assert summary["activeJobCount"] == 7
+    assert len(summary["activeJobs"]) == 5
+    assert all(j["id"] != "other-job" for j in summary["activeJobs"])
+
+
+def test_review_wait_occupies_slot_until_cancelled(session, user):
+    user.max_concurrent_jobs = 1
+    job = _job(session, user)
+    job.stage = "awaiting_review"
+    session.flush()
+    assert ent.summary(session, user.id)["activeJobCount"] == 1
+    with pytest.raises(ent.LimitExceeded):
+        ent.check_concurrent_jobs(session, user.id)
+    job.status = db.JobStatus.cancelled
+    session.flush()
+    assert ent.summary(session, user.id)["activeJobCount"] == 0
+    ent.check_concurrent_jobs(session, user.id)
+
+
 def test_storage_limit_enforced(session, user):
     user.max_storage_bytes = 1000
     session.add(db.Asset(user_id=user.id, kind=db.AssetKind.upload,

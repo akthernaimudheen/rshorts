@@ -106,13 +106,13 @@ def test_engine_is_only_invoked_as_a_bounded_cli(installed, monkeypatch):
     assert any("apad=pad_dur=4.0000" in command for command, _ in calls)
 
 
-def test_selected_narrator_survives_ranking_validation(installed, monkeypatch):
+def test_ranking_validation_rejects_narration(installed, monkeypatch):
     import ranking_service
     monkeypatch.setenv("LLM_API_KEY", "configured")
-    clean = ranking_service.validate_request(
-        urls=["https://youtu.be/dQw4w9WgXcQ", "https://youtu.be/jNQXAC9IVRw"],
-        criterion="most surprising", narrate=True, voice="amy")
-    assert clean["narration"] is True and clean["voice"] == "amy"
+    with pytest.raises(ranking_service.RankingError, match="Narration is disabled"):
+        ranking_service.validate_request(
+            urls=["https://youtu.be/dQw4w9WgXcQ", "https://youtu.be/jNQXAC9IVRw"],
+            criterion="most surprising", narrate=True, voice="amy")
 
 
 def test_model_paths_are_not_public():

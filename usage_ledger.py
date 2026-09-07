@@ -182,6 +182,8 @@ def reserve_operation(session, quote: OperationQuote):
 def start_operation(session, *, user_id, operation_id):
     """Only the first caller receives dispatch permission. COMMIT before I/O."""
     row = _locked(session, user_id, operation_id)
+    from approval_beta import require_generation
+    require_generation(session, user_id, row.project_id)
     if row.status != "reserved":
         return False
     job = session.get(Job, row.project_id)

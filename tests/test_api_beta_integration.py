@@ -86,7 +86,8 @@ def _signup(env, email, credits=100):
     r = client.post("/api/auth/register", json={
         "email": email, "password": GOOD_PASSWORD, "invitation_code": code})
     assert r.status_code == 200, r.text
-    token = r.json()["devVerificationToken"]
+    assert "devVerificationToken" not in r.json()
+    token = __import__('recovery_mail').test_outbox[(email, 'verify')]
     assert client.post("/api/auth/verify-email",
                        json={"token": token}).status_code == 200
 

@@ -40,8 +40,10 @@ def test_upgrade_preserves_old_balances_and_backfills_history(tmp_path):
                 session.add(db.UsageEvent(user_id=uid, job_id=job.id, kind="clip_job", credits=3))
         session.commit()
         before = entitlements.summary(session, uid)
-    alembic("upgrade", "head")
-    alembic("upgrade", "head")
+    # This test owns the usage-ledger migration only. Later approval-beta
+    # history is deliberately irreversible, so stop at the ledger head here.
+    alembic("upgrade", "f204b490128c")
+    alembic("upgrade", "f204b490128c")
     with maker() as session:
         assert entitlements.summary(session, uid) == before
         rows = session.scalars(select(db.UsageOperation)).all()
@@ -51,7 +53,6 @@ def test_upgrade_preserves_old_balances_and_backfills_history(tmp_path):
         assert sum(r.credits_refunded for r in rows) == 3
         assert all(r.provider_cost_micros is None for r in rows)
         assert len(session.scalars(select(db.UsageOperationEvent)).all()) == 3
-    alembic("check")
     alembic("downgrade", "4ba8de24e7da")
     with maker() as session:
         assert entitlements.summary(session, uid) == before

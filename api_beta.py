@@ -28,6 +28,8 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import desc, select
 
 import accounts
+import approval_beta
+import recovery_mail
 import api_security
 import entitlements
 import faceless_service
@@ -94,6 +96,7 @@ class CreditResetBody(BaseModel):
 
 
 class GrantBody(BaseModel):
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=100)
     user_id: str
     credits: int = Field(gt=0, le=100_000)
     reason: str = Field(min_length=1, max_length=200)
@@ -112,11 +115,56 @@ class FacelessBody(BaseModel):
 
 
 class RankingBody(BaseModel):
+    review_before_render: bool = True
     urls: list[str] = Field(min_length=2, max_length=6)
     criterion: str = Field(min_length=1, max_length=200)
     narrate: bool = False
     voice: str | None = Field(default=None, max_length=40)
     idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class RankedMomentBody(BaseModel):
+    source_index: int = Field(ge=0, le=5)
+    best_start: float = Field(ge=0, allow_inf_nan=False)
+    best_end: float = Field(gt=0, allow_inf_nan=False)
+
+
+class RankingReviewBody(BaseModel):
+    ranking: list[RankedMomentBody] = Field(min_length=2, max_length=6)
+
+
+@router.post('/api/ranking/jobs/{job_id}/review')
+def approve_ranking(job_id: str, body: RankingReviewBody, user=Depends(require_user),
+                    _csrf=Depends(require_csrf), db=Depends(get_db)):
+    entitlements._lock_user(db, user.id)
+    job = owned_job(db, job_id=job_id, user=user)
+    db.refresh(job)
+    approval_beta.require_generation(db, user.id, job.id)
+    params = job.params or {}
+    request_rows = body.model_dump()['ranking']
+    if params.get('review_approved') and params.get('review_request') == request_rows:
+        return {'job': _job_json(job)}
+    if job.kind != JobKind.ranking or job.stage != 'awaiting_review' or job.status != JobStatus.queued or job.cancel_requested_at:
+        raise SafeError(409, 'This project is not awaiting a review.')
+    original = params.get('review_result') or {}
+    sources = {r['source_index']: r for r in original.get('ranking', [])}
+    if len(sources) != len(request_rows) or {r['source_index'] for r in request_rows} != set(sources):
+        raise SafeError(400, 'Review each source exactly once.')
+    selected = []
+    for row in request_rows:
+        source = sources[row['source_index']]
+        if not 0 <= row['best_start'] < row['best_end'] <= source['source_duration'] or row['best_end'] - row['best_start'] > 90:
+            raise SafeError(400, 'Each moment must fit its source and last at most 90 seconds.')
+        selected.append({**source, **row})
+    job.params = {**params, 'review_result': {**original, 'ranking': selected},
+                  'review_request': request_rows, 'review_approved': True}
+    job.stage = 'queued'
+    job.max_attempts = max(job.max_attempts, job.attempt_count + 3)
+    accounts.audit(db, action='ranking.review_approved', actor_user_id=user.id,
+                   subject_user_id=user.id, object_type='job', object_id=job.id,
+                   detail={'selections': request_rows})
+    db.commit()
+    return {'job': _job_json(job)}
 
 
 class ProcessBody(BaseModel):
@@ -143,6 +191,7 @@ def _job_json(job: Job):
         "kind": getattr(job, "kind", None).value if getattr(job, "kind", None) else "clip",
         "status": job.status.value,
         "progress": job.progress,
+        "review": (job.params or {}).get('review_result') if job.stage == 'awaiting_review' else None,
         "stage": job.stage,
         "createdAt": as_aware(job.created_at).isoformat() if job.created_at else None,
         "finishedAt": as_aware(job.finished_at).isoformat() if job.finished_at else None,
@@ -165,6 +214,7 @@ def _clip_json(clip: Asset):
         "durationSeconds": clip.duration_seconds,
         "title": meta.get("title"),
         "score": meta.get("score"),
+        "qualityReview": meta.get("qualityReview"),
         "narrated": bool(meta.get("narrated")),
         "voiceCommercialStatus": meta.get("voiceCommercialStatus"),
         "narration": meta.get("narration") or [],
@@ -188,6 +238,8 @@ def get_config(request: Request, db=Depends(get_db)):
     cookie = request.cookies.get(accounts.SESSION_COOKIE)
     user, _ = accounts.resolve_session(db, cookie_value=cookie)
     return {
+        "approvalBetaEnabled": approval_beta.enabled(),
+        "googleOAuthEnabled": approval_beta.enabled() and os.environ.get("GOOGLE_OAUTH_ENABLED", "false").lower() == "true",
         "brand": product_config.public_brand(),
         "beta": True,
         "signedIn": user is not None,
@@ -198,7 +250,7 @@ def get_config(request: Request, db=Depends(get_db)):
         "maxUploadBytes": entitlements.BETA_PLAN["max_upload_bytes"],
         "maxSourceSeconds": entitlements.BETA_PLAN["max_source_seconds"],
         "retentionHours": entitlements.BETA_PLAN["retention_hours"],
-        "acceptingJobs": jobqueue.accepting_jobs(),
+        "acceptingJobs": jobqueue.accepting_jobs() and (approval_beta.controls(db).generation_enabled if approval_beta.enabled() else True),
         "disabledFeatures": sorted(product_config.BETA_DISABLED_FEATURES),
     }
 
@@ -234,6 +286,8 @@ def get_csrf(request: Request, db=Depends(get_db)):
 
 @router.post("/api/auth/register")
 def register(body: RegisterBody, request: Request, db=Depends(get_db)):
+    if approval_beta.enabled():
+        raise SafeError(403, "Apply through Google sign-in.", code="google_required")
     check_rate_limit("register", client_ip(request))
     try:
         user, token = accounts.register(
@@ -245,11 +299,10 @@ def register(body: RegisterBody, request: Request, db=Depends(get_db)):
         raise SafeError(400, str(exc), code="registration_failed")
 
     payload = {"user": _user_json(user), "verificationRequired": True}
-    # No mail transport in this phase. Returning the token outside production
-    # keeps local testing possible; in production it is withheld so the API
-    # cannot be used to harvest verification links.
-    if not api_security.IS_PRODUCTION:
-        payload["devVerificationToken"] = token
+    try:
+        recovery_mail.deliver(user.email, token, "verify")
+    except Exception:
+        log.warning("Verification delivery unavailable")
     return payload
 
 
@@ -288,7 +341,7 @@ def logout(request: Request, user=Depends(require_user),
 
 @router.get("/api/auth/me")
 def me(user=Depends(require_user), db=Depends(get_db)):
-    return {"user": _user_json(user),
+    return {"user": {**_user_json(user), "betaStatus": approval_beta.status(db, user) if approval_beta.enabled() else None},
             "entitlements": entitlements.summary(db, user.id)}
 
 
@@ -307,16 +360,20 @@ def request_reset(body: EmailBody, request: Request, db=Depends(get_db)):
     check_rate_limit("password_reset", client_ip(request))
     token = accounts.request_password_reset(db, email=body.email)
     db.commit()
+    if token:
+        try:
+            recovery_mail.deliver(str(body.email), token, "reset")
+        except Exception:
+            log.warning("Recovery delivery unavailable")
     # Identical response whether or not the account exists — the difference is
     # an enumeration oracle.
     payload = {"ok": True}
-    if token and not api_security.IS_PRODUCTION:
-        payload["devResetToken"] = token
     return payload
 
 
 @router.post("/api/auth/reset-password")
-def reset_password(body: ResetBody, db=Depends(get_db)):
+def reset_password(body: ResetBody, request: Request, db=Depends(get_db)):
+    check_rate_limit("password_reset", client_ip(request))
     try:
         user = accounts.reset_password(db, token=body.token,
                                        new_password=body.new_password)
@@ -689,6 +746,7 @@ def ranking_generate(body: RankingBody, request: Request,
         clean = ranking_service.validate_request(
             urls=body.urls, criterion=body.criterion,
             narrate=body.narrate, voice=body.voice)
+        clean['review_before_render'] = body.review_before_render
     except ranking_service.RankingError as exc:
         raise SafeError(400, str(exc), code="invalid_request")
 
@@ -830,8 +888,11 @@ def revoke_invitation(invitation_id: str, admin=Depends(require_admin),
 @router.post("/api/admin/credits/grant")
 def grant_credits(body: GrantBody, admin=Depends(require_admin),
                   _csrf=Depends(require_csrf), db=Depends(get_db)):
+    if approval_beta.enabled() and not body.idempotency_key:
+        raise SafeError(400, "A transaction reference is required.")
     entitlements.grant_credits(db, user_id=body.user_id, credits=body.credits,
-                               reason=body.reason, granted_by=admin.id)
+                               reason=body.reason, granted_by=admin.id,
+                               external_ref=f"admin:{admin.id}:{body.idempotency_key}" if body.idempotency_key else None)
     accounts.audit(db, action="credits.granted", actor_user_id=admin.id,
                    subject_user_id=body.user_id,
                    detail={"credits": body.credits, "reason": body.reason})
@@ -884,6 +945,7 @@ def list_users(admin=Depends(require_admin), db=Depends(get_db)):
     rows = db.execute(select(User).order_by(desc(User.created_at)).limit(200)
                       ).scalars().all()
     return {"users": [{**_user_json(u),
+                       "betaStatus": approval_beta.status(db, u) if approval_beta.enabled() else None,
                        "credits": entitlements.balance(db, u.id)} for u in rows]}
 
 
@@ -900,12 +962,19 @@ def provider_status(admin=Depends(require_admin)):
 
 
 @router.get("/api/admin/kill-switch")
-def get_kill_switch(admin=Depends(require_admin)):
-    return {"acceptingJobs": jobqueue.accepting_jobs()}
+def get_kill_switch(admin=Depends(require_admin), db=Depends(get_db)):
+    return {"acceptingJobs": jobqueue.accepting_jobs() and (approval_beta.controls(db).generation_enabled if approval_beta.enabled() else True)}
 
 
 @router.post("/api/admin/kill-switch")
 def set_kill_switch(accepting: bool = Form(...), admin=Depends(require_admin),
-                    _csrf=Depends(require_csrf)):
+                    _csrf=Depends(require_csrf), db=Depends(get_db)):
+    if approval_beta.enabled():
+        control = approval_beta.controls(db, lock=True)
+        control.generation_enabled = accepting
+        accounts.audit(db, action="beta.generation_changed", actor_user_id=admin.id,
+                       detail={"generationEnabled": accepting})
+        db.commit()
+        return {"acceptingJobs": accepting}
     os.environ["ACCEPT_NEW_JOBS"] = "true" if accepting else "false"
     return {"acceptingJobs": jobqueue.accepting_jobs()}

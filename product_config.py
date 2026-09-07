@@ -67,6 +67,20 @@ BETA_SCOPE_ENFORCED = os.environ.get(
 # The beta loop is: sign in -> provide a file or authorised YouTube video ->
 # transcribe -> pick moments -> vertical captioned clips -> private download.
 BETA_ALLOWED_ROUTES = frozenset({
+    "GET /privacy",
+    "GET /terms",
+    "POST /api/ranking/jobs/{job_id}/review",
+    "GET /api/auth/google/start",
+    "GET /api/auth/google/callback",
+    "GET /api/beta/application",
+    "POST /api/beta/application",
+    "GET /api/admin/beta/overview",
+    "GET /api/admin/beta/applications",
+    "POST /api/admin/beta/applications/{user_id}",
+    "POST /api/admin/beta/controls",
+    "GET /api/admin/beta/jobs",
+    "GET /api/admin/beta/credits",
+    "GET /api/admin/beta/audit",
     # liveness / readiness / build info
     "GET /health",
     "GET /health/live",

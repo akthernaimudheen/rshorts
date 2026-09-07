@@ -247,7 +247,8 @@ input::placeholder, textarea::placeholder { color: #89919f; }
 .caption-sample > small { display: block; color: var(--studio-muted); font-size: 9px; margin-top: 4px; }
 .studio-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; border-top: 1px solid var(--studio-rule); padding-top: 18px; margin-top: 36px; color: var(--studio-muted); font-size: 10px; }
 .studio-footer > span { display: flex; align-items: center; gap: 6px; }
-.studio-footer a { color: var(--studio-muted); margin-left: auto; }
+.studio-footer a { color: var(--studio-muted); }
+.studio-footer a:first-of-type { margin-left: auto; }
 .auth-shell { display: grid; grid-template-columns: minmax(0,1fr) minmax(410px,.8fr); min-height: 100dvh; }
 .auth-story { display: flex; flex-direction: column; min-height: 100dvh; padding: 40px 50px; background: linear-gradient(150deg,#1e2534,#14171e 65%); border-right: 1px solid var(--studio-rule); }
 .auth-story__copy { margin: 70px 0 35px; }
@@ -274,6 +275,22 @@ input::placeholder, textarea::placeholder { color: #89919f; }
 .auth-form { display: grid; gap: 20px; margin-top: 22px; }
 .auth-form input { min-height: 45px; }
 .auth-card__foot { display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 20px; color: var(--studio-muted); font-size: 10px; }
+.auth-legal-links { display: flex; justify-content: center; gap: 18px; margin-top: 14px; font-size: 10px; }
+.auth-legal-links a, .legal-back, .legal-contact a { color: #aebbd2; text-decoration: none; }
+.auth-legal-links a:hover, .legal-back:hover, .legal-contact a:hover { color: #f1f4fa; }
+.legal-shell { position: relative; min-height: 100dvh; overflow: hidden; background: #0b0d12; color: #f1f4fa; }
+.legal-shell__glow { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(circle at 12% 8%, #31476a55, transparent 32%), radial-gradient(circle at 88% 80%, #273d3550, transparent 30%); }
+.legal-header { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; min-height: 76px; padding: 0 clamp(22px,5vw,72px); border-bottom: 1px solid var(--studio-rule); background: #0b0d12d9; backdrop-filter: blur(18px); }
+.legal-back { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; }
+.legal-document { position: relative; z-index: 1; width: min(760px, calc(100% - 40px)); margin: 0 auto; padding: 76px 0 90px; }
+.legal-document h1 { margin: 18px 0 12px; font-size: clamp(38px,7vw,68px); font-weight: 560; letter-spacing: -2.5px; line-height: 1; }
+.legal-intro { max-width: 590px; color: #b7c1d2; font-size: 16px; line-height: 1.7; }
+.legal-date { margin-top: 20px; color: var(--studio-muted); font-size: 10px; text-transform: uppercase; letter-spacing: .12em; }
+.legal-sections { display: grid; gap: 0; margin-top: 54px; border-top: 1px solid var(--studio-rule); }
+.legal-sections section { display: grid; grid-template-columns: minmax(150px,.42fr) 1fr; gap: 40px; padding: 28px 0; border-bottom: 1px solid var(--studio-rule); }
+.legal-sections h2 { margin: 0; font-size: 14px; font-weight: 560; }
+.legal-sections p { margin: 0; color: #aeb8ca; font-size: 13px; line-height: 1.75; }
+.legal-contact { margin-top: 34px; color: var(--studio-muted); font-size: 11px; line-height: 1.7; }
 .loading-screen { display: flex; min-height: 100dvh; flex-direction: column; align-items: center; justify-content: center; gap: 20px; color: #c1cce0; font-size: 12px; }
 .loading-screen__mark { display: grid; place-items: center; background: #2b406a; border-radius: 12px; height: 48px; width: 48px; }
 .loading-screen__line { width: 100px; height: 2px; background: #344055; }
@@ -339,6 +356,9 @@ input::placeholder, textarea::placeholder { color: #89919f; }
   .frame-study, .auth-story__proof { display: none; }
   .auth-access { padding: 45px 26px; }
   .auth-access__topline { display: none; }
+  .legal-header { min-height: 64px; }
+  .legal-document { padding-top: 52px; }
+  .legal-sections section { grid-template-columns: 1fr; gap: 10px; }
 }
 @media (max-width: 440px) {
   .tool-grid, .clip-grid, .library-grid { grid-template-columns: 1fr; }

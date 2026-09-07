@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  ArrowLeft,
   Captions,
   Check,
   ChevronDown,
@@ -27,6 +28,9 @@ import {
 import { api, clipDownloadUrl, clipPreviewUrl, setCsrfToken } from './api';
 import './beta-premium.css';
 import CreationPanel from './CreationPanel';
+import RankingReview from './RankingReview';
+import QualityReview from './QualityReview';
+import { AdminScreen, ApplicationScreen, RecoveryScreen } from './ApprovalScreens';
 import { Button, Tabs, TabsList, TabsTrigger, TabsContent } from './UIControls';
 import * as Dialog from '@radix-ui/react-dialog';
 
@@ -42,6 +46,8 @@ const STATUS_META = {
 };
 
 const STAGE_LABELS = {
+  quality_review: 'Reviewing video quality',
+  awaiting_review: 'Review selected moments',
   queued: 'Waiting for a worker',
   validating: 'Checking your source',
   probing: 'Reading video details',
@@ -148,12 +154,7 @@ function AuthPanel({ config, onSignedIn }) {
     try {
       if (mode === 'register') {
         const out = await api.register(email, password, code);
-        if (out.devVerificationToken) {
-          await api.verifyEmail(out.devVerificationToken);
-          setNotice('Your studio is ready. Sign in with the password you chose.');
-        } else {
-          setNotice('Check your inbox to verify your email, then sign in.');
-        }
+        setNotice(out.verificationRequired ? 'Check your inbox to verify your email, then sign in.' : 'Sign in to continue.');
         setMode('login');
         setCode('');
       } else {
@@ -222,8 +223,14 @@ function AuthPanel({ config, onSignedIn }) {
                 : 'Use the email address attached to your invitation.'}
             </p>
           </div>
+          <button type="button" disabled={busy || !email} onClick={async () => {
+            setBusy(true); setError(null);
+            try { await api.request('/api/auth/request-password-reset', { method: 'POST', body: { email } }); setNotice('If this account exists, check your inbox for a recovery link.'); }
+            catch (err) { setError(err.message); } finally { setBusy(false); }
+          }}>Send password recovery email</button>
 
           <div className="auth-switch" role="group" aria-label="Account access mode">
+            {config?.googleOAuthEnabled && <a className="button" href="/api/auth/google/start">Continue with Google</a>}
             <button
               type="button"
               className={mode === 'login' ? 'active' : ''}
@@ -235,6 +242,7 @@ function AuthPanel({ config, onSignedIn }) {
             <button
               type="button"
               className={mode === 'register' ? 'active' : ''}
+              hidden={config?.approvalBetaEnabled}
               aria-pressed={mode === 'register'}
               onClick={() => { setMode('register'); setError(null); setNotice(null); }}
             >
@@ -290,6 +298,10 @@ function AuthPanel({ config, onSignedIn }) {
             <ShieldCheck size={15} />
             Access stays limited during the private beta.
           </p>
+          <nav className="auth-legal-links" aria-label="Legal information">
+            <a href="/privacy">Privacy</a>
+            <a href="/terms">Terms</a>
+          </nav>
         </div>
       </section>
     </main>
@@ -376,6 +388,7 @@ function ClipCard({ clip }) {
           <p className="clip-card__expiry"><Clock3 size={12} /> Kept until {formatDate(clip.expiresAt)}</p>
         )}
         {clip.voiceCommercialStatus === 'unverified' && <p className="clip-card__expiry">Amy narration · Private test export · Commercial use unverified</p>}
+        <QualityReview review={clip.qualityReview} clipId={clip.id} />
         {clip.narration?.some((item) => item.provider === 'deepgram') && <p className="clip-card__expiry">AI-generated narration · Deepgram · Provider terms apply</p>}
         {clip.attribution?.length > 0 && (
           <details className="clip-card__credits">
@@ -769,7 +782,7 @@ const TOOL_CATALOG = [
   {
     id: 'ranking', name: 'Ranking Video', icon: LayoutGrid,
     status: 'Ready', tone: 'ready', active: true, mode: 'ranking',
-    copy: 'Rank authorised YouTube videos. Amy narration is optional for private tests.',
+    copy: 'Rank authorised YouTube videos with original audio. Review the selected moments before rendering.',
   },
   {
     id: 'ai-shorts', name: 'AI Shorts', icon: Sparkles,
@@ -878,17 +891,22 @@ function StudioShell({ config, user, onSignedOut }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextEntitlements, nextJobs, nextClips, faceless, ranking] = await Promise.all([
+      const results = await Promise.allSettled([
         api.entitlements(),
         api.jobs(),
         api.clips(),
         api.toolCapability('faceless'),
         api.toolCapability('ranking'),
       ]);
-      setEntitlements(nextEntitlements);
-      setJobs(nextJobs.jobs || []);
-      setClips(nextClips.clips || []);
+      const expired = results.find(result => result.status === 'rejected' && result.reason?.status === 401);
+      if (expired) throw expired.reason;
+      const [nextEntitlements, nextJobs, nextClips, faceless, ranking] = results.map(result => result.status === 'fulfilled' ? result.value : null);
+      if (nextEntitlements) setEntitlements(nextEntitlements);
+      if (nextJobs) setJobs(nextJobs.jobs || []);
+      if (nextClips) setClips(nextClips.clips || []);
       setCapabilities({ faceless, ranking });
+      const failed = results.slice(0, 3).find(result => result.status === 'rejected');
+      if (failed) setError(failed.reason.message);
     } catch (err) {
       if (err.status === 401) onSignedOut();
       else setError(err.message);
@@ -900,10 +918,10 @@ function StudioShell({ config, user, onSignedOut }) {
   }, [refresh]);
 
   useEffect(() => {
-    if (!jobs.some((job) => !TERMINAL.has(job.status))) return undefined;
-    const pollId = setInterval(refresh, 3000);
-    return () => clearInterval(pollId);
-  }, [jobs, refresh]);
+    const pollId = setInterval(refresh, 5000);
+    window.addEventListener('focus', refresh);
+    return () => { clearInterval(pollId); window.removeEventListener('focus', refresh); };
+  }, [refresh]);
 
   const create = async (source, options) => {
     setError(null);
@@ -922,6 +940,7 @@ function StudioShell({ config, user, onSignedOut }) {
       return true;
     } catch (err) {
       setError(err.message);
+      await refresh();
       return false;
     } finally {
       setBusy(false);
@@ -951,6 +970,7 @@ function StudioShell({ config, user, onSignedOut }) {
       return true;
     } catch (err) {
       setError(err.message);
+      await refresh();
       return false;
     } finally { setBusy(false); }
   };
@@ -974,7 +994,7 @@ function StudioShell({ config, user, onSignedOut }) {
     }
   };
 
-  const activeJobs = useMemo(() => jobs.filter((job) => !TERMINAL.has(job.status)).length, [jobs]);
+  const activeJobs = entitlements?.activeJobCount ?? jobs.filter((job) => !TERMINAL.has(job.status)).length;
   const viewTitles = { studio: 'Create clips', tools: 'All tools', faceless: 'Faceless video', ranking: 'Ranking video', exports: 'My exports' };
   const filteredJobs = jobs.filter((job) => projectFilter === 'all' || (projectFilter === 'active' ? !TERMINAL.has(job.status) : job.status === 'succeeded'));
 
@@ -1033,12 +1053,14 @@ function StudioShell({ config, user, onSignedOut }) {
           </div>
 
           <div className="message-stack" aria-live="polite">
+            {activeJobs > 0 && <Notice>{entitlements?.activeJobs?.map(job => `${job.kind}: ${STAGE_LABELS[job.stage] || job.stage || 'Queued'} (${job.progress}%)`).join(' · ')} · {activeJobs} of {entitlements?.maxConcurrentJobs || 1} job slots occupied.</Notice>}
             <Notice kind="error" onDismiss={() => setError(null)}>{error}</Notice>
             <Notice onDismiss={() => setNotice(null)}>{notice}</Notice>
           </div>
 
           {view === 'studio' ? (
             <>
+              {jobs.filter(job => job.review).map(job => <RankingReview key={job.id} job={job} onDone={refresh} />)}
               <div className="quick-tools" aria-label="Other ways to create">
                 <button type="button" onClick={() => changeView('faceless')}><span className="quick-tools__icon"><Captions size={20} /></span><span><strong>Faceless video</strong><small>Turn a topic into a narrated short</small></span><ArrowRight size={16} /></button>
                 <button type="button" onClick={() => changeView('ranking')}><span className="quick-tools__icon"><LayoutGrid size={20} /></span><span><strong>Ranking video</strong><small>Build a countdown from your sources</small></span><ArrowRight size={16} /></button>
@@ -1103,6 +1125,8 @@ function StudioShell({ config, user, onSignedOut }) {
           <footer className="studio-footer">
             <span><LockKeyhole size={13} /> Private workspace</span>
             <span><HardDrive size={13} /> {entitlements?.retentionHours || 24}h retention</span>
+            <a href="/privacy">Privacy</a>
+            <a href="/terms">Terms</a>
             <a href="/ui-licenses.txt" target="_blank" rel="noreferrer">Open-source UI</a>
           </footer>
         </div>
@@ -1121,7 +1145,72 @@ function LoadingScreen() {
   );
 }
 
+const LEGAL_COPY = {
+  privacy: {
+    eyebrow: 'Your data',
+    title: 'Privacy notice',
+    intro: 'This notice explains the information rshorts uses to operate the private beta.',
+    sections: [
+      ['Information we handle', 'We store your account email, beta application, sign-in records, credit history, job details, uploaded source information and generated files. Security records may include a one-way hash derived from an IP address.'],
+      ['How we use it', 'We use this information to authenticate you, review beta access, process videos, provide downloads, account for credits, prevent abuse and support the service.'],
+      ['Processing providers', 'A job may send video, audio, transcript or prompt data to the providers enabled for that tool, including Google Gemini, Deepgram and selected stock-media services. The available tool and its interface identify relevant provider use.'],
+      ['Retention and deletion', 'Generated files follow the retention period shown in the Studio. Account, credit, audit and security records may be kept longer when needed to operate and protect the beta. Contact the operator to request access, correction or deletion.'],
+      ['Cookies', 'rshorts uses a secure session cookie to keep you signed in. The private beta does not require advertising cookies.'],
+    ],
+  },
+  terms: {
+    eyebrow: 'Private beta',
+    title: 'Terms of use',
+    intro: 'These terms govern access to the rshorts private beta.',
+    sections: [
+      ['Beta access', 'Access is application-based and may be approved, rejected or suspended by the operator. The service may change or be unavailable while the beta is being tested.'],
+      ['Your content', 'Only upload or link to content you own or have permission to process. You remain responsible for your source material, instructions and any output you publish.'],
+      ['Acceptable use', 'Do not use the service for unlawful content, impersonation, abuse, rights infringement, malware, security testing without permission, or attempts to bypass account and usage limits.'],
+      ['Credits', 'Beta credits measure permitted processing. They are not money, cannot be transferred or redeemed for cash, and may be reserved while a job runs. Administrative adjustments are recorded in the credit history.'],
+      ['Generated output', 'Automated selections, captions, narration and quality reviews can be wrong. Review every export before publishing or relying on it.'],
+      ['Ending access', 'You may stop using the beta at any time. The operator may suspend access to protect users, providers or the service, or when these terms are breached.'],
+    ],
+  },
+};
+
+function LegalPage({ config, page }) {
+  const copy = LEGAL_COPY[page];
+  const brand = config?.brand || {};
+  const product = displayProductName(brand.productName);
+  const operator = brand.operator && !brand.operator.startsWith('[') ? brand.operator : 'the rshorts operator';
+  const support = brand.supportEmail && !brand.supportEmail.startsWith('[') ? brand.supportEmail : null;
+
+  return (
+    <main className="legal-shell">
+      <div className="legal-shell__glow" aria-hidden="true" />
+      <header className="legal-header">
+        <ProductMark name={product} compact />
+        <a className="legal-back" href="/"><ArrowLeft size={15} /> Back to Studio</a>
+      </header>
+      <article className="legal-document">
+        <p className="kicker"><span /> {copy.eyebrow}</p>
+        <h1>{copy.title}</h1>
+        <p className="legal-intro">{copy.intro}</p>
+        <p className="legal-date">Effective September 7, 2026</p>
+        <div className="legal-sections">
+          {copy.sections.map(([title, body]) => (
+            <section key={title}>
+              <h2>{title}</h2>
+              <p>{body}</p>
+            </section>
+          ))}
+        </div>
+        <footer className="legal-contact">
+          <strong>{product}</strong> is operated by {operator}.
+          {support && <> Questions: <a href={`mailto:${support}`}>{support}</a>.</>}
+        </footer>
+      </article>
+    </main>
+  );
+}
+
 export default function BetaApp() {
+  const [adminOpen, setAdminOpen] = useState(false);
   const [config, setConfig] = useState(null);
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
@@ -1151,8 +1240,15 @@ export default function BetaApp() {
   }, [config]);
 
   if (!ready) return <LoadingScreen />;
+  if (window.location.pathname === '/privacy') return <LegalPage config={config} page="privacy" />;
+  if (window.location.pathname === '/terms') return <LegalPage config={config} page="terms" />;
+  if (window.location.hash.startsWith('#recovery?')) return <RecoveryScreen />;
+  if (user && config?.approvalBetaEnabled) {
+    if (user.betaStatus !== 'approved') return <ApplicationScreen onRefresh={loadSession} onSignOut={async () => { await api.logout(); setUser(null); }} />;
+    if (user.role === 'admin' && adminOpen) return <AdminScreen onClose={() => setAdminOpen(false)} />;
+  }
 
   return user
-    ? <StudioShell config={config} user={user} onSignedOut={() => setUser(null)} />
+    ? <><StudioShell config={config} user={user} onSignedOut={() => setUser(null)} />{config?.approvalBetaEnabled && user.role === 'admin' && <button className="approval-entry" onClick={() => setAdminOpen(true)}>Administration</button>}</>
     : <AuthPanel config={config} onSignedIn={loadSession} />;
 }

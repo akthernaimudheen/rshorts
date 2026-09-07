@@ -185,7 +185,7 @@ def _signup(env, email="r@example.com", credits=100):
                                            "password": GOOD_PASSWORD,
                                            "invitation_code": code})
     c.post("/api/auth/verify-email",
-           json={"token": r.json()["devVerificationToken"]})
+           json={"token": __import__('recovery_mail').test_outbox[(email, 'verify')]})
     login = c.post("/api/auth/login", json={"email": email,
                                             "password": GOOD_PASSWORD})
     c.headers.update({"X-CSRF-Token": login.json()["csrfToken"]})

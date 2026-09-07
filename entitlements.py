@@ -123,6 +123,19 @@ def balance(session, user_id: str) -> int:
                - _held(session, user_id))
 
 
+def active_jobs_query(user_id: str):
+    """The jobs occupying slots, shared by admission checks and the UI."""
+    return select(Job).where(
+        Job.user_id == user_id,
+        Job.status.in_((JobStatus.queued, JobStatus.claimed, JobStatus.running)),
+    )
+
+
+def active_job_count(session, user_id: str) -> int:
+    return int(session.scalar(
+        active_jobs_query(user_id).with_only_columns(func.count(Job.id))) or 0)
+
+
 def summary(session, user_id: str) -> dict:
     """What the UI shows. No checkout affordances in the beta — the caller must
     not render a purchase button off the back of this."""
@@ -149,6 +162,11 @@ def summary(session, user_id: str) -> dict:
         "retentionHours": BETA_PLAN["retention_hours"],
         # Explicitly stated so the UI cannot imply payments are live.
         "billingActive": False,
+        "activeJobCount": active_job_count(session, user_id),
+        "activeJobs": [{"id": j.id, "kind": j.kind.value, "status": j.status.value,
+                        "stage": j.stage, "progress": j.progress}
+                       for j in session.scalars(active_jobs_query(user_id)
+                                                .order_by(Job.created_at).limit(5))],
     }
 
 
@@ -289,6 +307,8 @@ def reserve(session, *, user_id: str, job_id: str | None, credits: int
         raise ValueError("reservation must be positive")
 
     _lock_user(session, user_id)
+    from approval_beta import require_generation
+    require_generation(session, user_id)
     if job_id and session.execute(select(Job.id).where(
             Job.id == job_id, Job.user_id == user_id)).scalar_one_or_none() is None:
         raise ValueError("project not found")
@@ -444,13 +464,7 @@ def effective_limit(user: User | None, field: str, plan_key: str) -> int:
 def check_concurrent_jobs(session, user_id: str) -> None:
     user = session.get(User, user_id)
     limit = effective_limit(user, "max_concurrent_jobs", "max_concurrent_jobs")
-    active = session.execute(
-        select(func.count(Job.id)).where(
-            Job.user_id == user_id,
-            Job.status.in_([JobStatus.queued, JobStatus.claimed,
-                            JobStatus.running]),
-        )
-    ).scalar_one()
+    active = active_job_count(session, user_id)
     if active >= limit:
         raise LimitExceeded("concurrent jobs", limit, int(active))
 

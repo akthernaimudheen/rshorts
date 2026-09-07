@@ -66,6 +66,7 @@ async function request(path, { method = 'GET', body, isForm = false } = {}) {
 }
 
 export const api = {
+  request,
   config: () => request('/api/config'),
 
   register: (email, password, invitationCode) =>

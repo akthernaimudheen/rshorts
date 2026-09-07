@@ -8,7 +8,6 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
   const [beats, setBeats] = useState(5);
   const [links, setLinks] = useState('');
   const [criterion, setCriterion] = useState('Most surprising');
-  const [narrate, setNarrate] = useState(false);
   const [voice, setVoice] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const attempt = useRef(null);
@@ -16,7 +15,7 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
   const voices = narration?.voices || [];
   const chosen = voice || narration?.defaultVoice || 'amy';
   const selected = voices.find((item) => item.id === chosen);
-  const usesVoice = faceless || narrate;
+  const usesVoice = faceless;
   const deepgram = faceless && capability?.premiumNarrationIncluded;
   const urls = links.split('\n').map((url) => url.trim()).filter(Boolean);
   const cost = faceless ? beats * (capability?.creditsPerBeat || 1)
@@ -30,7 +29,7 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
     event.preventDefault();
     if (!ready || !valid || !acknowledged || busy || concurrentLimit || insufficient) return;
     const body = faceless ? { topic, beats, voice: chosen }
-      : { urls, criterion, narrate, voice: chosen };
+      : { urls, criterion, narrate: false, review_before_render: true };
     const signature = JSON.stringify(body);
     if (attempt.current?.signature !== signature) {
       attempt.current = { signature, key: crypto.randomUUID() };
@@ -78,12 +77,7 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
                 <input value={criterion} onChange={(event) => setCriterion(event.target.value)}
                   maxLength={120} required disabled={busy} />
               </label>
-              <label className="rights-check">
-                <input type="checkbox" checked={narrate} onChange={(event) => setNarrate(event.target.checked)}
-                  disabled={busy || !narration?.available} />
-                <span>Add Amy narration <small>Private testing only · Off by default</small></span>
-              </label>
-              {!narration?.available && <p className="creation-hint">{selected?.reason || 'Narration is not available.'} You can still create a countdown without it.</p>}
+              <p className="creation-hint">Original audio, numbered titles and complete moments. Review and adjust the selected clips before rendering.</p>
             </>
           )}
           <div className="creation-options">

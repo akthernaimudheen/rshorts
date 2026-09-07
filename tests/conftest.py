@@ -50,3 +50,11 @@ def _no_provider_credentials(monkeypatch):
     test set. Autouse so no individual test has to remember."""
     for name in _PROVIDER_ENV:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _test_mail_transport(monkeypatch):
+    import recovery_mail
+    outbox = {}
+    monkeypatch.setattr(recovery_mail, "test_outbox", outbox, raising=False)
+    monkeypatch.setattr(recovery_mail, "deliver", lambda email, token, purpose: outbox.__setitem__((email, purpose), token))

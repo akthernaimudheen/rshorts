@@ -96,6 +96,8 @@ def enqueue(session, *, user_id: str, params: dict | None = None,
     `idempotency_key` is unique per user, so a double-clicked button or a
     retried HTTP request returns the original job instead of starting - and
     charging for - a second one."""
+    from approval_beta import require_generation
+    require_generation(session, user_id)
     if idempotency_key:
         existing = session.execute(
             select(Job).where(Job.user_id == user_id,
@@ -127,11 +129,11 @@ def enqueue(session, *, user_id: str, params: dict | None = None,
 def _claimable(now):
     """Queued, or claimed/running with a dead worker."""
     stale_before = now - STALE_AFTER
-    return or_(
+    return and_(or_(Job.stage.is_(None), Job.stage != 'awaiting_review'), or_(
         Job.status == JobStatus.queued,
         and_(Job.status.in_([JobStatus.claimed, JobStatus.running]),
              or_(Job.heartbeat_at.is_(None), Job.heartbeat_at < stale_before)),
-    )
+    ))
 
 
 def claim(session, *, worker: str | None = None) -> Job | None:
