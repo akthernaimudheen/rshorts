@@ -33,6 +33,7 @@ import random
 import shutil
 import signal
 import subprocess
+import threading
 import sys
 import tempfile
 import time
@@ -252,21 +253,79 @@ def _stop_process(proc: subprocess.Popen) -> None:
         proc.wait(timeout=10)
 
 
+def _drain(stream, collected, started, label, echo):
+    """Read a child pipe to EOF, collecting every line and optionally logging
+    it with the time elapsed since the process started.
+
+    Runs on its own thread. Reading both pipes concurrently is what makes it
+    safe to wait on the process without communicate(): a child that fills the
+    64KB pipe buffer while nobody reads it blocks forever, and a long encode
+    produces far more than 64KB of progress output.
+    """
+    try:
+        for line in iter(stream.readline, ""):
+            collected.append(line)
+            if echo:
+                text = line.rstrip()
+                if text:
+                    # Redacted: pipeline output carries provider URLs and
+                    # occasionally an argv with a key in it.
+                    log.info("[+%6.1fs] %s %s", time.monotonic() - started,
+                             label, job_errors.redact(text)[:400])
+    except Exception:                      # pragma: no cover - pipe teardown
+        pass
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
 def run_command_with_heartbeat(db, *, job_id: str, cmd: list[str], env: dict,
-                               cwd: str, timeout: int,
-                               on_tick=None) -> subprocess.CompletedProcess:
+                               cwd: str, timeout: int, on_tick=None,
+                               echo_output: bool = False
+                               ) -> subprocess.CompletedProcess:
     """Run the media pipeline while renewing its durable job lease.
 
     ``subprocess.run`` can remain blocked for an hour-long encode. During that
     time a second worker would reasonably conclude that the first worker died.
     Polling also lets a cancellation written by the API stop the process tree
     instead of waiting for the complete encode.
+
+    With ``echo_output`` the child's stdout and stderr are streamed into the
+    log as they arrive, each line stamped with the seconds elapsed since the
+    process started. The clip pipeline is a single opaque subprocess, so
+    without this the worker records "claimed" and then "job succeeded" eleven
+    minutes later with nothing in between, and there is no way to know which
+    stage the eleven minutes went on. Off by default because the callers that
+    parse stdout as JSON should not have it echoed line by line.
     """
     proc = subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        env=env, cwd=cwd, start_new_session=True)
-    deadline = time.monotonic() + timeout
+        env=env, cwd=cwd, start_new_session=True, bufsize=1)
+    started = time.monotonic()
+    deadline = started + timeout
     next_heartbeat = time.monotonic()
+
+    out_lines: list[str] = []
+    err_lines: list[str] = []
+    readers = [
+        threading.Thread(target=_drain,
+                         args=(proc.stdout, out_lines, started, "|", echo_output),
+                         daemon=True),
+        threading.Thread(target=_drain,
+                         args=(proc.stderr, err_lines, started, "!", echo_output),
+                         daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+
+    def finish():
+        for reader in readers:
+            reader.join(timeout=10)
+        return subprocess.CompletedProcess(
+            cmd, proc.returncode, stdout="".join(out_lines),
+            stderr="".join(err_lines))
 
     while True:
         now = time.monotonic()
@@ -275,10 +334,8 @@ def run_command_with_heartbeat(db, *, job_id: str, cmd: list[str], env: dict,
             raise subprocess.TimeoutExpired(cmd, timeout)
 
         try:
-            stdout, stderr = proc.communicate(
-                timeout=min(1.0, max(0.05, deadline - now)))
-            return subprocess.CompletedProcess(
-                cmd, proc.returncode, stdout=stdout, stderr=stderr)
+            proc.wait(timeout=min(1.0, max(0.05, deadline - now)))
+            return finish()
         except subprocess.TimeoutExpired:
             try:
                 check_cancelled(db, job_id)
@@ -483,6 +540,10 @@ def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
         log.info("no LLM provider configured; converting without selection",
                  extra={"job_id": job.id})
     env = dict(os.environ)
+    # Without this Python block-buffers stdout when it is a pipe, and
+    # every progress line arrives at once when the process exits -
+    # which defeats the point of streaming them.
+    env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
     check_cancelled(db, job.id)
@@ -493,7 +554,8 @@ def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
         db, job_id=job.id, cmd=cmd, env=env,
         cwd=os.path.dirname(os.path.abspath(__file__)),
         timeout=int(os.environ.get("WORKER_JOB_TIMEOUT", "5400")),
-        on_tick=lambda: pulse_long_pipeline(db, job.id, pulse_started))
+        on_tick=lambda: pulse_long_pipeline(db, job.id, pulse_started),
+        echo_output=True)
     if proc.returncode != 0:
         tail = (proc.stdout or "")[-4000:] + (proc.stderr or "")[-2000:]
         raise RuntimeError(tail or "pipeline exited non-zero")
