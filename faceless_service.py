@@ -330,10 +330,13 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     vo_wav, durations = faceless_local.synth_voice(
         script.beats, voice, workdir, log=_relay(stage),
         provider_voice=provider_voice,
-        # Faceless shorts read flat on the default preset - a level pace with
-        # long gaps. Scoped to this tool: ranking videos and the clip
-        # generator are unaffected.
-        delivery="energetic",
+        # From the style rather than hardcoded. Faceless shorts read flat on
+        # the standard preset, so "energetic" was applied to all of them - but
+        # a style whose character is deep and unhurried cannot be delivered at
+        # eight per cent above the narrator's natural speed, and a real render
+        # came out at roughly 225 words a minute against a 148 target. The
+        # classic style still gets "energetic", so nothing existing changes.
+        delivery=style.delivery,
         beat_plan=beat_plan,
         narration_context=context, narration_metadata=narration)
     # The master clock, built from the narration that actually exists rather

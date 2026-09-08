@@ -115,10 +115,26 @@ class StyleProfile:
     minimum_seconds: float = 55.0
     maximum_seconds: float = 65.0
 
-    # Measured from a reference of this kind: 148 wpm, six-word median units.
+    # The rate THIS NARRATOR actually delivers at, used to size the script.
+    #
+    # Not the reference's rate. The documentary reel this style is modelled on
+    # runs at 148 words a minute; the paid narrator measures 247 on the
+    # energetic preset, 208 on calm, and 179 at the provider's slowest legal
+    # speed - so 148 is simply not reachable with this voice, and planning a
+    # word count from it produced a script that rendered to a third of the
+    # target length. Planning uses the measured number; the reference's 148
+    # remains the thing the pacing is reaching for.
     words_per_minute: int = 148
     words_per_beat: tuple = (10, 26)
     beats: int = 7
+
+    # Which of `VOICE_DELIVERIES` this style narrates with. The pipeline
+    # hardcoded "energetic" - a 1.08x rate - for every faceless video, which
+    # is simply the wrong instrument for a style whose whole character is
+    # deep, calm and controlled. A narrator cannot sound unhurried at eight
+    # per cent above their natural speed no matter what the per-beat pace
+    # multipliers do on top.
+    delivery: str = "energetic"
 
     roles: tuple = ROLES
     role_profiles: dict = field(default_factory=dict)
@@ -152,9 +168,23 @@ class StyleProfile:
     def seconds_per_word(self) -> float:
         return 60.0 / max(60, self.words_per_minute)
 
+    def pause_budget(self) -> float:
+        """Total silence the pauses will add, in seconds.
+
+        Real seconds of the finished video that are not speech. Sizing a
+        script as though the whole duration were talking overshoots by several
+        seconds on a seven-beat story, which is enough to push a video past
+        the style's own ceiling.
+        """
+        if not self.role_profiles:
+            return 0.0
+        roles = plan_roles(self, self.beats)
+        return sum(self.role_profile(role).pause_after for role in roles)
+
     def target_words(self) -> int:
         """How many spoken words fit the target duration at this pace."""
-        return int(self.target_seconds * self.words_per_minute / 60.0)
+        speaking = max(1.0, self.target_seconds - self.pause_budget())
+        return int(speaking * self.words_per_minute / 60.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -226,8 +256,11 @@ CINEMATIC_CURIOSITY = StyleProfile(
                  "discovery, escalating to a reveal that reframes the "
                  "opening line."),
     target_seconds=60.0, minimum_seconds=55.0, maximum_seconds=65.0,
-    words_per_minute=148,
-    words_per_beat=(10, 26),
+    # Measured on this narrator at the documentary delivery (0.86), not the
+    # reference reel's 148 - see StyleProfile.words_per_minute for why the two
+    # differ and why planning has to use the measured one.
+    words_per_minute=193,
+    words_per_beat=(10, 30),
     beats=7,
     role_profiles=_CURIOSITY_ROLES,
     reveal_at=0.68,
@@ -236,6 +269,11 @@ CINEMATIC_CURIOSITY = StyleProfile(
     caption_words=(2, 6),
     music_mood="dark_cinematic",
     layout="banded",
+    # Not "energetic", which the pipeline applied to every faceless video and
+    # which measures 247 words a minute on this narrator - a newsreader, not a
+    # documentary. The word count above is calibrated against this delivery,
+    # so the two have to move together.
+    delivery="documentary",
 )
 
 

@@ -84,6 +84,12 @@ VOICE_DELIVERIES = {
     # the words themselves, so sentence_silence and pause tighten
     # proportionally further than length_scale.
     "energetic": {"length_scale": 0.94, "sentence_silence": 0.1, "pause": 0.2},
+    # The unhurried read a cinematic style needs. Above 1.0 slows Piper down,
+    # which is the opposite direction from "energetic" and the point: the
+    # paid narrator measures 247 words a minute on that preset, and a story
+    # built to withhold cannot be delivered at a newsreader's pace.
+    "documentary": {"length_scale": 1.10, "sentence_silence": 0.24,
+                    "pause": 0.40},
 }
 
 
@@ -139,23 +145,19 @@ class _Beat(BaseModel):
     # All optional with defaults, so a script written without a style
     # validates unchanged and every existing caller keeps working. A style
     # fills them in; the classic path leaves them empty and nothing reads them.
+    #
+    # Descriptions here are deliberately terse. The schema is sent with EVERY
+    # request, and the prompt already explains each field properly - the two
+    # together pushed a seven-beat request over Groq's free-tier limit of
+    # eight thousand tokens a minute and failed five renders in a row. A
+    # description is a reminder, not the instruction.
     visual_scale: str = Field(
-        default="",
-        description="How close in this shot sits on the topic's own ladder: "
-                    "object, surface, internal, micro, system, network, "
-                    "landscape, cosmic. The picture should travel outwards as "
-                    "the explanation deepens.")
+        default="", description="Rung on this topic's scale ladder.")
     visual_mode: str = Field(
-        default="",
-        description="literal (film the thing), conceptual (visualise an "
-                    "invisible process) or metaphorical (an image that stands "
-                    "for the idea). Choose conceptual when the subject cannot "
-                    "be filmed.")
+        default="", description="literal, conceptual or metaphorical.")
     emphasis: list[str] = Field(
         default_factory=list,
-        description="Up to three words from THIS narration that carry the "
-                    "meaning - a name, a number, the surprising word. They "
-                    "get caption emphasis. Copy them exactly as written.")
+        description="Up to 3 words from this narration, copied exactly.")
 
     def visual_queries(self) -> list[str]:
         queries = [self.visual_query, *self.visual_alternatives]
@@ -183,29 +185,20 @@ class _Script(BaseModel):
     beats: list[_Beat]
 
     # --- story-style fields ------------------------------------------------
+    # Terse for the same reason as the beat fields: the schema is sent on
+    # every request and the prompt already explains each of these.
     headline: str = Field(
-        default="",
-        description="Five to ten words held on screen for the whole video. "
-                    "States the curiosity promise. NOT a copy of the spoken "
-                    "hook - it frames the video, the hook opens it.")
+        default="", description="5-10 words held on screen all video.")
     retention_line: str = Field(
-        default="",
-        description="Optional short line at the bottom, e.g. 'the last part "
-                    "is the strangest'. Leave empty unless the story genuinely "
-                    "has something worth waiting for.")
+        default="", description="Optional short bottom line, or empty.")
     content_mode: str = Field(
         default="realistic",
-        description="realistic (every claim must be true), speculative "
-                    "(framed as possibility) or fictional (invented). Choose "
-                    "realistic unless the topic is explicitly imaginary.")
+        description="realistic, speculative or fictional.")
     visual_scales: list[str] = Field(
         default_factory=list,
-        description="The ladder THIS topic's pictures should climb, from "
-                    "closest to widest, five to seven rungs. Pick rungs that "
-                    "exist for this subject: bread has no cosmic scale.")
+        description="5-7 scale rungs for this topic, closest to widest.")
     hook_archetype: str = Field(
-        default="",
-        description="Which opening structure was used, from the list given.")
+        default="", description="Which opening structure was used.")
 
 
 def write_script(topic: str, beats: int, log=print, *, style=None,

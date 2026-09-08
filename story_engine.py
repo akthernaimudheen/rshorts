@@ -80,158 +80,120 @@ def build_prompt(topic: str, style: story_style.StyleProfile, beats: int,
                  content_mode: str = "realistic") -> str:
     """The brief for one story in one style."""
     low, high = style.words_per_beat
-    cap_low, cap_high = style.caption_words
     head_low, head_high = style.headline_words
-    return f"""You write short-form documentary stories that people watch to the end.
+    total = style.target_words()
+    per_beat = max(low, round(total / max(1, beats)))
+    return f"""You write short-form documentary stories people watch to the end.
 
 TOPIC: {topic}
 
 {content_rules(content_mode)}
 
-THE SHAPE. This is the whole job.
+LENGTH — check this before you answer.
 
-Not a hook and then facts. One continuous discovery, where each beat opens a
-question the next one partly answers while opening another. The viewer should
-always have something unresolved.
+The {beats} narration fields must total ABOUT {total} WORDS, roughly
+{per_beat} per beat. That is a {style.target_seconds:.0f}-second video and it
+is not negotiable: a script half this length produces a half-length video, and
+the first attempt at this brief came back at a third of the target. Count the
+words. Short punchy beats are right for RHYTHM, not for total length - vary
+them between {low} and {high} words, but the sum has to land near {total}.
+
+THE SHAPE — this is the whole job.
+
+One continuous discovery, not a hook and then facts. Each beat opens a
+question the next one partly answers while opening another:
 
     claim → question → partial answer → new question → deeper answer → turn
 
-The rule that matters most: A BEAT MUST NOT CLOSE THE GAP IT OPENED. If beat
-two explains the mechanism completely, the video ended at beat two and
-everything after it is padding. Give one layer at a time and let the next
-layer be stranger than the last.
+THE RULE THAT MATTERS MOST: A BEAT MUST NOT CLOSE THE GAP IT OPENED. If beat
+two explains the mechanism completely, the video ended at beat two. One layer
+at a time, each stranger than the last.
 
 Bad:  "X happens because A causes B, which activates C, producing D."
 Good: "At first nothing looks different. But underneath, something has
-       already changed." …then reveal what, one beat later.
+       already changed." …then reveal what, a beat later.
 
-WRITE EXACTLY {beats} BEATS, each doing this job:
+WRITE EXACTLY {beats} BEATS:
 
 {_beat_briefs(style, beats)}
 
-THE OPENING. Highest-priority sentence in the video.
-
-Pick the archetype that actually fits this topic. Do not force every subject
-into the same template:
+THE OPENING — highest-priority sentence in the video. Pick the archetype that
+fits this topic; do not force every subject into one template:
 
 {_archetype_menu(style)}
 
-Four to six seconds, roughly {low}-16 words. Simple, conversational,
-immediately understandable, slightly unsettling. Open a gap you do not close.
+Roughly {low}-16 words. Conversational, immediately understandable, slightly
+unsettling. Open a gap you do not close. Set `hook_archetype` to the one used.
 
-Never start with any of these: "today we", "in this video", "have you ever",
-"did you know", "let's explore", "scientists have discovered", "here are",
-"imagine if", "what if I told you". They announce a video instead of starting
-one.
+NEVER start with: "today we", "in this video", "have you ever", "did you
+know", "let's explore", "scientists have discovered", "here are", "imagine
+if", "what if I told you". They announce a video instead of starting one.
 
-Set `hook_archetype` to the name of the one you used.
+THE ENDING — pay off the hook plainly, then REFRAME it: the last line changes
+what the FIRST line meant. Short and quotable. Not a summary, not "that's how
+it works", not "thanks for watching".
 
-THE ENDING. Two jobs, in order.
+FOR A SPEAKING VOICE (a synthetic narrator; it cannot act or stress a word
+mid-sentence)
 
-1. Pay off the hook. Answer it plainly.
-2. Reframe it. The last line should change what the FIRST line meant, so the
-   viewer re-reads the opening in their head.
+- {low}-{high} words a beat, varied hard. A four-word sentence after a long
+  one lands; three medium ones in a row drone.
+- Important word at the END of its clause - the end carries emphasis for free.
+- Contractions. No "moreover", "furthermore", "thus" - wrong out loud.
+- Numbers as words: "twenty", not "20". No brackets or semicolons.
+- One rhetorical question in the script, beat one only.
 
-The final line is short, quotable, and connected to the opening. Not "and
-that's how it works", not a summary, not "thanks for watching".
-
-WRITING FOR A SPEAKING VOICE
-
-A synthetic narrator reads this aloud. It cannot act and cannot stress a word
-mid-sentence. Write so it does not have to.
-
-- Short clauses. {low}-{high} words per beat, and vary them hard: a four-word
-  sentence straight after a long one lands. Three medium sentences in a row
-  become a drone.
-- Put the important word at the END of its clause. The end of a phrase carries
-  emphasis for free; the middle carries none.
-- Contractions and spoken words. "moreover", "additionally", "furthermore",
-  "thus" sound wrong out loud.
-- Numbers and symbols as words: "twenty", not "20".
-- One rhetorical question in the whole script, in beat one only.
-- No stage directions, no beat numbers, no "meanwhile".
-
-`emphasis`: up to three words FROM THIS BEAT'S narration that carry its
-meaning - a name, a number, the surprising word. Copy them exactly as they
-appear. They get visual weight in the captions, so choose the words a viewer
-would need if the sound were off.
+`emphasis`: up to 3 words FROM THIS BEAT, copied exactly - the name, the
+number, the surprising word. The words a viewer would need with sound off.
 
 THE PICTURE
 
-`visual_scales` is the ladder this topic's images climb, closest to widest,
-five to seven rungs, using only rungs that exist for THIS subject. Bread has
-no cosmic scale; a planet has no molecular one worth showing. Examples:
-
+`visual_scales`: the ladder this topic's images climb, closest to widest, 5-7
+rungs that exist for THIS subject. Bread has no cosmic scale.
     a drug      molecule / bloodstream / tissue / brain / neuron / network
     a bridge    bolt / deck / span / structure / valley / weather system
-    sourdough   flour grain / dough surface / gas bubble / jar / bakery
+Per beat, `visual_scale` is its rung. Move outwards as the story deepens.
 
-Per beat, `visual_scale` names the rung this shot sits on. Move outwards as
-the story deepens - the last beats should look bigger than the first.
+`visual_mode`: literal (point a camera at it), conceptual (invisible process
+shown as scientific visualisation) or metaphorical (image standing in for the
+idea). Use conceptual when the subject cannot be filmed - then say so in the
+query: "3D neural network animation", "molecular visualisation", "microscopic
+footage". Libraries hold these, and they beat a literal shot of the wrong
+thing.
 
-`visual_mode` is how the shot works:
-    literal        you can point a camera at it
-    conceptual     an invisible process, shown as scientific visualisation
-    metaphorical   an image standing in for an idea
+VISUAL SEARCHES — where most scripts fail. Stock libraries index physical
+subjects. They have "rain window night"; they have nothing for "uncertainty",
+and such a query returns a blank card.
 
-Choose conceptual when the subject genuinely cannot be filmed. Then the query
-should say so: "3D neural network animation", "molecular visualisation",
-"data flow visualisation", "microscopic footage". Stock libraries do hold
-these, and they beat a literal shot that shows the wrong thing.
-
-VISUAL SEARCHES - where most scripts fail.
-
-Stock libraries index plain physical subjects. They have "rain window night".
-They have nothing for "uncertainty" or "the future of work"; a query naming an
-idea instead of an object returns nothing and the beat becomes a blank card.
-
-- Shape every query as SUBJECT + ACTION or SUBJECT + SETTING, two to five
-  words. Never the narration sentence itself.
-  Good: "hands kneading dough", "empty subway platform", "neural network
-  animation", "storm clouds timelapse".
-  Useless: "innovation", "feeling stuck", "the moment it changes".
-- No mood adjectives. "lonely" is not filmable; "man alone on bench" is.
-- Avoid text, logos, charts, screenshots, brands.
-- Prefer motion: timelapse, aerial, slow motion, macro, handheld.
-
-- `visual_alternatives` is a BROADENING LADDER, not synonyms:
-    visual_query    the precise shot you want
-    alternative 1   same idea, different subject or camera
-    alternative 2   a broad common subject that certainly exists
-  The last is the safety net.
-
-- `story_context` is one sentence naming the world the whole video lives in.
-  Every clip is judged against it.
-
-- `must_show_setting` is the world THIS beat must be in, checked separately
-  from the action. This is where plausible wrong answers get caught: "crowded
-  hallway" returns a busy airport, which is a crowded hallway and belongs in
-  no hospital story.
-
-- `forbidden_substitutions`: up to three plausible wrong answers a stock
-  library would return for YOUR query. Think what your words could innocently
-  mean elsewhere, and name those places.
-
-- `must_show_subject` and `must_show_action` state what has to be TRUE of the
-  footage, not what to search for. Fill them when the line depends on a
-  specific action; leave the action empty when any footage of the place would
-  genuinely do, because a requirement that does not matter rejects usable
-  clips.
-
-- Do not reuse a subject across beats. Repeated footage reads as a mistake.
+- SUBJECT + ACTION or SUBJECT + SETTING, 2-5 words. Never the narration
+  sentence. Good: "hands kneading dough", "empty subway platform".
+  Useless: "innovation", "feeling stuck".
+- No mood adjectives - "lonely" is not filmable, "man alone on bench" is.
+- No text, logos, charts, brands. Prefer motion: timelapse, aerial, macro.
+- Do not reuse a subject across beats.
+- `visual_alternatives` is a BROADENING ladder, not synonyms: the precise
+  shot, then the same idea differently, then a broad subject that certainly
+  exists (the safety net).
+- `story_context`: one sentence naming the world the whole video lives in.
+- `must_show_setting`: the world THIS beat must be in, checked separately from
+  the action. "Crowded hallway" returns a busy airport, which is a crowded
+  hallway and belongs in no hospital story.
+- `forbidden_substitutions`: up to 3 plausible wrong answers your query could
+  innocently return. Name those places.
+- `must_show_subject`/`must_show_action`: what must be TRUE of the footage,
+  not what to search. Leave the action empty when any footage of the place
+  would do - a requirement that does not matter rejects usable clips.
 
 ON SCREEN
 
-`headline`: {head_low}-{head_high} words, held for the whole video. It states
-the curiosity promise - what the viewer is here to find out. It is NOT the
-spoken hook repeated; the hook opens the story, the headline frames it.
-Two short lines' worth of words, no punctuation beyond a comma or an ellipsis.
+`headline`: {head_low}-{head_high} words held all video, stating the curiosity
+promise. NOT the spoken hook repeated - the hook opens the story, the headline
+frames it. No punctuation beyond a comma or ellipsis.
 
-`retention_line`: a short bottom line only if this story genuinely has
-something worth waiting for. Leave it empty otherwise - used on every video it
-stops meaning anything.
+`retention_line`: a short bottom line ONLY if this story has something worth
+waiting for. Empty otherwise; on every video it stops meaning anything.
 
-`title` is the file name a creator will see. Plain and descriptive.
+`title`: the file name a creator sees. Plain and descriptive.
 """
 
 

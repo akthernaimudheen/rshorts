@@ -23,12 +23,17 @@ so ``main.py`` sees one shape regardless of provider.
 """
 from __future__ import annotations
 
+import logging
+import re
+import time
 import json
 import os
 from typing import Optional, Tuple, Type
 
 import httpx
 from pydantic import BaseModel
+
+log = logging.getLogger("llm_backend")
 
 DEFAULT_MODEL = "llama3.1:8b"
 DEFAULT_TIMEOUT = 600.0  # local models on CPU are slow; a scoring batch can take minutes
@@ -99,14 +104,76 @@ def _is_format_rejection(resp: httpx.Response) -> bool:
         or "format" in body
 
 
+def _retry_after(resp) -> float:
+    """How long the server asked us to wait, in seconds.
+
+    Groq puts the answer in the error body ("try again in 16.34s") as well as
+    in the header, and the body is the one that is actually present on a
+    free-tier tokens-per-minute rejection.
+    """
+    header = (resp.headers or {}).get("Retry-After", "")
+    try:
+        if header:
+            return min(60.0, max(1.0, float(header)))
+    except (TypeError, ValueError):
+        pass
+    match = re.search(r"try again in ([\d.]+)\s*s", resp.text or "", re.I)
+    if match:
+        try:
+            return min(60.0, max(1.0, float(match.group(1)) + 0.5))
+        except ValueError:
+            pass
+    return 5.0
+
+
+def _post_with_backoff(client, url: str, body: dict):
+    """One request, retried while the provider says it is rate limited.
+
+    Free-tier Groq allows eight thousand tokens a minute across the whole
+    organisation, so a second job running at the same time is enough to be
+    refused - and the previous behaviour raised immediately, which failed the
+    render rather than waiting the sixteen seconds the server had just asked
+    for. Five cold-topic renders failed this way in a row.
+
+    Bounded, and deliberately narrow: 429 only, three waits, never more than a
+    minute each. 5xx is left alone - a server error surfaces exactly as it did
+    before, because "loading model" from a local Ollama and a rate limit from
+    a hosted provider are different problems with different right answers, and
+    the caller already handles the first.
+    """
+    attempts = max(1, _int_env("LLM_RATE_LIMIT_RETRIES", 3, 6))
+    for attempt in range(attempts + 1):
+        resp = client.post(url, json=body, headers=_headers())
+        if resp.status_code != 429 or attempt >= attempts:
+            return resp
+        delay = _retry_after(resp)
+        log.info("llm rate limited; waiting %.1fs then retrying (%d/%d)",
+                 delay, attempt + 1, attempts)
+        time.sleep(delay)
+    return resp
+
+
+def _int_env(name: str, default: int, maximum: int) -> int:
+    try:
+        value = int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+    return max(0, min(value, maximum))
+
+
 def generate_json(prompt: str, schema: Type[BaseModel], model: Optional[str] = None,
                   ) -> Tuple[dict, Optional[dict]]:
     """One chat completion that must come back as JSON matching ``schema``.
 
     Returns ``(parsed_dict, cost_analysis)`` in the exact shape
     ``main._run_gemini_stage`` returns, so the caller does not branch on the
-    provider. Raises on HTTP errors, empty bodies and schema violations; the
-    retry policy lives in the caller, same as for Gemini.
+    provider. Raises on HTTP errors, empty bodies and schema violations.
+
+    Rate limiting is handled HERE rather than by the caller, because it is a
+    property of the provider rather than of any particular request: free-tier
+    Groq allows eight thousand tokens a minute for the whole organisation, so
+    one other job running is enough to be refused. Every other retry decision
+    still belongs to the caller, same as for Gemini.
     """
     import gemini_worker  # local import: keeps this module free of the google SDK
 
@@ -122,7 +189,7 @@ def generate_json(prompt: str, schema: Type[BaseModel], model: Optional[str] = N
             body = {"model": model, "messages": messages, "temperature": 0.2, "stream": False}
             if fmt is not None:
                 body["response_format"] = fmt
-            resp = client.post(url, json=body, headers=_headers())
+            resp = _post_with_backoff(client, url, body)
             if fmt is not None and _is_format_rejection(resp):
                 # The server does not know this response_format flavour; the
                 # next loop iteration asks for a looser one.

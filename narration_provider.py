@@ -90,6 +90,14 @@ DELIVERY_SPEED = {
     "standard": 1.0,
     "calm": 0.95,
     "energetic": 1.08,
+    # Measured, not chosen: Aries reads a fixed passage at 247 words a minute
+    # on "energetic" and 208 on "calm", against the 148 of the documentary
+    # reference this pace is aiming at. 0.86 lands near 193, which is as close
+    # as this voice gets without the consonants starting to drag - the
+    # provider floor of 0.7 only reaches 179 and sounds laboured well before
+    # it. A style whose character is unhurried needs its own rate rather than
+    # a per-beat multiplier on a fast one.
+    "documentary": 0.86,
 }
 
 

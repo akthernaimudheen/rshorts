@@ -120,6 +120,83 @@ def test_server_errors_surface_with_status_and_url(local, monkeypatch):
     assert "503" in str(exc.value) and "loading model" in str(exc.value)
 
 
+# --- rate limiting --------------------------------------------------------
+#
+# Five cold-topic renders failed in a row on a free-tier tokens-per-minute
+# rejection: one other job was running, and the previous behaviour raised
+# immediately instead of waiting the sixteen seconds the server had just
+# asked for.
+
+def _rate_limited(body='{"error":{"message":"Rate limit reached. Please try '
+                       'again in 2.5s."}}'):
+    return httpx.Response(429, text=body)
+
+
+def test_a_rate_limited_request_is_retried(local, monkeypatch):
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        return _completion({"windows": []}) if calls["n"] > 1 else _rate_limited()
+
+    _serve(handler, monkeypatch)
+    monkeypatch.setattr(llm_backend.time, "sleep", lambda _s: None)
+    parsed, _cost = llm_backend.generate_json("prompt",
+                                              gemini_worker.ScoreResponse)
+    assert calls["n"] == 2
+    assert parsed["windows"] == []
+
+
+def test_the_wait_comes_from_what_the_server_said(local):
+    """Groq puts the answer in the body, not only the header - and the body is
+    what is present on a tokens-per-minute rejection."""
+    assert llm_backend._retry_after(_rate_limited()) == pytest.approx(3.0)
+    assert llm_backend._retry_after(
+        httpx.Response(429, headers={"Retry-After": "9"})) == 9.0
+    assert llm_backend._retry_after(httpx.Response(429, text="no")) == 5.0
+
+
+def test_the_wait_is_bounded(local):
+    assert llm_backend._retry_after(
+        httpx.Response(429, headers={"Retry-After": "9999"})) == 60.0
+
+
+def test_retries_give_up_rather_than_looping(local, monkeypatch):
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        return _rate_limited()
+
+    _serve(handler, monkeypatch)
+    monkeypatch.setattr(llm_backend.time, "sleep", lambda _s: None)
+    monkeypatch.setenv("LLM_RATE_LIMIT_RETRIES", "2")
+    with pytest.raises(RuntimeError):
+        llm_backend.generate_json("prompt", gemini_worker.ScoreResponse)
+    # Two waits plus the original, and then it raises rather than walking the
+    # response_format ladder: a rate limit is not the server rejecting a
+    # format, so asking again in a different shape would just spend three more
+    # requests against the limit that is already exhausted.
+    assert calls["n"] == 3
+
+
+def test_only_rate_limits_are_retried(local, monkeypatch):
+    """401 is a configuration problem; waiting only makes it slower. And a
+    5xx has its own handling in the caller, which this must not pre-empt."""
+    for status in (401, 503):
+        calls = {"n": 0}
+
+        def handler(request, _s=status):
+            calls["n"] += 1
+            return httpx.Response(_s, text="nope")
+
+        _serve(handler, monkeypatch)
+        monkeypatch.setattr(llm_backend.time, "sleep", lambda _s: None)
+        with pytest.raises(RuntimeError):
+            llm_backend.generate_json("prompt", gemini_worker.ScoreResponse)
+        assert calls["n"] == 1, status
+
+
 # --- main.py routing (needs the heavy deps; skipped on minimal CI) ------------
 
 def test_stage_routes_to_local_backend_and_retries_transient(local, monkeypatch):

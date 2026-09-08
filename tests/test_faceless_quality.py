@@ -129,12 +129,31 @@ def test_the_speed_up_stays_short_of_sounding_sped_up():
     assert fl.VOICE_DELIVERIES["energetic"]["length_scale"] >= 0.90
 
 
-def test_faceless_uses_the_energetic_delivery():
+def test_faceless_delivery_comes_from_the_style():
+    """This used to assert the hardcoded `delivery="energetic"`, which was
+    right when there was one way to narrate a faceless short and wrong the
+    moment there were two: that preset measures 247 words a minute on the paid
+    narrator, and a style whose character is deep and unhurried cannot be
+    delivered at it.
+
+    The guarantee the old test existed for is kept below - the classic style,
+    which is what every existing job uses, still narrates exactly as before.
+    """
     import inspect
 
     import faceless_service
+    import story_style
     source = inspect.getsource(faceless_service.run)
-    assert 'delivery="energetic"' in source
+    assert "delivery=style.delivery" in source
+    assert story_style.CLASSIC.delivery == "energetic"
+
+
+def test_the_classic_style_narrates_exactly_as_it_did():
+    import faceless_local
+    import story_style
+    assert story_style.get(None).delivery == "energetic"
+    assert faceless_local.VOICE_DELIVERIES["energetic"] == {
+        "length_scale": 0.94, "sentence_silence": 0.1, "pause": 0.2}
 
 
 def test_ranking_narration_is_not_changed_by_this():

@@ -373,3 +373,72 @@ def test_a_repeated_beat_scores_worse_than_one_that_advances():
 def test_scoring_never_raises_on_a_broken_script():
     assert story_quality.score(_Script(title="", hook="", beats=[]),
                                CURIOSITY).overall == 0.0
+
+
+# --------------------------------------------------------------------------- #
+# length, which the first real render got badly wrong
+# --------------------------------------------------------------------------- #
+
+def test_the_word_target_predicts_the_style_duration():
+    """The first cold-topic render came out at 22.5s against a 55-65s window,
+    because the script was sized from the reference reel's 148 words a minute
+    while the narrator actually delivers 193."""
+    words = CURIOSITY.target_words()
+    predicted = words / CURIOSITY.words_per_minute * 60 + CURIOSITY.pause_budget()
+    assert CURIOSITY.minimum_seconds <= predicted <= CURIOSITY.maximum_seconds
+
+
+def test_the_pause_budget_is_counted_as_real_seconds():
+    """Sizing a script as though the whole duration were talking overshoots by
+    several seconds on a seven-beat story."""
+    assert CURIOSITY.pause_budget() > 2.5
+    naive = CURIOSITY.target_seconds * CURIOSITY.words_per_minute / 60
+    assert CURIOSITY.target_words() < naive
+
+
+def test_the_brief_states_a_total_word_count():
+    """Per-beat ranges get read at the low end; the sum is what decides the
+    length of the video."""
+    prompt = story_engine.build_prompt("x", CURIOSITY, 7)
+    assert f"ABOUT {CURIOSITY.target_words()} WORDS" in prompt
+    assert "not negotiable" in prompt
+
+
+def test_a_short_script_is_flagged_for_a_retry():
+    short = _Script(title="t", hook="h", headline="a b c d e f",
+                    beats=[beat("four words only here"),
+                           beat("another short beat of six words"),
+                           beat("and a third one right here now")])
+    notes = story_engine.repair_notes(short, CURIOSITY)
+    assert any("of narration for a" in note for note in notes)
+
+
+def test_the_cinematic_style_does_not_use_the_fast_delivery():
+    """A style whose character is deep and unhurried cannot be delivered at
+    eight per cent above the narrator's natural speed."""
+    assert CURIOSITY.delivery == "documentary"
+    assert CLASSIC.delivery == "energetic"
+
+    import narration_provider
+    assert (narration_provider.DELIVERY_SPEED["documentary"] <
+            narration_provider.DELIVERY_SPEED["calm"] <
+            narration_provider.DELIVERY_SPEED["energetic"])
+
+
+def test_every_delivery_the_styles_name_actually_exists():
+    import faceless_local
+    import narration_provider
+    for style in story_style.STYLES.values():
+        assert style.delivery in faceless_local.VOICE_DELIVERIES, style.name
+        assert style.delivery in narration_provider.DELIVERY_SPEED, style.name
+
+
+def test_the_documentary_delivery_slows_piper_too():
+    """The paid provider and the local voice have to agree about what
+    'unhurried' means, or a development render sounds nothing like a live
+    one."""
+    import faceless_local
+    fast = faceless_local.VOICE_DELIVERIES["energetic"]
+    slow = faceless_local.VOICE_DELIVERIES["documentary"]
+    assert slow["length_scale"] > fast["length_scale"]
+    assert slow["pause"] > fast["pause"]
