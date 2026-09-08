@@ -67,7 +67,11 @@ def test_success_cache_and_no_extra_wallet_charge(setup):
     contexts, calls, root = setup
     context = contexts[0]
     result = tts.generate("Hello world", root / "one.wav", context)
-    assert result == {"provider": "deepgram", "model": "aura-2-thalia-en", "cached": False}
+    import deepgram_voices
+    # Asserted against the configured default rather than a literal, so
+    # moving the default voice is a product decision and not a test edit.
+    expected = deepgram_voices.model_for(deepgram_voices.default_voice())
+    assert result == {"provider": "deepgram", "model": expected, "cached": False}
     assert tts.generate("Hello world", root / "two.wav", context)["cached"]
     assert len(calls) == 1
     with context.session_factory() as session:

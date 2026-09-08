@@ -283,11 +283,64 @@ def _probe_duration(path: str) -> float:
         return 0.0
 
 
+_NARRATION_MESSAGES = {
+    "budget_exhausted": ("Narration is temporarily unavailable because this "
+                         "month's voice budget has been reached. Your credits "
+                         "have not been charged."),
+    "job_character_limit": ("This script is too long to narrate in one video. "
+                            "Try fewer or shorter beats."),
+    "character_limit": ("One of these lines is too long to narrate. Try "
+                        "shortening it."),
+    "voice_not_supported": ("That narrator is not available. Choose another "
+                            "voice and try again."),
+    "model_not_supported": ("The narration service is misconfigured. The "
+                            "operator has been notified."),
+    "not_configured": ("Narration is not available right now. Your credits "
+                       "have not been charged."),
+    "provider_cooldown": ("The narration service is busy. Please try again in "
+                          "a few minutes."),
+}
+
+
+def _narration_message(code: str) -> str:
+    """An actionable sentence, never a provider error string.
+
+    Provider messages leak endpoints and occasionally keys, and none of them
+    tell a creator what to do next.
+    """
+    return _NARRATION_MESSAGES.get(
+        code, "Narration could not be produced. Your credits have not been "
+              "charged. Please try again.")
+
+
+class NarrationRefused(RuntimeError):
+    """The chosen provider could not narrate and no substitute is permitted.
+
+    Carries a `code` so the API can turn it into an actionable message and the
+    worker can settle credits, rather than everything collapsing into one
+    opaque failure.
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
                 *, minimum_durations: list[float] | None = None,
                 delivery: str = "standard", narration_context=None,
-                narration_metadata: list | None = None):
-    """One WAV per beat, using Deepgram when allowed, then gated Piper fallback."""
+                narration_metadata: list | None = None,
+                provider_voice: str | None = None):
+    """One WAV per beat.
+
+    `provider_voice` is the paid narrator chosen for THIS job, snapshotted when
+    the job was created. `voice` remains the local Piper voice used for
+    development and private testing.
+
+    When VOICE_PROVIDER pins Deepgram, a provider failure raises rather than
+    falling back. A public beta that quietly substitutes a different narrator
+    has shipped a video the creator did not ask for and said nothing.
+    """
     import voice_config
     import narration_provider
     if delivery not in VOICE_DELIVERIES:
@@ -304,13 +357,24 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
             for i, beat in enumerate(beats):
                 details.append(narration_provider.generate(
                     beat.narration, os.path.join(out_dir, f"vo_{i:02d}.wav"),
-                    narration_context, delivery=delivery))
+                    narration_context, delivery=delivery,
+                    voice=provider_voice))
             deepgram_audio = bool(beats)
-        except Exception:
-            # Consistent voice across the video. A partial provider failure
-            # falls back for every beat; successful paid audio stays cached.
-            log("Deepgram unavailable or budget reached; using the permitted local voice.")
+        except Exception as exc:
             details = []
+            if narration_provider.provider_required():
+                # Pinned to this provider, so there is nothing to fall back to.
+                # Raising here is what makes the setting mean something: the
+                # alternative is a public job narrated by a different voice
+                # from the one the creator selected, with no indication.
+                code = getattr(exc, "args", ["provider_error"])
+                code = str(code[0]) if code else "provider_error"
+                raise NarrationRefused(
+                    code,
+                    _narration_message(code)) from None
+            # Not pinned: a partial provider failure falls back for every beat
+            # so the voice stays consistent across the video.
+            log("Deepgram unavailable or budget reached; using the permitted local voice.")
     if not deepgram_audio:
         refusal = voice_config.voice_refusal(voice)
         if refusal:

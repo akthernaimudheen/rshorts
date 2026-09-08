@@ -23,6 +23,7 @@ import wave
 from sqlalchemy import case, func, select, update
 
 from db import ProviderBudget, UsageOperation, as_aware, utcnow
+import deepgram_voices
 import usage_ledger as ledger
 
 
@@ -45,11 +46,37 @@ def _integer(name, default, maximum):
         return 0  # invalid budget fails closed
 
 
-def model():
-    value = os.environ.get("DEEPGRAM_TTS_MODEL", "aura-2-thalia-en").strip()
+def model(voice=None):
+    """The provider model for this job.
+
+    A voice arrives as a job parameter, so it arrives from a request. It is
+    resolved through the server-side catalogue rather than trusted: the id is
+    interpolated into a provider URL and billed per character, and an
+    unrecognised one is refused instead of passed through.
+
+    With no voice given this falls back to the operator's configured model,
+    which is what every job created before voice selection existed relies on.
+    """
+    if voice is not None:
+        resolved = deepgram_voices.model_for(voice)
+        if not resolved:
+            raise NarrationUnavailable("voice_not_supported")
+        return resolved
+    value = os.environ.get("DEEPGRAM_TTS_MODEL", "").strip() \
+        or deepgram_voices.model_for(deepgram_voices.default_voice())
     if not re.fullmatch(r"aura-2-[a-z0-9-]{1,80}", value):
         raise NarrationUnavailable("model_not_supported")
     return value
+
+
+def provider_required() -> bool:
+    """True when VOICE_PROVIDER pins this provider.
+
+    Then a Deepgram failure is a job failure. Quietly narrating in a local
+    voice instead would mean a public beta shipping a different narrator from
+    the one the creator chose, without saying so.
+    """
+    return os.environ.get("VOICE_PROVIDER", "auto").strip().lower() == "deepgram"
 
 
 # Pace per narration delivery. Piper honoured the delivery preset and this
@@ -92,7 +119,7 @@ def configured():
     if not os.environ.get("DEEPGRAM_API_KEY", "").strip():
         return False
     try:
-        model()
+        model()          # the operator default must at least resolve
         speed()
         expiry = os.environ.get("DEEPGRAM_DISABLE_AFTER", "").strip()
         if expiry and utcnow() >= as_aware(datetime.fromisoformat(expiry.replace("Z", "+00:00"))):
@@ -262,17 +289,18 @@ def _request(text, voice_model, speaking_speed, destination):
                                    0, provider_request_id=request_id)
 
 
-def generate(text, destination, context, delivery=None):
+def generate(text, destination, context, delivery=None, voice=None):
     """One bounded paid request or a private cache hit. Static errors only.
 
-    `delivery` selects the speaking rate. It participates in the cache key, so
-    changing the pace does not serve back audio recorded at the old one.
+    `delivery` selects the speaking rate and `voice` the narrator. Both reach
+    the cache key through the resolved model and speed, so switching either
+    cannot serve back audio recorded in the other.
     """
     if not configured() or context is None:
         raise NarrationUnavailable("not_configured")
     if not text.strip() or len(text) > _integer("DEEPGRAM_MAX_CHARS_REQUEST", 2000, 2000):
         raise NarrationUnavailable("character_limit")
-    voice_model, speaking_speed = model(), speed(delivery)
+    voice_model, speaking_speed = model(voice), speed(delivery)
     key = _key(text, voice_model, speaking_speed)
     root = _user_cache(context.user_id)
     root.mkdir(parents=True, mode=0o700, exist_ok=True)

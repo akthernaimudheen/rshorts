@@ -31,6 +31,7 @@ import shutil
 
 import entitlements
 import product_config
+import deepgram_voices
 import provider_config
 import voice_config
 import narration_provider
@@ -108,8 +109,14 @@ def describe_capability() -> dict:
 
     Surfaced to the client so the UI can be honest before the user spends a
     credit, rather than explaining afterwards."""
-    voices = voice_config.catalogue()
-    usable = [v for v in voices if v["available"]]
+    # The catalogue the creator picks from, which depends on who narrates.
+    # Showing Piper's bundled voices while the paid provider used a hidden
+    # server-wide model meant the selector described a voice the public beta
+    # never used.
+    paid = narration_provider.configured()
+    voices = voice_catalogue()
+    usable = voices if paid else [v for v in voice_config.catalogue()
+                                  if v["available"]]
     deepgram_ready = narration_provider.configured()
     script_ok = provider_config.feature_available("moment_selection")
 
@@ -127,7 +134,12 @@ def describe_capability() -> dict:
         # Present even when unusable, so the interface can say WHY rather
         # than showing an empty dropdown.
         "voices": voices,
-        "defaultVoice": voice_config.default_voice(),
+        "narrationProvider": "deepgram" if paid else "local",
+        # True when the provider is pinned, so the interface can say a failure
+        # will surface as an error instead of promising a silent fallback that
+        # will not happen.
+        "providerRequired": narration_provider.provider_required(),
+        "defaultVoice": default_voice(),
         "stockFootage": provider_config.feature_available("stock_footage"),
         # Recorded, not hidden: the tool runs in the private beta but its
         # voice is not cleared for commercial use.
@@ -139,12 +151,37 @@ def describe_capability() -> dict:
 
 
 def available_voices() -> list:
-    """Voices that may actually be used right now.
+    """The narrators a creator may actually choose.
 
-    Delegates to voice_config so exactly one module decides. A model file on
-    disk is necessary but not sufficient: possessing the weights is not
-    permission to use them."""
+    Which catalogue this is depends on who narrates. When the paid provider is
+    configured these are its voices; otherwise they are the locally permitted
+    ones. The interface used to show Piper's bundled voices while paid
+    narration silently used a server-wide model, so the selector described a
+    voice the public beta never used and the voice it did use was invisible.
+    """
+    if narration_provider.configured():
+        return [entry["id"] for entry in deepgram_voices.catalogue()]
     return voice_config.available_voices()
+
+
+def voice_catalogue() -> list:
+    """The full descriptions the interface renders."""
+    if narration_provider.configured():
+        return deepgram_voices.catalogue()
+    # Local testing only. The FULL catalogue, not just what is usable, so the
+    # interface can say why a voice is unavailable instead of showing an empty
+    # dropdown - being told to set PIPER_ENABLED is actionable, "no voices" is
+    # not. Marked so a private test voice is never presented as a product
+    # choice.
+    return [{**entry, "localTestOnly": True,
+             "default": entry["id"] == voice_config.default_voice()}
+            for entry in voice_config.catalogue()]
+
+
+def default_voice() -> str:
+    if narration_provider.configured():
+        return deepgram_voices.default_voice()
+    return voice_config.default_voice()
 
 
 def validate_request(*, topic: str, beats, voice: str) -> dict:
@@ -157,9 +194,27 @@ def validate_request(*, topic: str, beats, voice: str) -> dict:
         raise FacelessError(
             "Script generation is unavailable right now. Please try later.")
 
-    # The voice gate carries its own reason, so a tester is told to set
-    # PIPER_ENABLED rather than just "unavailable". In production with an
-    # unverified voice this refuses regardless of any other setting.
+    if narration_provider.configured():
+        # Paid narration: the voice is a key from the server-side catalogue,
+        # never a provider model id from the request.
+        chosen = deepgram_voices.normalise(voice) or \
+            (deepgram_voices.default_voice() if not voice else None)
+        if chosen is None:
+            raise FacelessError(
+                "Choose one of: "
+                + ", ".join(entry["label"]
+                            for entry in deepgram_voices.catalogue()) + ".")
+        return {"topic": clean_topic(topic), "beats": clamp_beats(beats),
+                # Snapshotted at creation. A later change to the default must
+                # not silently re-voice a job already sitting in the queue.
+                "providerVoice": chosen,
+                "providerVoiceModel": deepgram_voices.model_for(chosen),
+                "voice": voice_config.default_voice()}
+
+    # Local voice path, for development and private testing. The gate carries
+    # its own reason, so a tester is told to set PIPER_ENABLED rather than
+    # just "unavailable", and production refuses an unverified voice
+    # regardless of any other setting.
     refusal = narration_provider.narration_refusal(voice)
     if refusal:
         raise FacelessError(refusal)
@@ -185,6 +240,12 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     topic = params.get("topic") or ""
     beats = clamp_beats(params.get("beats"))
     voice = params.get("voice") or "amy"
+    # The paid narrator snapshotted when the job was created. Absent on jobs
+    # made before voice selection existed, which then narrate on the operator
+    # default exactly as they did before - the point of reading it from params
+    # rather than resolving it here is that a queued job keeps the voice its
+    # creator chose even if the default moves underneath it.
+    provider_voice = params.get("providerVoice")
 
     import faceless_local
 
@@ -209,6 +270,7 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
             sessionmaker(bind=db.get_bind(), expire_on_commit=False))
     vo_wav, durations = faceless_local.synth_voice(
         script.beats, voice, workdir, log=_relay(stage),
+        provider_voice=provider_voice,
         # Faceless shorts read flat on the default preset - a level pace with
         # long gaps. Scoped to this tool: ranking videos and the clip
         # generator are unaffected.
@@ -257,7 +319,19 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         "duration": sum(durations),
         "meta": {"title": script.title, "hook": script.hook,
                  "topic": topic, "beats": len(script.beats),
-                 "narrated": True, "voice": voice,
+                 "narrated": True,
+                 # What the creator picked, and what actually spoke. They are
+                 # the same unless something fell back, and a viewer of the
+                 # export should be able to tell.
+                 "voice": _spoken_voice_label(narration, provider_voice, voice),
+                 "selectedVoice": provider_voice or voice,
+                 "selectedVoiceLabel": (
+                     deepgram_voices.label_for(provider_voice)
+                     if provider_voice else voice),
+                 "narrationProvider": (
+                     "deepgram" if narration and all(
+                         item.get("provider") == "deepgram" for item in narration)
+                     else "local"),
                  "voiceCommercialStatus": ("provider_terms" if narration and
                      all(item["provider"] == "deepgram" for item in narration)
                      else voice_config.VOICES[voice]["commercial_status"]),
@@ -279,6 +353,20 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
                       "explanation": entry.get("reviewReason")}
                      for entry in unresolved]},
     }]
+
+
+def _spoken_voice_label(narration, provider_voice, local_voice) -> str:
+    """The voice that actually produced the audio.
+
+    Reported from the narration receipts rather than from what was requested,
+    because those are different facts and only one of them is what the
+    listener hears.
+    """
+    if narration and all(item.get("provider") == "deepgram"
+                         for item in narration):
+        return deepgram_voices.label_for(provider_voice) if provider_voice \
+            else str((narration[0] or {}).get("model") or "provider default")
+    return local_voice
 
 
 def _relay(stage):

@@ -400,7 +400,12 @@ function ClipCard({ clip }) {
         {clip.expiresAt && (
           <p className="clip-card__expiry"><Clock3 size={12} /> Kept until {formatDate(clip.expiresAt)}</p>
         )}
-        {clip.voiceCommercialStatus === 'unverified' && <p className="clip-card__expiry">Amy narration · Private test export · Commercial use unverified</p>}
+        {/* Reported from the export's own record of what spoke, not from
+            what was requested - those differ whenever something fell back. */}
+        {clip.narrationProvider === 'deepgram' && clip.voice && (
+          <p className="clip-card__expiry">Narrated by {clip.voice}</p>)}
+        {clip.voiceCommercialStatus === 'unverified' && clip.narrationProvider !== 'deepgram' && (
+          <p className="clip-card__expiry">Local test narration · Commercial use unverified</p>)}
         <QualityReview review={clip.qualityReview} clipId={clip.id} />
         {clip.narration?.some((item) => item.provider === 'deepgram') && <p className="clip-card__expiry">AI-generated narration · Deepgram · Provider terms apply</p>}
         {clip.attribution?.length > 0 && (

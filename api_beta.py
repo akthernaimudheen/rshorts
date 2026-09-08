@@ -250,6 +250,11 @@ def _clip_json(clip: Asset):
         "qualityReview": meta.get("qualityReview"),
         "narrated": bool(meta.get("narrated")),
         "voiceCommercialStatus": meta.get("voiceCommercialStatus"),
+        # What actually narrated this export, so a review screen shows the
+        # voice the listener hears rather than the one that was requested.
+        "voice": meta.get("voice"),
+        "selectedVoiceLabel": meta.get("selectedVoiceLabel"),
+        "narrationProvider": meta.get("narrationProvider"),
         "narration": meta.get("narration") or [],
         "attribution": meta.get("attribution") or [],
         "expiresAt": (as_aware(clip.expires_at).isoformat()

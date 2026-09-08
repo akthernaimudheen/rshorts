@@ -13,7 +13,9 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
   const attempt = useRef(null);
   const narration = faceless ? capability : capability?.narration;
   const voices = narration?.voices || [];
-  const chosen = voice || narration?.defaultVoice || 'amy';
+  // No hardcoded fallback id. 'amy' is a private local test voice and
+  // must never be the default a public creator lands on.
+  const chosen = voice || narration?.defaultVoice || voices[0]?.id || '';
   const selected = voices.find((item) => item.id === chosen);
   const usesVoice = faceless;
   const deepgram = faceless && capability?.premiumNarrationIncluded;
@@ -91,18 +93,28 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
             )}
             {usesVoice && (
               <label className="creation-field">
-                <span>{deepgram ? 'Local fallback voice' : 'Narration voice'}</span>
+                <span>Narration voice</span>
                 <select value={chosen} onChange={(event) => setVoice(event.target.value)} disabled={busy}>
-                  {voices.length ? voices.map((item) => <option key={item.id} value={item.id} disabled={!deepgram && !item.available}>{item.label}</option>)
-                    : <option value="amy">Amy · Private test voice</option>}
+                  {voices.map((item) => <option key={item.id} value={item.id} disabled={!deepgram && item.available === false}>
+                    {item.label}{item.localTestOnly ? ' · local test only' : ''}</option>)}
                 </select>
               </label>
             )}
           </div>
-          {deepgram && <p className="creation-hint">Deepgram AI narration is included within the studio’s usage budget. If it is unavailable, we use your permitted local fallback. Check the export for the voice used.</p>}
-          {usesVoice && <p className="creation-hint">Amy is commercially unverified. Exports that use Amy are for private testing, not a cleared commercial release.{' '}
-            {selected?.modelCard && <a href={selected.modelCard} target="_blank" rel="noreferrer">Read the model card ↗</a>}
+          {deepgram && <p className="creation-hint">
+            {selected?.description ? `${selected.label}: ${selected.description} ` : ''}
+            Narration is included in your credits.
+            {capability?.providerRequired
+              ? ' If narration is unavailable we will tell you and your credits will not be charged.'
+              : ' Check the export for the voice used.'}
           </p>}
+          {/* Only when a local test voice is genuinely the narrator. On the
+              public Deepgram flow this warning was describing a voice that
+              never speaks, which is its own kind of misinformation. */}
+          {usesVoice && !deepgram && selected?.localTestOnly !== false && selected?.modelCard && (
+            <p className="creation-hint">This is a private test voice with unverified commercial status. Exports using it are for testing, not a cleared release.{' '}
+              <a href={selected.modelCard} target="_blank" rel="noreferrer">Read the model card ↗</a>
+            </p>)}
           <label className="rights-check">
             <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} disabled={busy} required />
             <span>{faceless ? 'I understand this is a private voice test.' : 'I own these videos or have permission to process them.'}</span>
@@ -122,7 +134,11 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
           {faceless && <div className="caption-sample" aria-label="Caption style: fixed text with colour highlighting"><div className="caption-sample__scene"><span>See the world<br /><em>a little differently.</em></span></div><span>Clean captions</span><small>Fixed text · Colour highlight · No bounce</small></div>}
           <ul className="output-features">
             <li>{faceless ? 'Write the script' : 'Read and rank your sources'}</li>
-            <li>{usesVoice ? deepgram ? 'Generate Deepgram narration, with a local fallback' : 'Record Amy’s narration' : 'Use the source audio'}</li>
+            <li>{usesVoice
+              ? deepgram
+                ? `Narrate with ${selected?.label || 'the selected voice'}`
+                : 'Record the local test narration'
+              : 'Use the source audio'}</li>
             <li>Assemble scenes and captions</li>
             <li>Render a private MP4</li>
           </ul>
