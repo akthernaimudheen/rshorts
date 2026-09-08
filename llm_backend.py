@@ -111,18 +111,22 @@ def _retry_after(resp) -> float:
     in the header, and the body is the one that is actually present on a
     free-tier tokens-per-minute rejection.
     """
-    header = (resp.headers or {}).get("Retry-After", "")
-    try:
-        if header:
-            return min(60.0, max(1.0, float(header)))
-    except (TypeError, ValueError):
-        pass
+    # The BODY first, because it is the precise one. Groq's header is a coarse
+    # "60" on a tokens-per-minute rejection while the body says "try again in
+    # 10.18s" - obeying the header turns a ten-second wait into a minute, and
+    # three of those is most of a render's budget spent doing nothing.
     match = re.search(r"try again in ([\d.]+)\s*s", resp.text or "", re.I)
     if match:
         try:
             return min(60.0, max(1.0, float(match.group(1)) + 0.5))
         except ValueError:
             pass
+    header = (resp.headers or {}).get("Retry-After", "")
+    try:
+        if header:
+            return min(60.0, max(1.0, float(header)))
+    except (TypeError, ValueError):
+        pass
     return 5.0
 
 
@@ -162,6 +166,7 @@ def _int_env(name: str, default: int, maximum: int) -> int:
 
 
 def generate_json(prompt: str, schema: Type[BaseModel], model: Optional[str] = None,
+                  max_output_tokens: Optional[int] = None,
                   ) -> Tuple[dict, Optional[dict]]:
     """One chat completion that must come back as JSON matching ``schema``.
 
@@ -187,6 +192,14 @@ def generate_json(prompt: str, schema: Type[BaseModel], model: Optional[str] = N
     with _client() as client:
         for fmt in _response_formats(schema):
             body = {"model": model, "messages": messages, "temperature": 0.2, "stream": False}
+            if max_output_tokens:
+                # A rate limiter charges for what a request RESERVES, not what
+                # it uses. Without a cap Groq assumes the model's maximum, so
+                # a 1,700-token prompt was counted as 6,066 against an 8,000
+                # per minute allowance and could not fit alongside anything
+                # else. Naming a realistic ceiling is the difference between
+                # one request a minute and four.
+                body["max_tokens"] = int(max_output_tokens)
             if fmt is not None:
                 body["response_format"] = fmt
             resp = _post_with_backoff(client, url, body)

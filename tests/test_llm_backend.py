@@ -148,12 +148,46 @@ def test_a_rate_limited_request_is_retried(local, monkeypatch):
 
 
 def test_the_wait_comes_from_what_the_server_said(local):
-    """Groq puts the answer in the body, not only the header - and the body is
-    what is present on a tokens-per-minute rejection."""
+    """The body wins over the header. Groq sends a coarse "60" in the header
+    while the body says "try again in 10.18s"; obeying the header turns a
+    ten-second wait into a minute, and three of those is most of a render's
+    time spent doing nothing."""
     assert llm_backend._retry_after(_rate_limited()) == pytest.approx(3.0)
+    precise = httpx.Response(429, headers={"Retry-After": "60"},
+                             text="Please try again in 4.0s")
+    assert llm_backend._retry_after(precise) == pytest.approx(4.5)
     assert llm_backend._retry_after(
         httpx.Response(429, headers={"Retry-After": "9"})) == 9.0
     assert llm_backend._retry_after(httpx.Response(429, text="no")) == 5.0
+
+
+def test_an_output_ceiling_is_sent_when_asked_for(local, monkeypatch):
+    """A rate limiter charges for what a request RESERVES, not what it uses.
+    Unspecified, a 1,700-token prompt was counted as 6,066 against an
+    8,000-per-minute allowance and could not run alongside anything else."""
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return _completion({"windows": []})
+
+    _serve(handler, monkeypatch)
+    llm_backend.generate_json("p", gemini_worker.ScoreResponse,
+                              max_output_tokens=2500)
+    assert seen["body"]["max_tokens"] == 2500
+
+
+def test_no_ceiling_is_sent_by_default(local, monkeypatch):
+    """Every existing caller must send exactly the request it always did."""
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return _completion({"windows": []})
+
+    _serve(handler, monkeypatch)
+    llm_backend.generate_json("p", gemini_worker.ScoreResponse)
+    assert "max_tokens" not in seen["body"]
 
 
 def test_the_wait_is_bounded(local):

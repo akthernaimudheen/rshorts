@@ -345,9 +345,17 @@ def _write_styled(topic: str, beats: int, style, content_mode: str,
         f"~{style.target_seconds:.0f}s")
     prompt = story_engine.build_prompt(topic, style, beats, content_mode)
 
+    # Roughly 150 tokens of JSON per beat plus the script-level fields, with
+    # headroom. Named rather than left to the provider's default because a
+    # rate limiter charges for what a request reserves: unspecified, a
+    # seven-beat script was counted at 6,066 tokens against an 8,000 per
+    # minute allowance and could not run alongside anything else.
+    ceiling = 700 + 260 * max(1, beats)
+
     script, notes = None, []
     for attempt in range(2):
-        data, _cost = llm_backend.generate_json(prompt, _Script)
+        data, _cost = llm_backend.generate_json(prompt, _Script,
+                                                max_output_tokens=ceiling)
         candidate = _Script.model_validate(data)
         candidate.beats = candidate.beats[:beats]
         notes = story_engine.repair_notes(candidate, style)
