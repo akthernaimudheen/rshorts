@@ -73,31 +73,6 @@ VOICE_DELIVERIES = {
     # the words themselves, so sentence_silence and pause tighten
     # proportionally further than length_scale.
     "energetic": {"length_scale": 0.94, "sentence_silence": 0.1, "pause": 0.2},
-    # Someone telling you something they just found out, not a narrator.
-    #
-    # noise_w is the phoneme-width noise, and it is the only control this
-    # voice has that touches RHYTHM rather than speed. At the 0.8 default
-    # every syllable takes almost exactly as long as the last, which is most
-    # of what makes a synthetic read sound mechanical; 1.1 lets syllable
-    # lengths wander the way a person's do. Past about 1.3 it stops sounding
-    # relaxed and starts sounding drunk.
-    #
-    # Slightly slower than "energetic" on purpose. Conversational is not
-    # fast - a friend telling you something startling slows down on the part
-    # that startled them, and the per-beat pacing below is what does that.
-    "conversational": {"length_scale": 0.97, "sentence_silence": 0.14,
-                       "pause": 0.22, "noise_w": 1.1, "noise_scale": 0.7},
-}
-
-# How much a beat's own pacing may bend the delivery. A reveal is stretched
-# and given room before it; a setup is taken briskly. Bounded tightly because
-# the effect should read as someone thinking, not as a speed change.
-BEAT_PACING = {
-    "setup": {"length_scale": -0.04, "lead_pause": 0.0},
-    "normal": {"length_scale": 0.0, "lead_pause": 0.0},
-    # The pause lands BEFORE the reveal, which is where a person hesitates.
-    "reveal": {"length_scale": 0.06, "lead_pause": 0.35},
-    "aside": {"length_scale": -0.02, "lead_pause": 0.12},
 }
 
 
@@ -138,12 +113,6 @@ class _Beat(BaseModel):
         description="What must be happening on screen, e.g. 'the doctor "
                     "examining the patient'. Leave empty when the beat needs "
                     "only a mood or a place rather than a specific action.")
-    pace: str = Field(
-        default="normal",
-        description="How this line is said: 'setup' for brisk scene-setting, "
-                    "'reveal' for the line that lands the surprise (taken "
-                    "slower, with a beat of silence before it), 'aside' for a "
-                    "dry remark, 'normal' otherwise. At most one reveal.")
     must_show_setting: str = Field(
         default="",
         description="The world the footage has to be in, e.g. 'a hospital or "
@@ -213,63 +182,25 @@ STORY SHAPE
 - No "like and subscribe", no "let me know in the comments", no summary of
   what the viewer just watched.
 
-HOW IT HAS TO SOUND
+WRITING FOR A SPEAKING VOICE
 
-Someone telling a friend something they just found out and cannot quite
-believe. Not a narrator. Not a documentary. Not "here is an interesting fact".
-Closer to "wait - they did WHAT?"
+A synthetic narrator reads this aloud. It cannot act, and it cannot stress a
+word in the middle of a sentence. Write so it does not have to.
 
-The voice reading this cannot act. It has no pitch control and cannot lean on
-a word. Every bit of personality has to be built into the WORDS and the
-PUNCTUATION, because that is all it can follow. So write the performance in.
-
-- Start mid-thought. The first line should feel like it interrupted you, not
-  like it was introduced. No "did you know", no "in this video", no throat
-  clearing. The first three seconds decide whether anyone stays.
-
-- Break the rhythm deliberately. Sentences that all run twelve to twenty words
-  turn into a drone no matter how good they are. Put a three-word sentence
-  after a long one. Then a fragment. Like this. It is the single biggest thing
-  separating a person from a machine.
-
-- Use fragments. Real speech is full of them. "Not the sickest one." "Every
-  single time." A grammatically complete sentence every time is what an
-  audiobook sounds like.
-
-- Punctuation is timing, and it is the only timing control there is. A comma
-  is a short breath. A full stop is a real stop. An ellipsis is a hesitation -
-  put one exactly where a person would pause to think, usually right before
-  the surprising part. Use dashes for the sudden swerve. Do not scatter them;
-  one or two per script, where they mean something.
-
-- Contractions always: it's, they're, doesn't, that's, you'd. Written-register
-  connectives - moreover, additionally, furthermore, thus, therefore - are
-  instantly wrong out loud.
-
-- Let a reaction show. Curiosity, disbelief, a dry aside. Not exclamation
-  marks and not enthusiasm - the dryness is what sells it. "Which is exactly
-  as reassuring as it sounds."
-
-- Put the word that matters at the END of its clause. The end of a phrase
-  carries weight for free; the middle carries none, and the voice cannot add
-  any.
-
-- Do not sustain high energy. A line that is all urgency has nowhere to go.
-  Let it drop, then pick back up.
-
-- Numbers and symbols as words: "twenty", not "20"; "per cent", not "%". No
-  abbreviations, no parentheses, no semicolons, nothing anyone would have to
+- Short clauses. A sentence needing a breath in the middle will not get one.
+- Vary the length on purpose. Three medium sentences in a row flatten into a
+  drone. A four-word sentence straight after a long one lands hard.
+- Put the important word at the END of its clause. The end of a phrase carries
+  emphasis for free; the middle carries none.
+- Contractions and spoken words: "it's", "doesn't", "they'll". Written-register
+  connectives - "moreover", "additionally", "furthermore", "thus" - sound wrong
+  out loud.
+- Write numbers and symbols as words: "twenty", not "20"; "per cent", not "%".
+  No abbreviations, no parentheses, no semicolons, nothing you would have to
   spell out.
+- One rhetorical question per script, in beat 1 only. A second one nags.
 
-- One rhetorical question in the whole script, in beat 1. A second one nags.
-
-- Each narration is 1-2 sentences, roughly 12-28 words, but vary it - a beat
-  of six words is allowed and often better.
-
-- Set `pace` on each beat. Mostly "normal"; "setup" for brisk scene-setting,
-  "aside" for a dry remark, and EXACTLY ONE "reveal" - the line that lands the
-  surprise. The reveal is taken slower with a beat of silence before it, so
-  choose it deliberately rather than marking the last line by default.
+- Each narration is 1-2 sentences, ~12-28 words.
 
 VISUAL SEARCHES - this is where most scripts fail, so read carefully.
 
@@ -393,19 +324,8 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
         if not deepgram_audio:
             cmd = [voice_config.executable(), "-m", model, "--config", config, "-f", wav]
             if delivery != "standard":
-                # Per-beat pacing on top of the preset. A reveal is stretched,
-                # a setup is taken briskly, so the video does not arrive at
-                # every sentence at the same speed - which is the single most
-                # mechanical thing about a synthetic read.
-                bend = BEAT_PACING.get(getattr(beat, "pace", "normal") or "normal",
-                                       BEAT_PACING["normal"])
-                length = round(settings["length_scale"] + bend["length_scale"], 3)
-                cmd += ["--length-scale", str(length),
+                cmd += ["--length-scale", str(settings["length_scale"]),
                         "--sentence-silence", str(settings["sentence_silence"])]
-                if settings.get("noise_w") is not None:
-                    cmd += ["--noise-w-scale", str(settings["noise_w"])]
-                if settings.get("noise_scale") is not None:
-                    cmd += ["--noise-scale", str(settings["noise_scale"])]
             if use_cuda:
                 cmd.append("--cuda")
             proc = subprocess.run(cmd, input=beat.narration, text=True,
@@ -420,17 +340,9 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
         pad = os.path.join(out_dir, f"vo_{i:02d}_p.wav")
         minimum = minimum_durations[i] if minimum_durations is not None else 0
         padding = max(settings["pause"], minimum - spoken_duration)
-        # Silence in FRONT of a reveal. Trailing padding cannot create a
-        # hesitation - it lands after the surprising thing has already been
-        # said, which is a gap rather than a beat of suspense.
-        lead = 0.0
-        if delivery != "standard" and i > 0:
-            lead = BEAT_PACING.get(getattr(beat, "pace", "normal") or "normal",
-                                   BEAT_PACING["normal"])["lead_pause"]
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", wav,
-             "-af", (f"adelay={int(lead * 1000)}|{int(lead * 1000)},"
-                     if lead > 0 else "") + f"apad=pad_dur={padding:.4f}",
+             "-af", f"apad=pad_dur={padding:.4f}",
              "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", pad], check=True,
             timeout=120)
         wavs.append(pad)

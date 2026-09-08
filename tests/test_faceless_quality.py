@@ -92,12 +92,12 @@ def test_the_speed_up_stays_short_of_sounding_sped_up():
     assert fl.VOICE_DELIVERIES["energetic"]["length_scale"] >= 0.90
 
 
-def test_faceless_uses_the_conversational_delivery():
+def test_faceless_uses_the_energetic_delivery():
     import inspect
 
     import faceless_service
     source = inspect.getsource(faceless_service.run)
-    assert 'delivery="conversational"' in source
+    assert 'delivery="energetic"' in source
 
 
 def test_ranking_narration_is_not_changed_by_this():
@@ -137,7 +137,7 @@ def test_the_prompt_writes_for_a_voice_not_a_page():
     prompt = _prompt()
     assert "END of its clause" in prompt
     assert "contractions" in prompt.lower()
-    assert "Break the rhythm" in prompt
+    assert "Vary the length" in prompt
 
 
 def test_the_prompt_bans_constructs_a_narrator_mangles():
@@ -240,88 +240,3 @@ def test_assembly_gets_the_beat_durations_for_caption_timing():
     source = inspect.getsource(fl.assemble)
     for call in [line for line in source.splitlines() if "_finish_assembly" in line]:
         assert "durations" in call or call.strip().endswith(",")
-
-
-# --------------------------------------------------------------------------- #
-# conversational delivery
-# --------------------------------------------------------------------------- #
-
-def test_the_conversational_preset_varies_cadence():
-    """noise_w is the only control this voice has that touches RHYTHM rather
-    than speed. At the default every syllable takes almost exactly as long as
-    the last, which is most of what makes a synthetic read mechanical."""
-    import faceless_local as fl
-    preset = fl.VOICE_DELIVERIES["conversational"]
-    assert preset["noise_w"] > 0.8, "cadence is still metronomic"
-    assert preset["noise_w"] <= 1.3, "past this it stops sounding relaxed"
-
-
-def test_conversational_is_not_simply_faster():
-    """A friend telling you something startling slows down on the part that
-    startled them. Conversational is a rhythm, not a speed."""
-    import faceless_local as fl
-    assert fl.VOICE_DELIVERIES["conversational"]["length_scale"] >         fl.VOICE_DELIVERIES["energetic"]["length_scale"]
-
-
-def test_a_reveal_is_slower_than_a_setup():
-    import faceless_local as fl
-    assert fl.BEAT_PACING["reveal"]["length_scale"] >         fl.BEAT_PACING["setup"]["length_scale"]
-
-
-def test_the_hesitation_lands_before_the_reveal_not_after():
-    """Trailing padding cannot create suspense - it arrives after the
-    surprising thing has already been said."""
-    import faceless_local as fl
-    assert fl.BEAT_PACING["reveal"]["lead_pause"] > 0
-    assert fl.BEAT_PACING["setup"]["lead_pause"] == 0
-
-
-def test_pacing_adjustments_stay_subtle():
-    """The effect should read as someone thinking, not as a speed change."""
-    import faceless_local as fl
-    for name, bend in fl.BEAT_PACING.items():
-        assert abs(bend["length_scale"]) <= 0.1, name
-        assert bend["lead_pause"] <= 0.5, name
-
-
-def test_a_beat_declares_its_own_pace():
-    import faceless_local as fl
-    assert "pace" in fl._Beat.model_fields
-    assert fl._Beat.model_fields["pace"].default == "normal"
-
-
-def test_an_unknown_pace_falls_back_to_normal():
-    import faceless_local as fl
-    assert fl.BEAT_PACING.get("nonsense", fl.BEAT_PACING["normal"]) ==         fl.BEAT_PACING["normal"]
-
-
-def _spoken_prompt():
-    import inspect
-
-    import faceless_local
-    return inspect.getsource(faceless_local.write_script)
-
-
-def test_the_prompt_asks_for_broken_rhythm():
-    """Uniform sentence length is the single biggest tell, and no voice
-    setting can fix it after the fact."""
-    prompt = _spoken_prompt()
-    assert "Break the rhythm" in prompt
-    assert "fragment" in prompt.lower()
-
-
-def test_the_prompt_treats_punctuation_as_timing():
-    """It is the only timing control the voice actually follows."""
-    prompt = _spoken_prompt()
-    assert "Punctuation is timing" in prompt
-    assert "ellipsis" in prompt.lower()
-
-
-def test_the_prompt_rejects_narrator_register():
-    prompt = _spoken_prompt().lower()
-    for phrase in ("did you know", "documentary", "audiobook"):
-        assert phrase in prompt
-
-
-def test_the_prompt_requires_exactly_one_reveal():
-    assert "EXACTLY ONE" in _spoken_prompt()
