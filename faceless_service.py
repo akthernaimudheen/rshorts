@@ -36,6 +36,7 @@ import provider_config
 import voice_config
 import narration_provider
 import job_errors
+import job_budget
 import storage
 from db import JobKind
 
@@ -194,11 +195,18 @@ def validate_request(*, topic: str, beats, voice: str) -> dict:
         raise FacelessError(
             "Script generation is unavailable right now. Please try later.")
 
+    # An omitted voice means "whatever this server narrates with", resolved
+    # here rather than by whichever caller happens to be asking. The API's
+    # request model used to default it to a LOCAL voice name, which is never a
+    # valid answer once the paid provider is configured - so a request that
+    # simply left the field out was rejected with "Choose one of: Aries,
+    # Thalia, …", while the dashboard worked because it always sends one.
+    voice = (voice or "").strip() or default_voice()
+
     if narration_provider.configured():
         # Paid narration: the voice is a key from the server-side catalogue,
         # never a provider model id from the request.
-        chosen = deepgram_voices.normalise(voice) or \
-            (deepgram_voices.default_voice() if not voice else None)
+        chosen = deepgram_voices.normalise(voice)
         if chosen is None:
             raise FacelessError(
                 "Choose one of: "
@@ -280,13 +288,22 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         check_cancelled()
 
     stage("reframing")            # visuals
+    # One ceiling for the whole render. Every limit before this was per shot,
+    # and per-shot limits compose into no limit at all: the first production
+    # job with verification on could legitimately make forty-eight vision
+    # calls with every individual bound respected. Reaching the ceiling stops
+    # INSPECTION, not the render - the remaining scenes ship honestly
+    # unverified, because failing a job over a ceiling would throw away
+    # everything already paid for.
+    budget = job_budget.JobBudget.from_env()
     shots = faceless_local.fetch_broll(
         script.beats, durations, workdir, log=_relay(stage), shots=True,
         # The world the story lives in. Every clip is judged on whether it
         # BELONGS here, not only on whether it matches the words: a busy
         # airport is a genuine "crowded hallway" and has no place in a
         # hospital story.
-        context=getattr(script, "story_context", "") or "")
+        context=getattr(script, "story_context", "") or "",
+        budget=budget)
     broll = [shot["path"] for shot in shots]
     attribution = [shot["provenance"] for shot in shots]
     faceless_local.stock_media.write_attributions(workdir, attribution)
@@ -349,9 +366,19 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
                       "shot": entry.get("shot", 1),
                       "query": entry.get("query"),
                       "state": entry.get("verificationState", "uninspected"),
+                      # The flat form, so a consumer cannot read a forced
+                      # fallback as an approved pick by checking one field.
+                      "status": entry.get("verificationStatus",
+                                          "unverified_not_inspected"),
+                      "forcedFallback": bool(entry.get("forcedFallback")),
+                      "rejectedBefore": entry.get("rejectedBefore", 0),
                       "reason": entry.get("verificationReason"),
                       "explanation": entry.get("reviewReason")}
-                     for entry in unresolved]},
+                     for entry in unresolved],
+                 # What this render actually spent. Kept with the export
+                 # because the render directory is deleted and the question
+                 # "what did that job cost" is asked afterwards, not during.
+                 "renderBudget": budget.snapshot()},
     }]
 
 

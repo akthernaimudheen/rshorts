@@ -111,7 +111,7 @@ class YoutubeSourceBody(BaseModel):
 class FacelessBody(BaseModel):
     topic: str = Field(min_length=1, max_length=400)
     beats: int = Field(default=5, ge=3, le=8)
-    voice: str = Field(default="amy", max_length=40)
+    voice: str = Field(default="", max_length=40)   # empty = the server default
     idempotency_key: str | None = Field(default=None, max_length=120)
 
 

@@ -49,7 +49,7 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict, field, replace
 
 log = logging.getLogger("scene_vision")
 
@@ -197,6 +197,11 @@ class Verdict:
     crop_safe: bool = True          # survives the 9:16 centre crop
     start: float = 0.0
     end: float = 0.0
+    # Served from the content-addressed verdict cache rather than the model.
+    # A caller counting provider spend has to tell the two apart: a warm cache
+    # inspects just as many candidates for none of the cost, and conflating
+    # them makes a second run look like a cheaper algorithm.
+    cached: bool = False
 
     @property
     def inspected(self) -> bool:
@@ -222,6 +227,28 @@ class Verdict:
         data["model"] = model_name()
         data["explanation"] = explain(self)
         return data
+
+
+def status(verdict) -> str:
+    """One flat string for downstream UI and export logic.
+
+    `state` and `reason` are two fields, and every consumer was recombining
+    them - which is how "uninspected because the budget ran out" and
+    "verified" came to be treated alike by anything that only checked whether
+    a clip existed. A forced fallback has to be nameable in a single token or
+    it will eventually be read as approval.
+    """
+    if verdict is None:
+        return "unverified_not_inspected"
+    if verdict.state == VERIFIED:
+        return "verified"
+    if verdict.state == REJECTED:
+        return "rejected"
+    if verdict.reason == BUDGET_EXHAUSTED:
+        return "unverified_budget_exhausted"
+    if verdict.reason == PROVIDER_FAILURE:
+        return "unverified_provider_failure"
+    return "unverified_not_inspected"
 
 
 def uninspected(reason: str, detail: str = "") -> Verdict:
@@ -437,10 +464,12 @@ def verify(path: str, must_show: MustShow, cache_dir: str,
         return uninspected(PROVIDER_FAILURE, "no api key")
 
     key = cache_key(path, must_show, context)
-    cached = _load(cache_dir, key)
-    if cached:
+    stored = _load(cache_dir, key)
+    if stored:
         try:
-            return Verdict(**cached)
+            # Marked as a cache hit on the way out, so a caller counting
+            # provider calls does not bill for one that never happened.
+            return replace(Verdict(**stored), cached=True)
         except TypeError:
             pass                              # shape drift; re-inspect
 

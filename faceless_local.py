@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 import llm_backend
 import query_rewrite
+import render_trace
 import scene_vision
 import stock_media
 import subtitles as _subs
@@ -562,7 +563,8 @@ def _better_of(first, second, attempt):
 
 
 def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
-              shot_total, log, context="", rewrites=None):
+              shot_total, log, context="", rewrites=None, budget=None,
+              traces=None):
     """Find footage for one shot inside a beat.
 
     Returns {path, seconds, start, provenance}. Falls back to a gradient card
@@ -574,8 +576,23 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
     budget from three to six was tried first and barely moved the unresolved
     rate: what remained were queries with no matching stock in existence, and
     no amount of looking finds footage that was never shot.
+
+    `budget` is the JOB-level ceiling. The per-shot budget bounds one shot;
+    nothing bounded their sum, so a five-beat job could legitimately make
+    forty-eight vision calls with every individual limit respected. When it is
+    spent, inspection stops and the remaining shots ship honestly unverified -
+    the render still finishes, because failing a job outright over a ceiling
+    throws away everything already paid for.
+
+    `traces` collects one record per shot. Without it a flagged shot can only
+    be examined by watching the video and guessing.
     """
     must_show = _requirement(beat)
+    watch = render_trace.Stopwatch()
+    trace = render_trace.ShotTrace(
+        beat=beat_index + 1, shot=shot_index + 1, seconds=round(span, 2),
+        initial_query=(list(queries) or [""])[0],
+        narration_chars=len(str(getattr(beat, "narration", "") or "")))
     # Every inspection this shot performs, across the first search AND any
     # rewritten one. Counted out here rather than inside `fetch` because the
     # rewrite has to SHARE this shot's budget: the claim being tested is that a
@@ -589,41 +606,95 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
 
     def _inspect(path, provenance):
         spent["count"] += 1
+        trace.vision_attempts += 1
+        if budget is not None and not budget.can_inspect():
+            # The job ceiling, not this shot's. Reported with its own reason so
+            # a summary can distinguish "this query was hard" from "the job ran
+            # out of allowance before it got here".
+            log(f"   job vision budget spent ({budget.stopped_by or 'ceiling'});"
+                f" shipping the rest of this render unverified")
+            return scene_vision.uninspected(
+                scene_vision.BUDGET_EXHAUSTED,
+                f"the job vision budget was spent "
+                f"({budget.vision_calls} calls)")
+        started = time.monotonic()
         verdict = scene_vision.verify(path, must_show, STOCK_CACHE,
                                       duration=span, log_fn=log, context=context)
+        took = time.monotonic() - started
+        # A verdict served from the content-addressed cache cost no call. Only
+        # counting real calls is the difference between measuring spend and
+        # measuring how often we asked.
+        if verdict is not None and not verdict.cached:
+            trace.gemini_calls += 1
+            if budget is not None:
+                budget.note_vision(seconds=took)
         if verdict is not None and verdict.state == scene_vision.REJECTED:
+            trace.rejections += 1
+            trace.rejection_reasons.append(verdict.reason or "rejected")
             turned_down.append(query_rewrite.Rejection(
                 query=str(provenance.get("query") or ""),
                 reason=verdict.reason or "",
                 detail=verdict.detail or ""))
         return verdict
 
-    budget = scene_vision.max_candidates() if scene_vision.enabled() else 0
+    per_shot = scene_vision.max_candidates() if scene_vision.enabled() else 0
     # Hold a little back so a rewritten query has something to spend - but only
     # when a rewrite could actually happen, otherwise this is just a smaller
     # budget for nothing.
-    reserve = max(1, budget // 3) if budget > 1 and query_rewrite.enabled() else 0
+    reserve = (max(1, per_shot // 3)
+               if per_shot > 1 and query_rewrite.enabled() else 0)
+    trace.initial_candidates = per_shot - reserve
 
     found = stock_media.fetch(queries, span, STOCK_CACHE, log=log,
                               exclude=used,
-                              inspect=_inspect if budget else None,
-                              inspect_budget=budget - reserve)
+                              inspect=_inspect if per_shot else None,
+                              inspect_budget=per_shot - reserve)
 
-    if reserve and _unresolved(found):
+    if reserve and _unresolved(found) and (budget is None or budget.can_rewrite()):
         attempt = query_rewrite.rewrite(
             must_show, list(queries)[:3], turned_down,
             narration=getattr(beat, "narration", ""), log=log,
             memo=rewrites)
         if attempt:
-            left = max(0, budget - spent["count"])
+            trace.rewrite_triggered = True
+            trace.rewrite_query = list(attempt.queries)
+            trace.rewrite_strategy = attempt.strategy
+            if budget is not None:
+                budget.note_rewrite()
+            left = max(0, per_shot - spent["count"])
+            trace.rewrite_candidates = left
             second = stock_media.fetch(
                 attempt.queries, span, STOCK_CACHE, log=log, exclude=used,
                 inspect=_inspect if left else None, inspect_budget=left)
-            found = _better_of(found, second, attempt)
+            chosen = _better_of(found, second, attempt)
+            trace.rewrite_accepted = bool(
+                chosen is not None and chosen is not found
+                and (chosen[1] or {}).get("rewritten"))
+            found = chosen
 
     label = f"beat {beat_index + 1}"
     if shot_total > 1:
         label += f" shot {shot_index + 1}/{shot_total}"
+
+    def _finish(entry, credit):
+        trace.elapsed_ms = watch.ms()
+        trace.accepted_query = str(credit.get("query") or "")
+        trace.accepted_candidate = (
+            f"{credit.get('provider')}:{credit.get('asset_id')}")
+        trace.verification_status = str(
+            credit.get("verificationStatus")
+            or ("verified" if not credit.get("needsReview")
+                else "unverified_not_inspected"))
+        if trace.verification_status != "verified":
+            trace.fallback_reason = str(credit.get("verificationReason")
+                                        or credit.get("reviewReason") or "")[:160]
+        # One JSON line per shot. The log is the thing that survives, so the
+        # record goes there rather than into a structure that dies with the
+        # process.
+        log(trace.line())
+        if traces is not None:
+            traces.append(trace)
+        return entry
 
     if found:
         path, credit, source = found
@@ -634,29 +705,40 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
             used.add(f"{credit.get('provider')}:{credit.get('asset_id')}")
         source_label = "cached" if source == "cache" else credit["provider"]
         log(f"   🎞️ {label}: {source_label} '{credit['query']}' ({span:.1f}s)")
-        return {"path": path, "seconds": span,
-                "start": credit["sourceStart"], "provenance": credit}
+        return _finish({"path": path, "seconds": span,
+                        "start": credit["sourceStart"], "provenance": credit},
+                       credit)
 
     card = os.path.join(out_dir, f"card_{beat_index:02d}_{shot_index}.mp4")
     _gradient_card(beat.visual_query, card, span, beat_index)
     log(f"   🎨 {label}: gradient card (no footage matched)")
-    return {"path": card, "seconds": span, "start": 0.0,
-            "provenance": {"beat": beat_index + 1, "shot": shot_index + 1,
-                           "provider": "rshorts-generated", "source_url": "",
-                           "asset_id": f"gradient-{beat_index + 1}-{shot_index + 1}",
-                           "author": "rshorts",
-                           "license": "First-party generated visual",
-                           "attribution_url": "", "media_type": "generated",
-                           "match": "none", "sourceStart": 0.0,
-                           "needsReview": True,
-                           "reviewReason": "no footage matched this line",
-                           "query": beat.visual_query,
-                           "retrieval_date": time.strftime("%Y-%m-%d")}}
+    credit = {"beat": beat_index + 1, "shot": shot_index + 1,
+              "provider": "rshorts-generated", "source_url": "",
+              "asset_id": f"gradient-{beat_index + 1}-{shot_index + 1}",
+              "author": "rshorts",
+              "license": "First-party generated visual",
+              "attribution_url": "", "media_type": "generated",
+              "match": "none", "sourceStart": 0.0,
+              "needsReview": True,
+              "verificationStatus": "unverified_not_inspected",
+              "reviewReason": "no footage matched this line",
+              "query": beat.visual_query,
+              "retrieval_date": time.strftime("%Y-%m-%d")}
+    return _finish({"path": card, "seconds": span, "start": 0.0,
+                    "provenance": credit}, credit)
 
 
 def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=print,
                 *, return_provenance: bool = False, shots: bool = False,
-                context: str = ""):
+                context: str = "", budget=None):
+    """Footage for every beat, under one job-wide ceiling.
+
+    `budget` is a `job_budget.JobBudget`. Passing None keeps the old
+    behaviour - unbounded - which is what every non-production caller wants;
+    the worker supplies one. Every per-shot limit until now composed into no
+    limit at all: eight shots at six candidates is forty-eight vision calls
+    with every individual bound respected.
+    """
     os.makedirs(STOCK_CACHE, exist_ok=True)
     paths, provenance = [], []
     # The same clip appearing in two beats of one short reads as a bug to a
@@ -667,6 +749,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
     # shares that beat's contract, so without this a three-shot beat buys
     # three model calls and gets three near-identical answers.
     rewrites: dict = {}
+    traces: list = []
     shot_list = []
     for i, (beat, dur) in enumerate(zip(beats, durations)):
         if shots:
@@ -683,7 +766,8 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                 ordered = queries[shot_index:] + queries[:shot_index]
                 entry = _one_shot(beat, span, ordered, used, out_dir,
                                   i, shot_index, len(plan), log, context,
-                                  rewrites=rewrites)
+                                  rewrites=rewrites, budget=budget,
+                                  traces=traces)
                 shot_list.append(entry)
             continue
         must_show = _requirement(beat)
@@ -732,6 +816,15 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
         })
         log(f"   🎨 beat {i+1}: gradient card (all media searches failed)")
     if shots:
+        # One summary line per job. Twenty cold-topic renders can then be
+        # answered by grepping twenty logs instead of watching twenty videos.
+        summary = render_trace.summarise(traces, budget)
+        log(summary.line())
+        log(f"   📊 {summary.verified}/{summary.shots} verified, "
+            f"{summary.budget_exhausted} on a spent budget, "
+            f"{summary.rewrites_accepted}/{summary.rewrites_triggered} rewrites "
+            f"accepted, {summary.gemini_calls} vision calls"
+            + (f", stopped by {summary.stopped_by}" if summary.stopped_by else ""))
         return shot_list
     return (paths, provenance) if return_provenance else paths
 

@@ -50,6 +50,7 @@ except ImportError:
 
 import entitlements
 import job_errors
+import job_logs
 import jobqueue
 import provider_config
 import source_urls
@@ -642,12 +643,25 @@ def run_tool_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
     # The child must account against the parent's exact environment database,
     # including when a caller supplies a non-default Session (tests/operations).
     child_env["DATABASE_URL"] = db.get_bind().url.render_as_string(hide_password=False)
+    started = time.monotonic()
     proc = run_command_with_heartbeat(
         db, job_id=job.id,
         cmd=[sys.executable, "-u", "tool_runner.py", workdir],
         env=child_env, cwd=os.path.dirname(os.path.abspath(__file__)),
         timeout=int(os.environ.get("WORKER_JOB_TIMEOUT", "5400")),
-        on_tick=progress)
+        on_tick=progress,
+        # Safe here, unlike for a caller that parses the child's stdout: the
+        # tool pipeline returns its result in tool-result.json, so stdout is
+        # pure progress narration. Without this the worker recorded "claimed"
+        # and then "job succeeded" six minutes later with nothing between, and
+        # a render that came out wrong could not be explained at all.
+        echo_output=True)
+    # Kept whether or not it worked. A failure is usually reproducible; a
+    # SUCCESS that came out wrong is the one nobody can reconstruct, because
+    # nothing about it looked worth keeping at the time.
+    job_logs.write(job.id, kind=str(job.kind.value), stdout=proc.stdout,
+                   stderr=proc.stderr, returncode=proc.returncode,
+                   seconds=time.monotonic() - started, log=log.warning)
     if proc.returncode:
         raise RuntimeError((proc.stderr or proc.stdout or "tool render failed")[-6000:])
     check_cancelled(db, job.id)

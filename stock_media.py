@@ -931,6 +931,10 @@ def _with_verdict(provenance: dict, verdict) -> dict:
             "verification": verdict.as_evidence(),
             "verificationState": verdict.state,
             "verificationReason": verdict.reason,
+            # One token, so a consumer cannot accidentally treat a forced
+            # fallback as an approved pick by checking only that a clip
+            # exists. state+reason are kept; this is the flat form.
+            "verificationStatus": scene_vision.status(verdict),
             "needsReview": verdict.needs_review() or bool(
                 provenance.get("draftQuality")),
             "reviewReason": explanation}
@@ -1131,14 +1135,22 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         path, provenance, index, chosen = best_ranked
                         path, provenance = _ship_full(
                             chosen, path, provenance, query, cache_dir, log)
-                        log(f"   inspection budget spent; keeping the best "
+                        log(f"   inspection budget spent after "
+                            f"{len(rejected)} rejection(s); keeping the best "
                             f"ranked clip for '{query}' unchecked")
                         return _finish(
                             path,
-                            _with_verdict(provenance, scene_vision.uninspected(
+                            # How many the verifier explicitly turned away
+                            # rides along. "Nobody looked" and "six were
+                            # looked at and all were wrong, so we shipped an
+                            # unlooked-at seventh" are both unverified, but
+                            # only one of them says the query itself is bad.
+                            {**_with_verdict(provenance, scene_vision.uninspected(
                                 scene_vision.BUDGET_EXHAUSTED,
                                 f"{inspect_budget} candidates were inspected "
                                 f"before this one")),
+                             "forcedFallback": True,
+                             "rejectedBefore": len(rejected)},
                             "network", index)
 
                     inspected_count += 1

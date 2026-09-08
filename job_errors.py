@@ -123,7 +123,18 @@ def user_message(text: str | None, *, attempts_remaining: bool = True) -> str:
 # never sees these fields, but a support engineer pasting one into a ticket
 # should not be leaking a provider key.
 _REDACTIONS = [
-    (re.compile(r"\b(sk|gsk|pk|rk)_[A-Za-z0-9_\-]{8,}", re.I), "[redacted-key]"),
+    # Hyphen as well as underscore. OpenAI's own format is "sk-…" and
+    # "sk-proj-…", so the underscore-only version matched none of the keys
+    # most likely to be echoed back inside a provider error.
+    (re.compile(r"\b(sk|gsk|pk|rk)[-_][A-Za-z0-9_\-]{8,}", re.I),
+     "[redacted-key]"),
+    # Credentials in a URL query string. Not covered by the key=value rule
+    # further down, which requires the word "api" in front of "key" - and
+    # Pixabay's API is called as "?key=…", which the stock search prints on
+    # every request. Harmless while pipeline output was thrown away; not
+    # harmless now that a successful render's log is kept on disk.
+    (re.compile(r"(?i)([?&](?:key|api_?key|apikey|token|access_token|auth|"
+                r"password|secret|signature)=)[^&\s\"']+"), r"\1[redacted]"),
     (re.compile(r"\bAIza[A-Za-z0-9_\-]{10,}"), "[redacted-key]"),
     # Google OAuth-style tokens (AQ.Ab8..., ya29....). This is the shape a
     # Gemini API key can take, and a provider error will echo it straight

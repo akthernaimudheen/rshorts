@@ -63,12 +63,22 @@ class JobBudget:
     max_downloads: int = 60
     max_bytes: int = 1_500_000_000
     max_retries: int = 20
+    max_rewrites: int = 12
     max_seconds: float = 1800.0
 
     vision_calls: int = 0
     downloads: int = 0
     downloaded_bytes: int = 0
     retries: int = 0
+    # A rewrite is a TEXT-model call, not a vision one. Counted separately
+    # because it is a different provider on a different quota, and because
+    # "this job made 48 vision calls" and "this job asked for 8 rewrites" are
+    # answers to different questions.
+    rewrites: int = 0
+    # Wall clock spent inside the verifier. The largest single slice of a
+    # faceless render once vision is on, and the number that decides whether
+    # concurrency is worth doing.
+    vision_seconds: float = 0.0
     started: float = field(default_factory=time.monotonic)
     # Named so a report can say WHICH ceiling stopped the job rather than
     # leaving an operator to infer it from timings.
@@ -81,6 +91,7 @@ class JobBudget:
             max_downloads=_int("JOB_MAX_DOWNLOADS", 60, 500),
             max_bytes=_int("JOB_MAX_BYTES", 1_500_000_000, 20_000_000_000),
             max_retries=_int("JOB_MAX_RETRIES", 20, 200),
+            max_rewrites=_int("JOB_MAX_REWRITES", 12, 200),
             max_seconds=_float("JOB_MAX_SECONDS", 1800.0, 21600.0),
         )
 
@@ -114,6 +125,12 @@ class JobBudget:
         return (self.exhausted() is None
                 and self.vision_calls < self.max_vision_calls)
 
+    def can_rewrite(self) -> bool:
+        """A rewrite is only worth allowing if there is vision left to judge
+        what it finds. Rewriting with no inspections remaining spends a model
+        call to produce queries nobody can verify."""
+        return self.can_inspect() and self.rewrites < self.max_rewrites
+
     def can_download(self, expected_bytes: int = 0) -> bool:
         if self.exhausted() is not None:
             return False
@@ -123,8 +140,13 @@ class JobBudget:
 
     # -- spending ----------------------------------------------------------- #
 
-    def note_vision(self, count: int = 1) -> None:
+    def note_vision(self, count: int = 1, seconds: float = 0.0) -> None:
         self.vision_calls += count
+        self.vision_seconds += max(0.0, seconds)
+        self._mark()
+
+    def note_rewrite(self, count: int = 1) -> None:
+        self.rewrites += count
         self._mark()
 
     def note_download(self, size_bytes: int = 0) -> None:
@@ -153,6 +175,9 @@ class JobBudget:
             "maxBytes": self.max_bytes,
             "retries": self.retries,
             "maxRetries": self.max_retries,
+            "rewrites": self.rewrites,
+            "maxRewrites": self.max_rewrites,
+            "visionSeconds": round(self.vision_seconds, 1),
             "elapsedSeconds": round(self.elapsed(), 1),
             "maxSeconds": self.max_seconds,
             "stoppedBy": self.stopped_by or self.exhausted(),

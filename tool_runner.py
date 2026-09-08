@@ -5,8 +5,29 @@ The child records provider dispatch/usage in the same database before sending
 paid requests and returns only local output and non-secret provenance.
 """
 import json
+import logging
 import os
 import sys
+
+
+def configure_logging() -> None:
+    """Give the child a handler, or nothing it logs exists.
+
+    `faceless_service` relays the entire pipeline narration through
+    `logging.getLogger("faceless")`, and this process never configured
+    logging - so the root logger had no handler, and Python's last-resort
+    handler drops anything below WARNING. Every one of those lines went
+    nowhere, in every environment, for the life of the module. The parent
+    dutifully captured an empty stream and concluded there was nothing to
+    say.
+
+    stdout rather than stderr: the parent echoes both, but stderr is what it
+    quotes back in a failure message, and routine progress is not an error.
+    """
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        stream=sys.stdout, force=True)
 
 
 def run(workdir: str) -> None:
@@ -40,4 +61,5 @@ def run(workdir: str) -> None:
 
 
 if __name__ == "__main__":
+    configure_logging()
     run(os.path.abspath(sys.argv[1]))
