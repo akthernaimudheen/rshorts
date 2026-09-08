@@ -115,12 +115,9 @@ def _retry_after(resp) -> float:
     # "60" on a tokens-per-minute rejection while the body says "try again in
     # 10.18s" - obeying the header turns a ten-second wait into a minute, and
     # three of those is most of a render's budget spent doing nothing.
-    match = re.search(r"try again in ([\d.]+)\s*s", resp.text or "", re.I)
-    if match:
-        try:
-            return min(60.0, max(1.0, float(match.group(1)) + 0.5))
-        except ValueError:
-            pass
+    asked = _requested_wait(resp)
+    if asked is not None:
+        return min(60.0, max(1.0, asked + 0.5))
     header = (resp.headers or {}).get("Retry-After", "")
     try:
         if header:
@@ -128,6 +125,44 @@ def _retry_after(resp) -> float:
     except (TypeError, ValueError):
         pass
     return 5.0
+
+
+def _requested_wait(resp) -> Optional[float]:
+    """The exact delay the body asks for, in seconds, or None.
+
+    Handles both shapes Groq uses: "try again in 10.18s" for a per-minute
+    limit and "try again in 5m37.39s" for a per-day one.
+    """
+    text = resp.text or ""
+    match = re.search(r"try again in (?:([\d.]+)m)?([\d.]+)s", text, re.I)
+    if not match:
+        return None
+    try:
+        minutes = float(match.group(1) or 0)
+        return minutes * 60 + float(match.group(2))
+    except (TypeError, ValueError):
+        return None
+
+
+def _worth_waiting(resp) -> bool:
+    """Whether retrying can plausibly succeed before the caller gives up.
+
+    A per-MINUTE limit clears in seconds and is worth waiting out. A per-DAY
+    limit does not: the free tier allows two hundred thousand tokens a day,
+    and once that is spent the answer is minutes or hours away. Retrying three
+    times at a minute each then failing anyway wastes three minutes and tells
+    the operator nothing - the error should arrive immediately and say which
+    ceiling was hit.
+    """
+    asked = _requested_wait(resp)
+    if asked is not None and asked > _MAX_TOTAL_WAIT:
+        return False
+    return "per day" not in (resp.text or "").lower() and \
+        "(TPD)" not in (resp.text or "")
+
+
+# The most a render is willing to spend waiting for a rate limit, in total.
+_MAX_TOTAL_WAIT = 180.0
 
 
 def _post_with_backoff(client, url: str, body: dict):
@@ -149,6 +184,11 @@ def _post_with_backoff(client, url: str, body: dict):
     for attempt in range(attempts + 1):
         resp = client.post(url, json=body, headers=_headers())
         if resp.status_code != 429 or attempt >= attempts:
+            return resp
+        if not _worth_waiting(resp):
+            # A daily ceiling. Waiting a minute three times and failing anyway
+            # spends three minutes and hides which limit was actually hit.
+            log.warning("llm rate limit is not per-minute; not retrying")
             return resp
         delay = _retry_after(resp)
         log.info("llm rate limited; waiting %.1fs then retrying (%d/%d)",

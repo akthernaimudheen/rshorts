@@ -177,6 +177,52 @@ def test_an_output_ceiling_is_sent_when_asked_for(local, monkeypatch):
     assert seen["body"]["max_tokens"] == 2500
 
 
+def test_a_daily_ceiling_is_not_waited_out(local, monkeypatch):
+    """A per-minute limit clears in seconds. A per-day one does not: waiting a
+    minute three times and failing anyway spends three minutes and hides which
+    ceiling was actually hit."""
+    calls = {"n": 0}
+    daily = ('{"error":{"message":"Rate limit reached ... on tokens per day '
+             '(TPD): Limit 200000, Used 197855, Requested 2926. Please try '
+             'again in 5m37.392s."}}')
+
+    def handler(request):
+        calls["n"] += 1
+        return httpx.Response(429, text=daily)
+
+    _serve(handler, monkeypatch)
+    monkeypatch.setattr(llm_backend.time, "sleep",
+                        lambda _s: pytest.fail("waited on a daily limit"))
+    with pytest.raises(RuntimeError) as caught:
+        llm_backend.generate_json("p", gemini_worker.ScoreResponse)
+    assert calls["n"] == 1
+    assert "tokens per day" in str(caught.value)
+
+
+def test_a_long_wait_is_refused_even_without_the_daily_wording(local,
+                                                               monkeypatch):
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        return httpx.Response(429, text="Please try again in 12m0.0s")
+
+    _serve(handler, monkeypatch)
+    monkeypatch.setattr(llm_backend.time, "sleep",
+                        lambda _s: pytest.fail("waited twelve minutes"))
+    with pytest.raises(RuntimeError):
+        llm_backend.generate_json("p", gemini_worker.ScoreResponse)
+    assert calls["n"] == 1
+
+
+def test_minutes_and_seconds_are_both_parsed():
+    assert llm_backend._requested_wait(
+        httpx.Response(429, text="try again in 10.18s")) == pytest.approx(10.18)
+    assert llm_backend._requested_wait(
+        httpx.Response(429, text="try again in 5m37.39s")) == pytest.approx(337.39)
+    assert llm_backend._requested_wait(httpx.Response(429, text="soon")) is None
+
+
 def test_no_ceiling_is_sent_by_default(local, monkeypatch):
     """Every existing caller must send exactly the request it always did."""
     seen = {}
