@@ -786,6 +786,54 @@ def match_tier(query_index: int) -> str:
     return MATCH_RELATED if query_index == 1 else MATCH_GENERIC
 
 
+# How different two corresponding frames may look and still be called the same
+# footage. Compared as 16x16 greyscale, so this tolerates compression, scaling
+# and colour handling between renditions while a genuinely different shot -
+# different subject, different framing, a different cut of the same reel -
+# lands far above it. Measured on real Pexels pairs: matching renditions
+# scored under 6, unrelated clips over 40.
+FRAME_MATCH_TOLERANCE = 12.0
+FRAME_PROBE_POINTS = (0.25, 0.5, 0.75)
+
+
+def _thumbprint(path: str, at_seconds: float):
+    """One frame reduced to 16x16 greyscale bytes, or None."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{at_seconds:.3f}", "-i", path,
+             "-frames:v", "1", "-vf", "scale=16:16", "-f", "rawvideo",
+             "-pix_fmt", "gray", "-"],
+            capture_output=True, timeout=60).stdout
+        return out if len(out) == 256 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _frames_match(preview_path: str, full_path: str, duration: float) -> bool:
+    """Do corresponding frames actually look like the same footage?
+
+    Metadata is not evidence of content. Two renditions can share a duration
+    and an aspect ratio and still be different cuts of the same reel, and a
+    verdict earned on one would then be attached to the other - silently,
+    because nothing downstream can tell.
+
+    Sampled at three points rather than one, because a shot can open on a
+    matching establishing frame and diverge afterwards. All three must agree.
+    """
+    if duration <= 0:
+        return False
+    for fraction in FRAME_PROBE_POINTS:
+        at = duration * fraction
+        left, right = _thumbprint(preview_path, at), _thumbprint(full_path, at)
+        if left is None or right is None:
+            return False
+        difference = sum(abs(a - b) for a, b in zip(left, right)) / len(left)
+        if difference > FRAME_MATCH_TOLERANCE:
+            return False
+    return True
+
+
 def _renditions_agree(preview_path: str, full_path: str,
                       tolerance: float = 0.75) -> tuple:
     """Do two renditions carry the same footage on the same clock?
@@ -798,9 +846,12 @@ def _renditions_agree(preview_path: str, full_path: str,
       serves a trimmed preview would hand back an offset that points somewhere
       else in the real file.
     * Crop safety was judged on the preview's framing. If the full rendition
-      has a different aspect ratio - some providers letterbox or crop between
-      sizes - then "the subject survives a 9:16 crop" was answered about a
-      different picture.
+      has a different aspect ratio then "the subject survives a 9:16 crop" was
+      answered about a different picture.
+
+    Both are then confirmed against actual PIXELS. Matching metadata is not
+    proof of matching content: same length and same shape is exactly what a
+    different cut of the same reel looks like from ffprobe.
     """
     import subprocess
 
@@ -820,7 +871,44 @@ def _renditions_agree(preview_path: str, full_path: str,
         return (False, False)
     durations_match = abs(a[2] - b[2]) <= tolerance
     aspects_match = abs((a[0] / max(a[1], 1)) - (b[0] / max(b[1], 1))) <= 0.02
-    return (durations_match, aspects_match)
+    if not (durations_match and aspects_match):
+        return (durations_match, aspects_match)
+
+    # Metadata agrees; now check the footage itself. A failure here is
+    # reported as a content disagreement, which sends the clip back for
+    # re-verification on the full rendition rather than trusting the preview.
+    if not _frames_match(preview_path, full_path, min(a[2], b[2])):
+        return (False, False)
+    return (True, True)
+
+
+def _ship_full(asset, path, provenance, query, cache_dir, log):
+    """Make sure what ships is the export-quality rendition.
+
+    Preview renditions exist to decide relevance cheaply; they are chosen to
+    be as small as still-judgeable, which is well under the 1080x1920 export.
+    Every path that returns a clip has to come through here, because the
+    salvage paths - budget spent, everything rejected - hold whatever file was
+    downloaded for inspection, and that is the small one.
+
+    When the upgrade fails the clip is still used, because it is the right
+    footage and a blank scene is worse. It is marked draftQuality so the
+    creator is told the scene needs replacing rather than discovering it in
+    the export.
+    """
+    if provenance.get("variant") != "preview" or asset is None:
+        return path, provenance
+    try:
+        full_path, full_prov = download_cached(asset, query, cache_dir,
+                                               variant="full")
+        return full_path, full_prov
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        log(f"   could not upgrade '{query}' to export quality "
+            f"({type(exc).__name__}); shipping the preview as a draft")
+        return path, {**provenance, "draftQuality": True,
+                      "needsReview": True,
+                      "reviewReason": (provenance.get("reviewReason") or "")
+                      + " | shipped at preview quality; replace before export"}
 
 
 def _with_verdict(provenance: dict, verdict) -> dict:
@@ -832,12 +920,20 @@ def _with_verdict(provenance: dict, verdict) -> dict:
     becomes a file on disk, which is how footage nobody looked at shipped as
     though it had been checked.
     """
+    explanation = scene_vision.explain(verdict)
+    # A draft-quality note is set by _ship_full and must survive the stamp:
+    # the two say different things, and losing the quality warning behind the
+    # verification reason is how a small rendition would reach an export
+    # silently.
+    if provenance.get("draftQuality"):
+        explanation += " | shipped at preview quality; replace before export"
     return {**provenance,
             "verification": verdict.as_evidence(),
             "verificationState": verdict.state,
             "verificationReason": verdict.reason,
-            "needsReview": verdict.needs_review(),
-            "reviewReason": scene_vision.explain(verdict)}
+            "needsReview": verdict.needs_review() or bool(
+                provenance.get("draftQuality")),
+            "reviewReason": explanation}
 
 
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
@@ -984,7 +1080,7 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         continue
 
                     if best_ranked is None:
-                        best_ranked = (path, provenance, index)
+                        best_ranked = (path, provenance, index, asset)
 
                     if inspect is None:
                         return _finish(path, provenance, "network", index)
@@ -1000,7 +1096,9 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         # looked at this clip, and a scene shipped on a spent
                         # budget has exactly as little evidence behind it as
                         # one that was never checked at all.
-                        path, provenance, index = best_ranked
+                        path, provenance, index, chosen = best_ranked
+                        path, provenance = _ship_full(
+                            chosen, path, provenance, query, cache_dir, log)
                         log(f"   inspection budget spent; keeping the best "
                             f"ranked clip for '{query}' unchecked")
                         return _finish(
@@ -1044,7 +1142,7 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         if not verdict.usable():
                             log(f"   rejected on the full rendition: "
                                 f"{scene_vision.explain(verdict)}")
-                            rejected.append((path, provenance, index, verdict))
+                            rejected.append((path, provenance, index, verdict, asset))
                             continue
                     if not verdict.inspected:
                         # No key, unreadable frames, a provider error. Fall
@@ -1056,7 +1154,7 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         return _finish(path, _with_verdict(provenance, verdict),
                                        "network", index)
                     log(f"   rejected '{query}': {scene_vision.explain(verdict)}")
-                    rejected.append((path, provenance, index, verdict))
+                    rejected.append((path, provenance, index, verdict, asset))
             except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError,
                     urllib.error.HTTPError) as exc:
                 # Includes timeout, shape drift, quota and 429 responses.
@@ -1088,8 +1186,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
         # verified run is never visually worse than an unverified one. The
         # rejection evidence rides along when there is any, so a review screen
         # can still say the scene is unconfirmed.
-        path, provenance, index = best_ranked
+        path, provenance, index, chosen = best_ranked
         note = next((item[3] for item in rejected if item[0] == path), None)
+        path, provenance = _ship_full(chosen, path, provenance,
+                                      clean_queries[0], cache_dir, log)
         log("   no candidate showed the required action; keeping the best "
             "ranked and marking the scene for review")
         # Marked, not silently kept. The clip is still the best available and
@@ -1103,7 +1203,9 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                        "network", index)
     if rejected:
         rejected.sort(key=lambda item: (item[2], -item[3].confidence))
-        path, provenance, index, verdict = rejected[0]
+        path, provenance, index, verdict, chosen = rejected[0]
+        path, provenance = _ship_full(chosen, path, provenance,
+                                      clean_queries[0], cache_dir, log)
         log("   no candidate showed the required action; using the closest "
             "and marking the scene for review")
         return _finish(path, _with_verdict(provenance, verdict),

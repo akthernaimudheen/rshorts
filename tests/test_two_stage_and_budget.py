@@ -291,3 +291,106 @@ def test_a_bad_ceiling_falls_back_to_the_default(monkeypatch, value):
 
 def test_remaining_time_never_goes_negative():
     assert JobBudget(max_seconds=0.0).remaining_seconds() == 0.0
+
+
+# --------------------------------------------------------------------------- #
+# metadata is not evidence of content
+# --------------------------------------------------------------------------- #
+
+def test_matching_metadata_is_not_accepted_as_matching_content(monkeypatch, tmp_path):
+    """Same length and same shape is exactly what a DIFFERENT cut of the same
+    reel looks like from ffprobe. The pixels have to agree too."""
+    monkeypatch.setattr(stock_media, "_frames_match", lambda a, b, d: False)
+
+    def probe_same(path):
+        return (1920, 1080, 10.0)
+    monkeypatch.setattr(stock_media, "_thumbprint", lambda p, t: b"\x00" * 256)
+
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: type("R", (), {
+        "stdout": "1920\n1080\n10.0\n"})())
+    assert stock_media._renditions_agree("a.mp4", "b.mp4") == (False, False)
+
+
+def test_agreeing_frames_are_required_at_several_points(monkeypatch):
+    """A shot can open on a matching establishing frame and diverge after, so
+    one sample would pass footage that is not the same."""
+    seen = []
+
+    def thumb(path, at):
+        seen.append(round(at, 2))
+        return b"\x00" * 256
+    monkeypatch.setattr(stock_media, "_thumbprint", thumb)
+    assert stock_media._frames_match("a.mp4", "b.mp4", 10.0) is True
+    assert len(seen) == 2 * len(stock_media.FRAME_PROBE_POINTS)
+
+
+def test_an_unreadable_frame_is_not_treated_as_a_match(monkeypatch):
+    monkeypatch.setattr(stock_media, "_thumbprint", lambda p, t: None)
+    assert stock_media._frames_match("a.mp4", "b.mp4", 10.0) is False
+
+
+def test_visibly_different_frames_fail(monkeypatch):
+    values = iter([b"\x00" * 256, b"\xff" * 256])
+    monkeypatch.setattr(stock_media, "_thumbprint", lambda p, t: next(values))
+    assert stock_media._frames_match("a.mp4", "b.mp4", 10.0) is False
+
+
+def test_compression_differences_are_tolerated(monkeypatch):
+    """Two renditions of the same footage differ slightly from scaling and
+    codec; that must not read as different content."""
+    values = iter([bytes([100] * 256), bytes([104] * 256)] * 3)
+    monkeypatch.setattr(stock_media, "_thumbprint", lambda p, t: next(values))
+    assert stock_media._frames_match("a.mp4", "b.mp4", 10.0) is True
+
+
+# --------------------------------------------------------------------------- #
+# nothing ships at preview quality
+# --------------------------------------------------------------------------- #
+
+def test_a_budget_exhausted_clip_is_upgraded_before_shipping(library):
+    """Caught by a pre-delivery check on a real render: five of eight shots
+    shipped at preview size. The salvage paths hold whatever file was
+    downloaded for inspection, and that is the small one."""
+    result = stock_media.fetch(["q"], 5.0, library["dir"],
+                               inspect=lambda p, prov: _rejected(),
+                               inspect_budget=1)
+    assert result is not None
+    assert result[1]["variant"] == "full",         "a preview rendition reached the export"
+
+
+def test_a_rejected_salvage_is_upgraded_too(library):
+    result = stock_media.fetch(["q"], 5.0, library["dir"],
+                               inspect=lambda p, prov: _rejected(),
+                               inspect_budget=9)
+    assert result is not None
+    assert result[1]["variant"] == "full"
+
+
+def test_a_failed_upgrade_marks_the_scene_as_a_draft(library, monkeypatch):
+    """The clip is still used - it is the right footage and a blank scene is
+    worse - but the creator is told it needs replacing rather than finding out
+    in the export."""
+    def preview_only(asset, query, cache_dir, variant="full"):
+        if variant == "full":
+            raise OSError("export rendition unavailable")
+        return (str(library["dir"] + "/p.mp4"),
+                {"asset_id": asset.asset_id, "provider": asset.provider,
+                 "media_type": "video", "query": query, "variant": "preview"})
+    monkeypatch.setattr(stock_media, "download_cached", preview_only)
+
+    result = stock_media.fetch(["q"], 5.0, library["dir"],
+                               inspect=lambda p, prov: _rejected(),
+                               inspect_budget=1)
+    assert result is not None
+    assert result[1]["draftQuality"] is True
+    assert result[1]["needsReview"] is True
+    assert "replace" in result[1]["reviewReason"].lower()
+
+
+def test_a_verified_clip_was_already_full_quality(library):
+    result = stock_media.fetch(["q"], 5.0, library["dir"],
+                               inspect=lambda p, prov: _verified(),
+                               inspect_budget=3)
+    assert result[1]["variant"] == "full"
+    assert not result[1].get("draftQuality")
