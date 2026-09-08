@@ -59,7 +59,7 @@ def library(tmp_path, monkeypatch):
                         shelf.get((provider, query), []))
     monkeypatch.setattr(stock_media, "cached_for_query", lambda *a, **k: None)
     monkeypatch.setattr(stock_media, "download_cached",
-                        lambda a, q, c: (str(tmp_path / f"{a.asset_id}.mp4"),
+                        lambda a, q, c, variant='full': (str(tmp_path / f"{a.asset_id}.mp4"),
                                          {"asset_id": a.asset_id,
                                           "provider": a.provider,
                                           "media_type": "video", "query": q}))

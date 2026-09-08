@@ -182,7 +182,7 @@ def test_failed_provider_falls_through(tmp_path, monkeypatch):
         "pixabay": lambda q: calls.append(q) or [_asset("pixabay", "2")],
     })
     monkeypatch.setattr(stock_media, "download_cached",
-                        lambda asset, query, cache: ("ok.mp4", asset.provenance(query)))
+                        lambda asset, query, cache, variant='full': ("ok.mp4", asset.provenance(query)))
     result = stock_media.fetch(["wild ocean"], 5, str(tmp_path), log=lambda _: None)
     assert result[1]["provider"] == "pixabay" and calls == ["wild ocean"]
 
@@ -196,7 +196,7 @@ def test_queries_retry_in_authored_order(tmp_path, monkeypatch):
         return [_asset()] if query == "third query" else []
     monkeypatch.setattr(stock_media, "ADAPTERS", {"pexels": adapter})
     monkeypatch.setattr(stock_media, "download_cached",
-                        lambda asset, query, cache: ("ok.mp4", asset.provenance(query)))
+                        lambda asset, query, cache, variant='full': ("ok.mp4", asset.provenance(query)))
     result = stock_media.fetch(
         ["first query", "second query", "third query"], 5, str(tmp_path),
         log=lambda _: None)
@@ -261,7 +261,7 @@ def test_video_is_preferred_over_earlier_image(tmp_path, monkeypatch):
         "openverse": lambda q: [_asset("openverse", media_type="image")],
         "wikimedia": lambda q: [_asset("wikimedia")],
     })
-    monkeypatch.setattr(stock_media, "download_cached", lambda a, q, c: ("ok", a.provenance(q)))
+    monkeypatch.setattr(stock_media, "download_cached", lambda a, q, c, variant='full': ("ok", a.provenance(q)))
     result = stock_media.fetch(["ocean"], 5, str(tmp_path))
     assert result[1]["provider"] == "wikimedia"
 

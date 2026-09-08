@@ -51,7 +51,7 @@ def library(tmp_path, monkeypatch):
     def fake_search(provider, adapter, query, cache_dir):
         return shelf.get((provider, query), [])
 
-    def fake_download(asset, query, cache_dir):
+    def fake_download(asset, query, cache_dir, variant='full'):
         downloaded.append(asset.asset_id)
         return (str(tmp_path / f"{asset.asset_id}.mp4"),
                 {"asset_id": asset.asset_id, "provider": asset.provider,

@@ -64,6 +64,14 @@ class Asset:
     title: str = ""
     verified_standalone_rights: bool = False
     license_url: str = ""
+    # A smaller rendition of the SAME footage, used to decide relevance before
+    # paying for the full-quality download. Downloads were 41-45% of render
+    # time, and most of that was spent on clips that were then rejected.
+    # Empty when the provider offers only one rendition, in which case the
+    # full file is inspected exactly as before.
+    preview_url: str = ""
+    preview_width: int = 0
+    preview_height: int = 0
 
     def provenance(self, query: str) -> dict:
         data = {
@@ -250,6 +258,39 @@ def _json(url: str, headers: dict | None = None) -> dict:
     return json.loads(raw.decode("utf-8"))
 
 
+# The smallest rendition still worth judging on. Below roughly 360 lines the
+# model starts guessing at what it is looking at, which defeats the point of
+# inspecting at all; above about 720 the file is large enough that fetching it
+# speculatively is most of the cost being avoided.
+PREVIEW_MIN_HEIGHT = 360
+PREVIEW_MAX_HEIGHT = 720
+
+
+def _smallest_usable(variants, url_key: str):
+    """The cheapest rendition big enough to judge, or None.
+
+    Deliberately not simply the smallest: a 240-line thumbnail is cheap and
+    useless. Prefers the smallest whose short side clears the floor, and falls
+    back to the largest available when nothing does.
+    """
+    scored = []
+    for variant in variants:
+        try:
+            width = int(variant.get("width") or 0)
+            height = int(variant.get("height") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not variant.get(url_key) or width <= 0 or height <= 0:
+            continue
+        scored.append((min(width, height), width * height, variant))
+    if not scored:
+        return None
+    fits = [item for item in scored
+            if PREVIEW_MIN_HEIGHT <= item[0] <= PREVIEW_MAX_HEIGHT]
+    pool = fits or scored
+    return min(pool, key=lambda item: item[1])[2]
+
+
 def _pexels(query: str) -> list[Asset]:
     key = os.environ.get("PEXELS_API_KEY", "").strip()
     if not key:
@@ -269,9 +310,13 @@ def _pexels(query: str) -> list[Asset]:
             min(f.get("width", 0) * f.get("height", 0), 8_000_000)))
         page = video.get("url") or ""
         user = video.get("user") or {}
+        preview = _smallest_usable(files, "link") or chosen
         assets.append(Asset(
             provider="pexels", media_type="video",
             download_url=chosen["link"], source_url=page,
+            preview_url=preview["link"],
+            preview_width=int(preview.get("width") or 0),
+            preview_height=int(preview.get("height") or 0),
             asset_id=str(video.get("id") or ""), author=user.get("name") or "",
             license="Pexels License", attribution_url=page,
             license_url="https://www.pexels.com/license/",
@@ -301,9 +346,13 @@ def _pixabay(query: str) -> list[Asset]:
             (v.get("height", 0) > v.get("width", 0)),
             min(v.get("width", 0) * v.get("height", 0), 8_000_000)))
         page = hit.get("pageURL") or ""
+        preview = _smallest_usable(variants, "url") or chosen
         assets.append(Asset(
             provider="pixabay", media_type="video",
             download_url=chosen["url"], source_url=page,
+            preview_url=preview["url"],
+            preview_width=int(preview.get("width") or 0),
+            preview_height=int(preview.get("height") or 0),
             asset_id=str(hit.get("id") or ""), author=hit.get("user") or "",
             license="Pixabay Content License", attribution_url=page,
             license_url="https://pixabay.com/service/license-summary/",
@@ -640,18 +689,29 @@ def _extension(asset: Asset) -> str:
     return ".jpg" if asset.media_type == "image" else ".mp4"
 
 
-def download_cached(asset: Asset, query: str, cache_dir: str):
+def download_cached(asset: Asset, query: str, cache_dir: str,
+                    variant: str = "full"):
+    """Fetch one rendition of an asset into the cache.
+
+    `variant` is "full" or "preview". The preview is the same footage at a
+    smaller size, used to judge relevance before paying for the real file, and
+    it is cached under its own name so the two never overwrite each other.
+    """
     os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+    source_url = (asset.preview_url or asset.download_url) \
+        if variant == "preview" else asset.download_url
     key = _asset_key(asset.provider, query, asset.asset_id)
-    filename = f"{key}{_extension(asset)}"
+    suffix = "-preview" if variant == "preview" else ""
+    filename = f"{key}{suffix}{_extension(asset)}"
     destination = os.path.join(cache_dir, filename)
     if os.path.islink(destination):
         raise ValueError("invalid stock cache file")
     provenance = asset.provenance(query)
+    provenance["variant"] = variant
     if not os.path.isfile(destination) or os.path.getsize(destination) == 0:
-        _validate_download_url(asset.download_url)
+        _validate_download_url(source_url)
         request = urllib.request.Request(
-            asset.download_url, headers={"User-Agent": USER_AGENT})
+            source_url, headers={"User-Agent": USER_AGENT})
         opener = urllib.request.build_opener(_SafeRedirectHandler)
         fd, temporary = tempfile.mkstemp(prefix=".stock-", dir=cache_dir)
         total = 0
@@ -724,6 +784,43 @@ def match_tier(query_index: int) -> str:
     if query_index <= 0:
         return MATCH_EXACT
     return MATCH_RELATED if query_index == 1 else MATCH_GENERIC
+
+
+def _renditions_agree(preview_path: str, full_path: str,
+                      tolerance: float = 0.75) -> tuple:
+    """Do two renditions carry the same footage on the same clock?
+
+    Returns (durations_match, aspects_match). A verdict earned on the preview
+    only transfers if both hold:
+
+    * The source interval is expressed in SECONDS, so it maps across
+      renditions only while the two have the same duration. A provider that
+      serves a trimmed preview would hand back an offset that points somewhere
+      else in the real file.
+    * Crop safety was judged on the preview's framing. If the full rendition
+      has a different aspect ratio - some providers letterbox or crop between
+      sizes - then "the subject survives a 9:16 crop" was answered about a
+      different picture.
+    """
+    import subprocess
+
+    def probe(path):
+        try:
+            out = subprocess.run(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=width,height:format=duration",
+                 "-of", "default=nw=1:nk=1", path],
+                capture_output=True, text=True, timeout=30).stdout.split()
+            return (int(out[0]), int(out[1]), float(out[2]))
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            return None
+
+    a, b = probe(preview_path), probe(full_path)
+    if not a or not b:
+        return (False, False)
+    durations_match = abs(a[2] - b[2]) <= tolerance
+    aspects_match = abs((a[0] / max(a[1], 1)) - (b[0] / max(b[1], 1))) <= 0.02
+    return (durations_match, aspects_match)
 
 
 def _with_verdict(provenance: dict, verdict) -> dict:
@@ -870,8 +967,18 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     if asset.media_type == "image":
                         images.append((asset, query, None, index))
                         continue
+                    # Fetch the preview when inspection is going to happen
+                    # and the provider offers one: most candidates are
+                    # rejected, and paying full price for a clip before
+                    # looking at it is where the time went.
+                    want_preview = bool(
+                        inspect is not None and asset.preview_url
+                        and asset.preview_url != asset.download_url
+                        and inspected_count < inspect_budget)
                     try:
-                        path, provenance = download_cached(asset, query, cache_dir)
+                        path, provenance = download_cached(
+                            asset, query, cache_dir,
+                            variant="preview" if want_preview else "full")
                     except (OSError, ValueError, urllib.error.URLError) as exc:
                         log(f"   {provider} asset skipped: {type(exc).__name__}")
                         continue
@@ -909,6 +1016,36 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     if verdict is None:
                         verdict = scene_vision.uninspected(
                             scene_vision.PROVIDER_FAILURE)
+                    if verdict.usable() and provenance.get("variant") == "preview":
+                        # Judged on the small rendition. Fetch the real one and
+                        # confirm the verdict still applies to it before
+                        # accepting: the interval is in seconds and crop safety
+                        # was decided on the preview's framing, so a rendition
+                        # with a different length or shape invalidates both.
+                        try:
+                            full_path, full_prov = download_cached(
+                                asset, query, cache_dir, variant="full")
+                        except (OSError, ValueError, urllib.error.URLError) as exc:
+                            log(f"   {provider}: preview passed but the full "
+                                f"file failed ({type(exc).__name__}); keeping "
+                                f"the preview")
+                            return _finish(path, _with_verdict(provenance, verdict),
+                                           "network", index)
+                        same_length, same_shape = _renditions_agree(path, full_path)
+                        if not same_length or not same_shape:
+                            mismatch = ("length" if not same_length else "shape")
+                            log(f"   {provider}: preview and full rendition "
+                                f"disagree on {mismatch}; re-checking the full file")
+                            verdict = inspect(full_path, full_prov) or \
+                                scene_vision.uninspected(
+                                    scene_vision.PROVIDER_FAILURE)
+                            inspected_count += 1
+                        path, provenance = full_path, full_prov
+                        if not verdict.usable():
+                            log(f"   rejected on the full rendition: "
+                                f"{scene_vision.explain(verdict)}")
+                            rejected.append((path, provenance, index, verdict))
+                            continue
                     if not verdict.inspected:
                         # No key, unreadable frames, a provider error. Fall
                         # back to ranking rather than discarding a clip nobody

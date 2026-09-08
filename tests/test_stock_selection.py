@@ -115,7 +115,7 @@ def test_an_excluded_asset_is_not_returned_again(tmp_path, monkeypatch):
 
     monkeypatch.setattr(stock_media, "_search_cached", fake_search)
     monkeypatch.setattr(stock_media, "download_cached",
-                        lambda a, q, c: (str(tmp_path / "f.mp4"),
+                        lambda a, q, c, variant='full': (str(tmp_path / "f.mp4"),
                                          {"asset_id": a.asset_id,
                                           "provider": a.provider,
                                           "media_type": "video", "query": q}))
@@ -135,7 +135,7 @@ def test_exclude_defaults_to_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(stock_media, "_search_cached",
                         lambda *a, **k: [_asset(asset_id="only")])
     monkeypatch.setattr(stock_media, "download_cached",
-                        lambda a, q, c: (str(tmp_path / "f.mp4"),
+                        lambda a, q, c, variant='full': (str(tmp_path / "f.mp4"),
                                          {"asset_id": a.asset_id,
                                           "provider": a.provider,
                                           "media_type": "video", "query": q}))
