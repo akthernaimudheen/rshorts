@@ -129,6 +129,7 @@ BETA_ALLOWED_ROUTES = frozenset({
     "POST /api/ranking/generate",
     "GET /api/ranking/capability",
     "GET /api/faceless/capability",
+    "GET /api/voices/{voice_id}/preview",
     "GET /api/clips",
     "GET /api/clips/{clip_id}/download",
     "GET /api/clips/{clip_id}/preview",

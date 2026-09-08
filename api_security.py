@@ -78,6 +78,10 @@ RATE_LIMITS = {
     "password_reset": (int(os.environ.get("RL_RESET", "5")), 3600),
     "upload": (int(os.environ.get("RL_UPLOAD", "20")), 3600),
     "job_create": (int(os.environ.get("RL_JOB", "30")), 3600),
+    # Cheap after the first hit - the sample is fixed and cached - but the
+    # first request for a voice is a paid synthesis, so one account must not
+    # be able to walk the catalogue in a loop.
+    "voice_preview": (int(os.environ.get("RL_VOICE_PREVIEW", "60")), 3600),
     "download": (int(os.environ.get("RL_DOWNLOAD", "120")), 3600),
 }
 

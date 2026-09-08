@@ -23,7 +23,7 @@ import logging
 import os
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import desc, func, select
 
@@ -33,6 +33,7 @@ import recovery_mail
 import api_security
 import entitlements
 import faceless_service
+import voice_previews
 import ranking_service
 import jobqueue
 import product_config
@@ -681,6 +682,46 @@ def delete_job(job_id: str, request: Request, user=Depends(require_user),
 # --------------------------------------------------------------------------- #
 # faceless video — topic in, narrated short out
 # --------------------------------------------------------------------------- #
+
+@router.get("/api/voices/{voice_id}/preview")
+def voice_preview(voice_id: str, request: Request, user=Depends(require_user)):
+    """A short fixed sample of one narrator.
+
+    Charges no credits. Choosing a voice from a one-line description is
+    guessing, and the only alternative was rendering a whole video to find
+    out - which costs credits and minutes, so in practice the catalogue would
+    go unused.
+
+    The sample text is fixed and identical for everyone, so the whole
+    catalogue is one synthesis per voice ever; every later listen is a file
+    read. It holds no customer content, which is why this cache is shared
+    while the narration cache is per-user.
+    """
+    # Rate limited per user despite being cheap: the first request for a voice
+    # is a paid synthesis, and nothing else stops one account walking the
+    # catalogue in a loop.
+    check_rate_limit("voice_preview", user.id)
+    try:
+        path = voice_previews.get_or_create(voice_id)
+    except voice_previews.PreviewUnavailable as exc:
+        code = str(exc)
+        raise SafeError(
+            503 if code in ("preview_budget_exhausted", "provider_error",
+                            "provider_not_configured") else 404,
+            {"unknown_voice": "That voice is not in the catalogue.",
+             "previews_disabled": "Voice previews are switched off.",
+             "preview_budget_exhausted": "Voice previews are temporarily "
+                                         "unavailable. The narrators still "
+                                         "work for generating videos.",
+             "provider_not_configured": "Voice previews are unavailable.",
+             }.get(code, "That preview could not be produced."),
+            code=code)
+
+    return FileResponse(
+        path, media_type="audio/wav",
+        headers={"Cache-Control": "private, max-age=86400",
+                 "Content-Disposition": 'inline; filename="preview.wav"'})
+
 
 @router.get("/api/faceless/capability")
 def faceless_capability(user=Depends(require_user)):
