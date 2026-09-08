@@ -80,6 +80,8 @@ BETA_ALLOWED_ROUTES = frozenset({
     "POST /api/admin/beta/controls",
     "GET /api/admin/beta/jobs",
     "GET /api/admin/beta/credits",
+    "GET /api/admin/clips/held",
+    "POST /api/admin/clips/{clip_id}/release",
     "GET /api/admin/beta/audit",
     # liveness / readiness / build info
     "GET /health",

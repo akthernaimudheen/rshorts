@@ -40,6 +40,7 @@ import product_config
 import provider_config
 import source_urls
 import storage
+import export_gate
 from api_deps import (clear_session_cookie, get_db, owned_clip, owned_job,
                       owned_upload, require_admin, require_csrf, require_user,
                       set_session_cookie)
@@ -238,8 +239,12 @@ def _job_json(job: Job, db=None):
     }
 
 
-def _clip_json(clip: Asset):
+def _clip_json(clip: Asset, user=None):
     meta = clip.meta if isinstance(clip.meta, dict) else {}
+    # A property of the clip AND the viewer: the same export is held from its
+    # owner and visible to an operator, which is what keeps a hold
+    # diagnosable instead of a dead end.
+    is_held = export_gate.held(meta, user)
     return {
         "id": clip.id,
         "jobId": clip.job_id,
@@ -258,12 +263,21 @@ def _clip_json(clip: Asset):
         "narrationProvider": meta.get("narrationProvider"),
         "narration": meta.get("narration") or [],
         "attribution": meta.get("attribution") or [],
+        # Surfaced at last. The pipeline has been recording this per video for
+        # some time and no client could see it, so an export with seven
+        # unconfirmed scenes looked exactly like one with none.
+        "needsSceneReview": export_gate.flagged(meta),
+        "unresolvedSceneCount": export_gate.unresolved_count(meta),
+        "held": is_held,
+        "heldReason": export_gate.explain(meta) if is_held else None,
+        "sceneReviewReleasedAt": meta.get("sceneReviewReleasedAt"),
         "expiresAt": (as_aware(clip.expires_at).isoformat()
                       if clip.expires_at else None),
         # Deliberately NOT a file URL. Clips are reachable only through the
-        # authenticated endpoints below.
-        "previewPath": f"/api/clips/{clip.id}/preview",
-        "downloadPath": f"/api/clips/{clip.id}/download",
+        # authenticated endpoints below - and while an export is held there is
+        # no path at all, so an interface cannot offer a button that 409s.
+        "previewPath": None if is_held else f"/api/clips/{clip.id}/preview",
+        "downloadPath": None if is_held else f"/api/clips/{clip.id}/download",
     }
 
 
@@ -631,7 +645,7 @@ def job_status(job_id: str, user=Depends(require_user), db=Depends(get_db)):
                             Asset.deleted_at.is_(None))
         .order_by(Asset.created_at)
     ).scalars().all()
-    return {"job": _job_json(job, db), "clips": [_clip_json(c) for c in clips]}
+    return {"job": _job_json(job, db), "clips": [_clip_json(c, user) for c in clips]}
 
 
 @router.post("/api/jobs/{job_id}/cancel")
@@ -878,10 +892,15 @@ def list_clips(user=Depends(require_user), db=Depends(get_db), limit: int = 100)
                             Asset.deleted_at.is_(None))
         .order_by(desc(Asset.created_at)).limit(max(1, min(limit, 500)))
     ).scalars().all()
-    return {"clips": [_clip_json(c) for c in rows]}
+    return {"clips": [_clip_json(c, user) for c in rows]}
 
 
 def _stream_asset(db, *, clip: Asset, user, disposition: str):
+    # Checked here rather than only in the two routes, so a future caller
+    # cannot reach the bytes by a path that forgot the gate.
+    if export_gate.held(clip.meta, user):
+        raise SafeError(409, export_gate.explain(clip.meta),
+                        code=export_gate.HELD_CODE)
     if clip.expires_at is not None and as_aware(clip.expires_at) <= utcnow():
         raise SafeError(410, "That file has passed its retention window.",
                         code="expired")
@@ -926,6 +945,59 @@ def download_clip(clip_id: str, user=Depends(require_user), db=Depends(get_db)):
 # --------------------------------------------------------------------------- #
 # admin
 # --------------------------------------------------------------------------- #
+
+@router.get("/api/admin/clips/held")
+def held_clips(admin=Depends(require_admin), db=Depends(get_db)):
+    """Exports waiting on a scene review, oldest first.
+
+    The queue this gate creates. A hold with nowhere to see it is just a
+    customer whose video never arrived, so the operator surface ships in the
+    same change as the hold.
+    """
+    rows = db.execute(
+        select(Asset).where(Asset.kind == AssetKind.clip)
+        .order_by(Asset.created_at.asc()).limit(200)).scalars().all()
+    waiting = [row for row in rows
+               if export_gate.flagged(row.meta) and not export_gate.released(row.meta)]
+    return {"clips": [{
+        "id": row.id,
+        "jobId": row.job_id,
+        "userId": row.user_id,
+        "name": row.display_name,
+        "title": (row.meta or {}).get("title"),
+        "unresolvedSceneCount": export_gate.unresolved_count(row.meta),
+        # The operator's evidence, unlike the owner-facing message: which
+        # scenes, what was searched for, and why nobody could confirm it.
+        "unresolvedScenes": (row.meta or {}).get("unresolvedScenes") or [],
+        "renderBudget": (row.meta or {}).get("renderBudget"),
+        "createdAt": as_aware(row.created_at).isoformat() if row.created_at else None,
+    } for row in waiting]}
+
+
+@router.post("/api/admin/clips/{clip_id}/release")
+def release_clip(clip_id: str, admin=Depends(require_admin),
+                 _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Let one held export through to its owner.
+
+    Not owner-scoped, because the point is that somebody other than the owner
+    decides. Recorded in the audit log with who did it: a release overrides an
+    automated judgement, and that must never be anonymous.
+    """
+    clip = db.scalar(select(Asset).where(Asset.id == clip_id,
+                                         Asset.kind == AssetKind.clip))
+    if clip is None:
+        raise SafeError(404, "Not found.", code="not_found")
+    if not export_gate.flagged(clip.meta):
+        raise SafeError(409, "That export is not held.", code="not_held")
+    clip.meta = export_gate.release(clip.meta, admin)
+    accounts.audit(db, action="clip.scene_review_released",
+                   actor_user_id=admin.id, subject_user_id=clip.user_id,
+                   object_type="asset", object_id=clip.id,
+                   detail={"unresolvedScenes":
+                           export_gate.unresolved_count(clip.meta)})
+    db.commit()
+    return {"clip": _clip_json(clip, admin)}
+
 
 @router.post("/api/admin/invitations")
 def create_invitation(body: InviteBody, request: Request,
