@@ -936,6 +936,21 @@ def _with_verdict(provenance: dict, verdict) -> dict:
             "reviewReason": explanation}
 
 
+def _unlooked(inspect, inspected_count: int):
+    """The verdict for a clip that is being returned without being looked at.
+
+    There are two honest reasons and they are not the same: inspection was
+    never switched on, or it was and this shot's allowance ran out first.
+    Both are `uninspected`; the reason says which, so an operator can tell a
+    configuration from a budget.
+    """
+    if inspect is None:
+        return scene_vision.NOT_INSPECTED
+    return scene_vision.uninspected(
+        scene_vision.BUDGET_EXHAUSTED,
+        f"{inspected_count} candidates were inspected before this one")
+
+
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
           log=print, *, exclude: set[str] | None = None, inspect=None,
           inspect_budget: int = 0):
@@ -1049,7 +1064,17 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                                 f"{scene_vision.explain(verdict)}")
                             rejected.append((hit[0], hit[1], index, verdict))
                             continue
-                    return _finish(hit[0], hit[1], "cache", index)
+                    # Reached when the budget is spent, when inspection is
+                    # switched off, or when the verifier itself could not
+                    # reach a verdict. In every one of those cases nobody
+                    # looked at this clip, and it used to be returned with no
+                    # verification field at all - which reads downstream as a
+                    # finished scene, because "no reason to review" and "never
+                    # checked" were the same absence.
+                    return _finish(hit[0],
+                                   _with_verdict(hit[1],
+                                                 _unlooked(inspect, inspected_count)),
+                                   "cache", index)
                 images.append((None, query, hit, index))
                 continue
             try:
@@ -1083,7 +1108,14 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         best_ranked = (path, provenance, index, asset)
 
                     if inspect is None:
-                        return _finish(path, provenance, "network", index)
+                        # Inspection switched off entirely. The clip is not
+                        # worse for it, but it is unconfirmed, and an install
+                        # running without a vision key should be able to see
+                        # that rather than infer it.
+                        return _finish(path,
+                                       _with_verdict(provenance,
+                                                     scene_vision.NOT_INSPECTED),
+                                       "network", index)
                     if inspected_count >= inspect_budget:
                         # Budget spent and nothing has passed. Taking whatever
                         # candidate happens to be next is how verification made
@@ -1169,12 +1201,20 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
 
     # Stills only once no provider had video for any rung. Ordered by the rung
     # they came from, so the most precise still wins.
+    #
+    # Stills are never inspected - the verifier judges motion over an interval
+    # and there is none - so they are stamped uninspected rather than left
+    # unstamped. A Ken Burns push over a photograph nobody checked is exactly
+    # as unconfirmed as a clip nobody checked.
+    unlooked = _unlooked(inspect, inspected_count)
     for asset, query, hit, index in sorted(images, key=lambda item: item[3]):
         if hit:
-            return _finish(hit[0], hit[1], "cache", index)
+            return _finish(hit[0], _with_verdict(hit[1], unlooked),
+                           "cache", index)
         try:
             path, provenance = download_cached(asset, query, cache_dir)
-            return _finish(path, provenance, "network", index)
+            return _finish(path, _with_verdict(provenance, unlooked),
+                           "network", index)
         except (OSError, ValueError, urllib.error.URLError):
             log("   Still-image download unavailable; trying next licensed asset")
 

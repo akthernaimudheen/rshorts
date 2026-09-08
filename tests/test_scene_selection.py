@@ -118,11 +118,37 @@ def test_inspection_stops_at_the_budget(library):
     assert result is not None, "past the budget a candidate must still be returned"
 
 
-def test_no_inspector_means_no_behaviour_change(library):
+def test_no_inspector_picks_the_same_clip_but_says_it_is_unchecked(library):
+    """Switching inspection off must not change WHICH clip is chosen - and
+    must not make the result look checked.
+
+    This test used to assert the opposite: that no verification field appeared
+    at all. That absence was indistinguishable downstream from "no reason to
+    review", so an install running without a vision key presented every scene
+    as finished.
+    """
     library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "first")]
     result = stock_media.fetch(LADDER, 5.0, library["dir"])
     assert result[1]["asset_id"] == "first"
-    assert "verification" not in result[1]
+    assert result[1]["verificationState"] == scene_vision.UNINSPECTED
+    assert result[1]["needsReview"] is True
+
+
+def test_a_cache_hit_past_the_budget_is_not_silently_finished(library, tmp_path):
+    """Found by a real run: a warm cache plus a spent budget returned a clip
+    with no verification field, and the review screen showed the scene as
+    done. Nobody had looked at it."""
+    asset = _asset("pexels", "cached-one")
+    library["shelf"][("pexels", LADDER[0])] = [asset]
+    stock_media.fetch(LADDER, 5.0, library["dir"])      # warm the cache
+
+    result = stock_media.fetch(
+        LADDER, 5.0, library["dir"],
+        inspect=lambda p, prov: _bad(), inspect_budget=0)
+    assert result is not None
+    assert result[1]["verificationState"] == scene_vision.UNINSPECTED
+    assert result[1]["verificationReason"] == scene_vision.BUDGET_EXHAUSTED
+    assert result[1]["needsReview"] is True
 
 
 # --------------------------------------------------------------------------- #

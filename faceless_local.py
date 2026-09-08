@@ -29,6 +29,7 @@ import time
 from pydantic import BaseModel, Field
 
 import llm_backend
+import query_rewrite
 import scene_vision
 import stock_media
 import subtitles as _subs
@@ -42,6 +43,12 @@ MUSIC_DIR = os.path.join(REPO_DIR, "assets", "music")
 
 FPS = 30
 W, H = 1080, 1920
+
+# Stills reach the assembler whenever no provider had video for a beat -
+# Openverse and Wikimedia contribute mostly photographs. They become Ken Burns
+# segments, and they must not be fed to -stream_loop.
+_STILL_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif",
+                   ".tiff"}
 
 # Faceless narration needs a quiet caption treatment. Keep the clip generator's
 # animated preset unchanged; only colour changes within a faceless phrase.
@@ -511,25 +518,109 @@ def _requirement(beat) -> "scene_vision.MustShow":
         forbidden=forbidden)
 
 
+def _unresolved(found) -> bool:
+    """Whether a search result still needs a human to look at it."""
+    if not found:
+        return True
+    return bool(found[1].get("needsReview"))
+
+
+def _mark_rewrite(provenance: dict, attempt) -> dict:
+    """Record that this clip came from a rewritten search, and how.
+
+    An illustration is a legitimate answer when the thing cannot be filmed,
+    but it is not documentary footage of the thing, so it is labelled rather
+    than passed off as a find.
+    """
+    marked = {**provenance, "rewritten": True,
+              "rewriteStrategy": attempt.strategy}
+    if attempt.note:
+        marked["rewriteNote"] = attempt.note
+    if attempt.is_illustration():
+        marked["illustration"] = True
+        note = marked.get("reviewReason") or ""
+        marked["reviewReason"] = ((f"{note} | " if note else "")
+                                  + "illustration standing in for footage "
+                                    "that does not exist")
+    return marked
+
+
+def _better_of(first, second, attempt):
+    """Keep the rewritten result only when it is actually better.
+
+    Verified beats unverified, and that is the whole test. Otherwise the
+    original stands: a second unverified clip is not an improvement on the
+    first, and swapping for the sake of it would make the rewrite look like it
+    accomplished something it did not.
+    """
+    if second is None:
+        return first
+    marked = (second[0], _mark_rewrite(second[1], attempt), second[2])
+    if not _unresolved(marked):
+        return marked
+    return first if first is not None else marked
+
+
 def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
-              shot_total, log, context=""):
+              shot_total, log, context="", rewrites=None):
     """Find footage for one shot inside a beat.
 
     Returns {path, seconds, start, provenance}. Falls back to a gradient card
     for this shot alone rather than the whole beat, so one unmatched angle does
     not blank several seconds of video.
+
+    A search that resolves nothing gets ONE rewritten attempt, spending what is
+    left of this shot's candidate budget rather than a fresh one. Raising that
+    budget from three to six was tried first and barely moved the unresolved
+    rate: what remained were queries with no matching stock in existence, and
+    no amount of looking finds footage that was never shot.
     """
     must_show = _requirement(beat)
+    # Every inspection this shot performs, across the first search AND any
+    # rewritten one. Counted out here rather than inside `fetch` because the
+    # rewrite has to SHARE this shot's budget: the claim being tested is that a
+    # better query beats more looking, which is only a test if the amount of
+    # looking is held constant.
+    spent = {"count": 0}
+    # What the verifier already wrote down about the clips it turned away.
+    # Evidence about what these queries RETURN - collected for free all along,
+    # and until now thrown away.
+    turned_down = []
 
     def _inspect(path, provenance):
-        return scene_vision.verify(path, must_show, STOCK_CACHE,
-                                   duration=span, log_fn=log, context=context)
+        spent["count"] += 1
+        verdict = scene_vision.verify(path, must_show, STOCK_CACHE,
+                                      duration=span, log_fn=log, context=context)
+        if verdict is not None and verdict.state == scene_vision.REJECTED:
+            turned_down.append(query_rewrite.Rejection(
+                query=str(provenance.get("query") or ""),
+                reason=verdict.reason or "",
+                detail=verdict.detail or ""))
+        return verdict
 
     budget = scene_vision.max_candidates() if scene_vision.enabled() else 0
+    # Hold a little back so a rewritten query has something to spend - but only
+    # when a rewrite could actually happen, otherwise this is just a smaller
+    # budget for nothing.
+    reserve = max(1, budget // 3) if budget > 1 and query_rewrite.enabled() else 0
+
     found = stock_media.fetch(queries, span, STOCK_CACHE, log=log,
                               exclude=used,
                               inspect=_inspect if budget else None,
-                              inspect_budget=budget)
+                              inspect_budget=budget - reserve)
+
+    if reserve and _unresolved(found):
+        attempt = query_rewrite.rewrite(
+            must_show, list(queries)[:3], turned_down,
+            narration=getattr(beat, "narration", ""), log=log,
+            memo=rewrites)
+        if attempt:
+            left = max(0, budget - spent["count"])
+            second = stock_media.fetch(
+                attempt.queries, span, STOCK_CACHE, log=log, exclude=used,
+                inspect=_inspect if left else None, inspect_budget=left)
+            found = _better_of(found, second, attempt)
+
     label = f"beat {beat_index + 1}"
     if shot_total > 1:
         label += f" shot {shot_index + 1}/{shot_total}"
@@ -557,8 +648,6 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
                            "license": "First-party generated visual",
                            "attribution_url": "", "media_type": "generated",
                            "match": "none", "sourceStart": 0.0,
-            "needsReview": True,
-            "reviewReason": "no footage matched this line",
                            "needsReview": True,
                            "reviewReason": "no footage matched this line",
                            "query": beat.visual_query,
@@ -574,6 +663,10 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
     # viewer, and the broadening ladder makes it likely: the generic safety-net
     # query is the same shape for every beat, so it returns the same asset.
     used: set[str] = set()
+    # One rewrite per REQUIREMENT, not per shot. Every shot inside a beat
+    # shares that beat's contract, so without this a three-shot beat buys
+    # three model calls and gets three near-identical answers.
+    rewrites: dict = {}
     shot_list = []
     for i, (beat, dur) in enumerate(zip(beats, durations)):
         if shots:
@@ -589,7 +682,8 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                 # fallback.
                 ordered = queries[shot_index:] + queries[:shot_index]
                 entry = _one_shot(beat, span, ordered, used, out_dir,
-                                  i, shot_index, len(plan), log, context)
+                                  i, shot_index, len(plan), log, context,
+                                  rewrites=rewrites)
                 shot_list.append(entry)
             continue
         must_show = _requirement(beat)
@@ -668,7 +762,11 @@ def _segment(src: str, seconds: float, out: str, push_in: bool,
     #
     # Losing some of the action is better than a visible cut, so the offset
     # yields rather than the duration.
-    if start > 0:
+    #
+    # None of it applies to a still: there is no interval to seek into and no
+    # margin to eat, so the probe is skipped along with the seek.
+    still = os.path.splitext(src)[1].lower() in _STILL_SUFFIXES
+    if start > 0 and not still:
         available = _probe_duration(src)
         if available > 0:
             latest = available - seconds
@@ -685,13 +783,24 @@ def _segment(src: str, seconds: float, out: str, push_in: bool,
         f":s={W}x{H}:fps={FPS},"
         f"trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=yuv420p"
     )
+    # A still is looped by the image demuxer, never by -stream_loop.
+    #
+    # -stream_loop -1 on a single image HANGS: `trim` stops emitting once it
+    # has the frames it needs, so no output timestamp ever advances past -t,
+    # while the input side loops forever with nothing to stop it. ffmpeg spins
+    # until the timeout kills it and the whole render fails. Seeking into a
+    # still is meaningless too, so both are dropped together.
+    if still:
+        head = ["-loop", "1"]
+    else:
+        head = ["-stream_loop", "-1"]
+        # Input seeking, before -i, so ffmpeg jumps rather than decoding and
+        # discarding everything up to the offset. On a ten-minute source read
+        # for eight seconds that is the difference between instant and slow.
+        if start > 0:
+            head += ["-ss", f"{start:.3f}"]
     subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error",
-         "-stream_loop", "-1",
-         # Input seeking, before -i, so ffmpeg jumps rather than decoding and
-         # discarding everything up to the offset. On a ten-minute source read
-         # for eight seconds that is the difference between instant and slow.
-         *(["-ss", f"{start:.3f}"] if start > 0 else []),
+        ["ffmpeg", "-y", "-loglevel", "error", *head,
          "-i", src, "-t", f"{seconds + 0.2:.3f}",
          "-vf", vf, "-an", "-r", str(FPS),
          *video_encode_args(QUALITY_FAST), out],

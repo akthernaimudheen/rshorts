@@ -10,6 +10,43 @@ import subtitles
 import voice_config
 
 
+def _segment_args(monkeypatch, source, **kwargs):
+    """The ffmpeg command _segment builds, without running anything."""
+    seen = {}
+
+    def capture(args, **_):
+        if args and args[0] == "ffmpeg":
+            seen["args"] = args
+        # ffprobe asks for a duration; a long one keeps the seek unclamped.
+        return SimpleNamespace(returncode=0, stdout="600.0\n", stderr="")
+    monkeypatch.setattr(subprocess, "run", capture)
+    pipeline._segment(source, 2.8, "/tmp/out.mp4", True, **kwargs)
+    return seen["args"]
+
+
+def test_a_still_is_looped_by_the_image_demuxer_not_stream_loop(monkeypatch):
+    """-stream_loop -1 on a single image hangs until the timeout kills the
+    render: `trim` stops emitting once it has its frames, so no output
+    timestamp advances past -t while the input loops forever. Cost a whole
+    preview run when a beat fell through to a photograph.
+    """
+    args = _segment_args(monkeypatch, "/cache/photo.jpg")
+    assert "-stream_loop" not in args
+    assert args[args.index("-loop") + 1] == "1"
+
+
+def test_a_still_is_never_seeked_into(monkeypatch):
+    args = _segment_args(monkeypatch, "/cache/photo.JPEG", start=4.0)
+    assert "-ss" not in args
+
+
+@pytest.mark.parametrize("name", ["clip.mp4", "clip.webm", "clip.mov"])
+def test_video_still_loops_and_seeks_as_before(monkeypatch, name):
+    args = _segment_args(monkeypatch, f"/cache/{name}", start=4.0)
+    assert args[args.index("-stream_loop") + 1] == "-1"
+    assert args.index("-ss") < args.index("-i")
+
+
 def test_faceless_words_only_change_colour(tmp_path):
     preset = pipeline.FACELESS_CAPTION_STYLE
     assert subtitles.AUTO_CAPTION_STYLE["effect"] == "pop"
