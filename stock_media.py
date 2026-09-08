@@ -22,6 +22,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import scene_vision
+
 
 API_TIMEOUT = int(os.environ.get("STOCK_API_TIMEOUT_SECONDS", "15"))
 DOWNLOAD_TIMEOUT = int(os.environ.get("STOCK_DOWNLOAD_TIMEOUT_SECONDS", "60"))
@@ -724,6 +726,23 @@ def match_tier(query_index: int) -> str:
     return MATCH_RELATED if query_index == 1 else MATCH_GENERIC
 
 
+def _with_verdict(provenance: dict, verdict) -> dict:
+    """Attach one explicit verification state to a clip's provenance.
+
+    Every selected clip carries exactly one of verified / rejected /
+    uninspected, the check that failed, and a sentence naming it. Without this
+    an unverified clip is indistinguishable from a verified one the moment it
+    becomes a file on disk, which is how footage nobody looked at shipped as
+    though it had been checked.
+    """
+    return {**provenance,
+            "verification": verdict.as_evidence(),
+            "verificationState": verdict.state,
+            "verificationReason": verdict.reason,
+            "needsReview": verdict.needs_review(),
+            "reviewReason": scene_vision.explain(verdict)}
+
+
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
           log=print, *, exclude: set[str] | None = None, inspect=None,
           inspect_budget: int = 0):
@@ -828,12 +847,13 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     if inspect is not None and inspected_count < inspect_budget:
                         inspected_count += 1
                         verdict = inspect(hit[0], hit[1])
-                        if verdict is not None and getattr(verdict, "inspected", False):
+                        if verdict is not None and verdict.inspected:
                             if verdict.usable():
                                 return _finish(hit[0],
-                                               {**hit[1], "vision": verdict.as_evidence()},
+                                               _with_verdict(hit[1], verdict),
                                                "cache", index)
-                            log(f"   rejected cached '{query}': {verdict.reason}")
+                            log(f"   rejected cached '{query}': "
+                                f"{scene_vision.explain(verdict)}")
                             rejected.append((hit[0], hit[1], index, verdict))
                             continue
                     return _finish(hit[0], hit[1], "cache", index)
@@ -867,24 +887,38 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         # videos WORSE: it rejected the well-ranked clips, ran
                         # out of budget, and accepted a lower-ranked unverified
                         # one - losing the production quality without gaining
-                        # the relevance. Fall back to what ranking chose
-                        # instead, which is what this returned before
-                        # verification existed.
+                        # the relevance. Fall back to what ranking chose.
+                        #
+                        # Recorded as uninspected, never as verified. Nobody
+                        # looked at this clip, and a scene shipped on a spent
+                        # budget has exactly as little evidence behind it as
+                        # one that was never checked at all.
                         path, provenance, index = best_ranked
-                        return _finish(path, provenance, "network", index)
+                        log(f"   inspection budget spent; keeping the best "
+                            f"ranked clip for '{query}' unchecked")
+                        return _finish(
+                            path,
+                            _with_verdict(provenance, scene_vision.uninspected(
+                                scene_vision.BUDGET_EXHAUSTED,
+                                f"{inspect_budget} candidates were inspected "
+                                f"before this one")),
+                            "network", index)
 
                     inspected_count += 1
                     verdict = inspect(path, provenance)
-                    if verdict is None or not getattr(verdict, "inspected", False):
-                        # Inspection did not run - no key, unreadable frames, a
-                        # provider error. Fall back to ranking rather than
-                        # discarding a clip nobody actually looked at.
-                        return _finish(path, provenance, "network", index)
-                    if verdict.usable():
-                        return _finish(path, {**provenance,
-                                              "vision": verdict.as_evidence()},
+                    if verdict is None:
+                        verdict = scene_vision.uninspected(
+                            scene_vision.PROVIDER_FAILURE)
+                    if not verdict.inspected:
+                        # No key, unreadable frames, a provider error. Fall
+                        # back to ranking rather than discarding a clip nobody
+                        # actually looked at - but say that is what happened.
+                        return _finish(path, _with_verdict(provenance, verdict),
                                        "network", index)
-                    log(f"   rejected '{query}': {verdict.reason}")
+                    if verdict.usable():
+                        return _finish(path, _with_verdict(provenance, verdict),
+                                       "network", index)
+                    log(f"   rejected '{query}': {scene_vision.explain(verdict)}")
                     rejected.append((path, provenance, index, verdict))
             except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError,
                     urllib.error.HTTPError) as exc:
@@ -925,22 +959,17 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
         # still beats a gradient card, but a scene nothing verified must be
         # distinguishable downstream from one that passed - otherwise an
         # unresolved scene is indistinguishable from a finished one.
-        provenance = {**provenance, "needsReview": True,
-                      "reviewReason": ("no candidate was verified to show the "
-                                       "required action")}
-        if note is not None:
-            provenance = {**provenance, "vision": note.as_evidence(),
-                          "reviewReason": note.reason or provenance["reviewReason"]}
-        return _finish(path, provenance, "network", index)
+        verdict = note or scene_vision.uninspected(
+            scene_vision.BUDGET_EXHAUSTED,
+            "no candidate was verified to show the required action")
+        return _finish(path, _with_verdict(provenance, verdict),
+                       "network", index)
     if rejected:
         rejected.sort(key=lambda item: (item[2], -item[3].confidence))
         path, provenance, index, verdict = rejected[0]
         log("   no candidate showed the required action; using the closest "
             "and marking the scene for review")
-        return _finish(path, {**provenance, "vision": verdict.as_evidence(),
-                              "needsReview": True,
-                              "reviewReason": verdict.reason or
-                              "the verifier rejected this footage"},
+        return _finish(path, _with_verdict(provenance, verdict),
                        "network", index)
     return None
 

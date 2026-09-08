@@ -113,6 +113,16 @@ class _Beat(BaseModel):
         description="What must be happening on screen, e.g. 'the doctor "
                     "examining the patient'. Leave empty when the beat needs "
                     "only a mood or a place rather than a specific action.")
+    must_show_setting: str = Field(
+        default="",
+        description="The world the footage has to be in, e.g. 'a hospital or "
+                    "emergency care environment'. A correct action in the "
+                    "wrong place is still wrong.")
+    forbidden_substitutions: list[str] = Field(
+        default_factory=list,
+        description="Up to three plausible wrong answers a stock library "
+                    "would return for this query and that must be rejected, "
+                    "e.g. ['airport terminal', 'dental surgery', 'office'].")
 
     def visual_queries(self) -> list[str]:
         queries = [self.visual_query, *self.visual_alternatives]
@@ -129,6 +139,14 @@ class _Beat(BaseModel):
 class _Script(BaseModel):
     title: str
     hook: str = Field(description="A 3-6 word on-screen hook for the first frame.")
+    # One sentence naming the world this story lives in. Passed to the scene
+    # checker so a clip is judged on whether it BELONGS here, not only on
+    # whether it matches the words: a busy airport is a genuine "crowded
+    # hallway" and has no place in a hospital story.
+    story_context: str = Field(
+        default="",
+        description="One sentence describing the setting and domain of the "
+                    "whole video, e.g. 'emergency medicine inside a hospital'.")
     beats: list[_Beat]
 
 
@@ -212,6 +230,22 @@ coloured card.
     "plastic bottle floating underwater" / "diver collecting rubbish" /
     "ocean waves"
   The last one is deliberately generic. It is the safety net.
+
+- story_context is one sentence naming the world the whole video lives in.
+  Every clip is judged against it. "emergency medicine inside a hospital",
+  "home baking in a domestic kitchen".
+
+- must_show_setting is the world THIS beat must be in, and it is checked
+  separately from the action. This is where plausible wrong answers get
+  caught. A stock search for "crowded hallway" returns a busy airport, which
+  genuinely is a crowded hallway and belongs in no hospital story. A search
+  for "analysing patient data" returns a dental surgery, which genuinely is
+  analysing patient data and is not emergency care. Both were accepted at full
+  confidence before this field existed.
+
+- forbidden_substitutions lists up to three plausible wrong answers a stock
+  library would return for YOUR query. Think about what the words could
+  innocently mean somewhere else, and name those places.
 
 - must_show_subject and must_show_action state what has to be TRUE of the
   footage, not what to search for. A keyword search cannot tell a hospital
@@ -396,21 +430,36 @@ def shot_plan(seconds: float) -> list:
     return plan
 
 
+def _requirement(beat) -> "scene_vision.MustShow":
+    """The full visual contract for one beat.
+
+    Setting and exclusions are as load-bearing as the action: two real renders
+    accepted an airport and a dental surgery at confidence 1.0 because nothing
+    had said where the story lives.
+    """
+    forbidden = tuple(str(item).strip()
+                      for item in (getattr(beat, "forbidden_substitutions", None) or [])
+                      if str(item).strip())[:3]
+    return scene_vision.MustShow(
+        subject=getattr(beat, "must_show_subject", "") or "",
+        action=getattr(beat, "must_show_action", "") or "",
+        setting=getattr(beat, "must_show_setting", "") or "",
+        forbidden=forbidden)
+
+
 def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
-              shot_total, log):
+              shot_total, log, context=""):
     """Find footage for one shot inside a beat.
 
     Returns {path, seconds, start, provenance}. Falls back to a gradient card
     for this shot alone rather than the whole beat, so one unmatched angle does
     not blank several seconds of video.
     """
-    must_show = scene_vision.MustShow(
-        subject=beat.must_show_subject or "",
-        action=beat.must_show_action or "")
+    must_show = _requirement(beat)
 
     def _inspect(path, provenance):
         return scene_vision.verify(path, must_show, STOCK_CACHE,
-                                   duration=span, log_fn=log)
+                                   duration=span, log_fn=log, context=context)
 
     budget = scene_vision.max_candidates() if scene_vision.enabled() else 0
     found = stock_media.fetch(queries, span, STOCK_CACHE, log=log,
@@ -453,7 +502,8 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
 
 
 def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=print,
-                *, return_provenance: bool = False, shots: bool = False):
+                *, return_provenance: bool = False, shots: bool = False,
+                context: str = ""):
     os.makedirs(STOCK_CACHE, exist_ok=True)
     paths, provenance = [], []
     # The same clip appearing in two beats of one short reads as a bug to a
@@ -475,16 +525,15 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                 # fallback.
                 ordered = queries[shot_index:] + queries[:shot_index]
                 entry = _one_shot(beat, span, ordered, used, out_dir,
-                                  i, shot_index, len(plan), log)
+                                  i, shot_index, len(plan), log, context)
                 shot_list.append(entry)
             continue
-        must_show = scene_vision.MustShow(
-            subject=beat.must_show_subject or "",
-            action=beat.must_show_action or "")
+        must_show = _requirement(beat)
 
         def _inspect(path, provenance, _need=must_show, _dur=dur):
             return scene_vision.verify(path, _need, STOCK_CACHE,
-                                       duration=_dur, log_fn=log)
+                                       duration=_dur, log_fn=log,
+                                       context=context)
 
         budget = scene_vision.max_candidates() if scene_vision.enabled() else 0
         found = stock_media.fetch(

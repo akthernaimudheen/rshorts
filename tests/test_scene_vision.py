@@ -38,8 +38,8 @@ def frames(monkeypatch):
 
 
 def _answer(monkeypatch, **fields):
-    base = {"shows": True, "confidence": 0.9, "start": 4.0, "end": 9.0,
-            "crop_safe": True, "reason": "a clinician leans over a bed"}
+    base = {"shows_subject": True, "confidence": 0.9, "start": 4.0, "end": 9.0,
+            "crop_safe": True, "detail": "a clinician leans over a bed"}
     base.update(fields)
     monkeypatch.setattr(scene_vision, "_ask", lambda *a, **k: base)
     return base
@@ -86,7 +86,8 @@ def test_a_model_error_does_not_raise(tmp_path, monkeypatch, frames):
 
     verdict = scene_vision.verify("c.mp4", DOCTOR, str(tmp_path))
     assert verdict.inspected is False
-    assert verdict.shows is True, "an uninspected clip must not be treated as rejected"
+    assert verdict.state == scene_vision.UNINSPECTED, \
+        "an uninspected clip must not be treated as rejected"
 
 
 def test_unreadable_frames_are_not_inspected(tmp_path, monkeypatch):
@@ -112,10 +113,12 @@ def test_a_confident_match_is_usable(tmp_path, monkeypatch, frames):
 
 
 def test_a_refusal_is_respected(tmp_path, monkeypatch, frames):
-    _answer(monkeypatch, shows=False, reason="an empty corridor")
+    _answer(monkeypatch, shows_subject=False,
+        detail="an empty corridor")
     verdict = scene_vision.verify("c.mp4", DOCTOR, str(tmp_path))
     assert verdict.usable() is False
-    assert "corridor" in verdict.reason
+    assert "corridor" in verdict.detail
+    assert verdict.reason == scene_vision.CONTENT_MISMATCH
 
 
 def test_low_confidence_is_not_usable(tmp_path, monkeypatch, frames):
@@ -168,12 +171,14 @@ def test_confidence_is_clamped_to_a_probability(tmp_path, monkeypatch, frames, v
 def test_a_garbage_response_does_not_raise(tmp_path, monkeypatch, frames):
     monkeypatch.setattr(scene_vision, "_ask", lambda *a, **k: {"nonsense": True})
     verdict = scene_vision.verify("c.mp4", DOCTOR, str(tmp_path))
-    assert verdict.shows is False and verdict.inspected is True
+    assert verdict.state == scene_vision.REJECTED
+    assert verdict.inspected is True
 
 
 def test_an_overlong_reason_is_truncated(tmp_path, monkeypatch, frames):
-    _answer(monkeypatch, reason="x" * 5000)
-    assert len(scene_vision.verify("c.mp4", DOCTOR, str(tmp_path)).reason) <= 300
+    _answer(monkeypatch, detail="x" * 5000)
+    assert len(scene_vision.verify("c.mp4", DOCTOR,
+                                   str(tmp_path)).detail) <= 300
 
 
 # --------------------------------------------------------------------------- #

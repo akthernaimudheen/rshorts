@@ -14,6 +14,7 @@ import pytest
 
 import faceless_local
 import stock_media
+import scene_vision
 from scene_vision import Verdict
 from stock_media import Asset
 
@@ -29,14 +30,17 @@ def _asset(provider, asset_id):
 
 
 def _good(**kw):
-    base = dict(shows=True, confidence=0.9, reason="the action is visible",
-                start=4.0, end=9.0, crop_safe=True, inspected=True)
+    base = dict(state=scene_vision.VERIFIED, confidence=0.9,
+                detail="the action is visible", start=4.0, end=9.0,
+                shows_subject=True, setting_ok=True, crop_safe=True)
     base.update(kw)
     return Verdict(**base)
 
 
-def _bad(reason="an empty corridor"):
-    return Verdict(shows=False, confidence=0.8, reason=reason, inspected=True)
+def _bad(detail="an empty corridor", reason=None):
+    return Verdict(state=scene_vision.REJECTED,
+                   reason=reason or scene_vision.CONTENT_MISMATCH,
+                   detail=detail, confidence=0.8, shows_subject=False)
 
 
 @pytest.fixture()
@@ -81,7 +85,7 @@ def test_a_clip_that_matches_the_words_but_not_the_action_is_rejected(library):
         inspect_budget=3)
 
     assert result[1]["asset_id"] == "exam"
-    assert result[1]["vision"]["shows"] is True
+    assert result[1]["verificationState"] == scene_vision.VERIFIED
 
 
 def test_the_evidence_travels_with_the_asset(library):
@@ -90,8 +94,8 @@ def test_the_evidence_travels_with_the_asset(library):
         LADDER, 5.0, library["dir"],
         inspect=lambda p, prov: _good(reason="a clinician leans over a bed"),
         inspect_budget=3)
-    assert "clinician" in result[1]["vision"]["reason"]
-    assert result[1]["vision"]["promptVersion"]
+    assert "clinician" in result[1]["verification"]["reason"]
+    assert result[1]["verification"]["promptVersion"]
 
 
 # --------------------------------------------------------------------------- #
@@ -118,7 +122,7 @@ def test_no_inspector_means_no_behaviour_change(library):
     library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "first")]
     result = stock_media.fetch(LADDER, 5.0, library["dir"])
     assert result[1]["asset_id"] == "first"
-    assert "vision" not in result[1]
+    assert "verification" not in result[1]
 
 
 # --------------------------------------------------------------------------- #
@@ -129,8 +133,7 @@ def test_an_uninspected_verdict_is_not_a_rejection(library):
     """No key, unreadable frames, a provider error. A clip nobody actually
     looked at must not be discarded as though it had failed."""
     library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "only")]
-    never_looked = Verdict(shows=True, confidence=0.0, reason="not inspected",
-                           inspected=False)
+    never_looked = scene_vision.uninspected(scene_vision.PROVIDER_FAILURE)
 
     result = stock_media.fetch(LADDER, 5.0, library["dir"],
                                inspect=lambda p, prov: never_looked,
@@ -149,8 +152,9 @@ def test_the_closest_rejected_clip_beats_a_gradient_card(library):
 
     assert result is not None
     assert result[1]["asset_id"] == "weak"
-    assert result[1]["vision"]["shows"] is False, \
+    assert result[1]["verificationState"] != scene_vision.VERIFIED, \
         "a rejected clip must not be recorded as a verified match"
+    assert result[1]["needsReview"] is True
 
 
 def test_a_more_precise_rejection_is_preferred_over_a_generic_one(library):
@@ -277,7 +281,7 @@ def test_a_usable_cached_clip_carries_its_evidence(library, monkeypatch):
                                inspect=lambda p, prov: _good(),
                                inspect_budget=3)
     assert result[1]["asset_id"] == "cached"
-    assert result[1]["vision"]["shows"] is True
+    assert result[1]["verificationState"] == scene_vision.VERIFIED
 
 
 # --------------------------------------------------------------------------- #
@@ -378,8 +382,10 @@ def test_the_fallback_still_carries_the_rejection_evidence(library):
         inspect_budget=3)
 
     assert result[1]["asset_id"] == "only"
-    assert result[1]["vision"]["shows"] is False
-    assert "fire truck" in result[1]["vision"]["reason"]
+    assert result[1]["verificationState"] != scene_vision.VERIFIED
+    # The rejection's own words must survive into the salvage, or the review
+    # screen can only say "unverified" without saying what was wrong.
+    assert "fire truck" in result[1]["reviewReason"]
 
 
 # --------------------------------------------------------------------------- #
@@ -408,15 +414,19 @@ def test_a_verified_scene_is_not_marked(library):
     assert not result[1].get("needsReview")
 
 
-def test_an_uninspected_scene_is_not_marked(library):
-    """Verification never ran, so there is nothing to review. Marking every
-    scene when the provider is down would make the flag meaningless."""
+def test_an_uninspected_scene_is_marked_for_review(library):
+    """Reversed deliberately. The earlier reasoning was that a provider
+    outage should not mark every scene - but "nobody looked at this" is
+    exactly what a creator needs to know before publishing, and it is the
+    same amount of evidence as a rejection: none. The REASON distinguishes a
+    provider outage from a spent budget, so a UI can still tell them apart."""
     library["shelf"][("pexels", LADDER[0])] = [_asset("pexels", "only")]
-    never = Verdict(shows=True, confidence=0.0, reason="not inspected",
-                    inspected=False)
+    never = scene_vision.uninspected(scene_vision.PROVIDER_FAILURE)
     result = stock_media.fetch(LADDER, 5.0, library["dir"],
                                inspect=lambda p, prov: never, inspect_budget=3)
-    assert not result[1].get("needsReview")
+    assert result[1]["needsReview"] is True
+    assert result[1]["verificationState"] == scene_vision.UNINSPECTED
+    assert result[1]["verificationReason"] == scene_vision.PROVIDER_FAILURE
 
 
 def test_a_gradient_card_is_always_unresolved():

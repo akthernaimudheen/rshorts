@@ -219,12 +219,22 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
 
     stage("reframing")            # visuals
     shots = faceless_local.fetch_broll(
-        script.beats, durations, workdir, log=_relay(stage), shots=True)
+        script.beats, durations, workdir, log=_relay(stage), shots=True,
+        # The world the story lives in. Every clip is judged on whether it
+        # BELONGS here, not only on whether it matches the words: a busy
+        # airport is a genuine "crowded hallway" and has no place in a
+        # hospital story.
+        context=getattr(script, "story_context", "") or "")
     broll = [shot["path"] for shot in shots]
     attribution = [shot["provenance"] for shot in shots]
     faceless_local.stock_media.write_attributions(workdir, attribution)
-    # Where to start reading each clip. Zero unless the scene was inspected
-    # and the action was seen to begin later than the first frame.
+
+    # Scene review is a VIDEO-level fact derived from the shots. If any shot
+    # was rejected or never inspected then nobody has confirmed this video,
+    # and the creator needs to be told which scenes rather than left to guess.
+    # The draft stays playable: an unverified scene is a reason to look, not a
+    # reason to withhold the work.
+    unresolved = [entry for entry in attribution if entry.get("needsReview")]
 
     if check_cancelled:
         check_cancelled()
@@ -258,7 +268,16 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
                  # Recorded so the UI can say the visuals are placeholders
                  # rather than letting the customer wonder.
                  "stockFootage": provider_config.feature_available(
-                     "stock_footage")},
+                     "stock_footage"),
+                 "needsSceneReview": bool(unresolved),
+                 "unresolvedScenes": [
+                     {"beat": entry.get("beat"),
+                      "shot": entry.get("shot", 1),
+                      "query": entry.get("query"),
+                      "state": entry.get("verificationState", "uninspected"),
+                      "reason": entry.get("verificationReason"),
+                      "explanation": entry.get("reviewReason")}
+                     for entry in unresolved]},
     }]
 
 

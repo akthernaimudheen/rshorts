@@ -5,26 +5,41 @@ FIRST-PARTY MODULE. Not derived from the deleted `cloud/` package.
 Keyword search answers "is this footage about hospitals". It cannot answer "is
 someone examining a patient in it", and those are different questions: a
 hospital corridor, a stock photo of a stethoscope and a doctor checking a
-pulse all match the same words. This module looks at the frames and answers
-the second question.
+pulse all match the same words. This module looks at the frames.
 
-WHAT IT RETURNS THAT SEARCH CANNOT
+WHY THE CHECKS ARE SEPARATE
+---------------------------
+A clip can fail for reasons that are not interchangeable, and collapsing them
+into one boolean destroyed information that mattered. A real render rejected a
+clip whose recorded reason read "two doctors in white coats are looking at and
+discussing a chart" - which describes a match. It had failed on crop safety,
+and nothing in the record said so.
+
+So content, setting, crop and confidence are judged and reported separately,
+and a rejection always names the check that failed.
+
+WHY SETTING IS ITS OWN REQUIREMENT
 ----------------------------------
-* Whether the required action is actually depicted, with a reason.
-* WHERE in the clip it happens. The pipeline otherwise reads from the first
-  seconds, which for archival film is a title card and for stock is usually
-  an establishing beat before anything happens.
-* Whether the subject survives the centre crop to 9:16. A wide two-shot can
-  depict the action perfectly and lose both people once cropped to vertical.
+Also from a real render: a triage video accepted "crowded hallway" at
+confidence 1.0 with the reason "a busy airport environment", and "computer
+analyzing patient data" at 1.0 with "the dentist is analyzing dental 3D
+scans". Both answered the question they were given. Neither belonged in a
+hospital story, because nothing had said the setting mattered.
 
-BOUNDS, BECAUSE THIS SPENDS MONEY AND TIME
-------------------------------------------
-Every knob is capped and every cap is an environment variable. A verification
-pass that can run unbounded on a queue of jobs is a bill, not a feature. The
-per-job ceiling remains the worker's timeout; these are the inner limits.
+Confidence 1.0 is the model asserting it can see something. It is not proof
+that the thing belongs in this video.
 
-Off by default. `SCENE_VISION_ENABLED=true` turns it on, and with it off the
-pipeline behaves exactly as it did before.
+THREE STATES, ALWAYS EXACTLY ONE
+--------------------------------
+verified     looked at, and every check passed
+rejected     looked at, and a named check failed
+uninspected  not looked at - budget spent, provider down, no key, no frames
+
+An uninspected clip is NOT a verified one. It used to become indistinguishable
+from a verified clip once it was a file on disk, which is how footage nobody
+had checked shipped as though it had been.
+
+Off by default. `SCENE_VISION_ENABLED=true` turns it on.
 """
 
 from __future__ import annotations
@@ -34,23 +49,38 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 
 log = logging.getLogger("scene_vision")
 
 # Bumped whenever the prompt or the verdict shape changes, because a cached
 # verdict from an older prompt answers a different question.
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 
-# Pinned to a lite model rather than the "latest" alias. Three reasons:
-# classifying what is in a frame does not need a frontier model; the alias
-# routes to whatever is newest and therefore busiest, and returned
-# 503 "this model is currently experiencing high demand" while this was being
-# built; and an alias that silently changes model invalidates every cached
-# verdict without the cache key noticing, because the key records the name it
-# was given rather than the model that answered. hook_grounding.py already
-# defaults to the same family.
+# Pinned to a lite model rather than the "latest" alias. Classifying what is in
+# a frame does not need a frontier model; the alias routes to whatever is
+# newest and therefore busiest, and returned 503 "high demand" while this was
+# being built; and an alias that silently changes model invalidates every
+# cached verdict without the cache key noticing.
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
+
+# --------------------------------------------------------------------------- #
+# states and reasons
+# --------------------------------------------------------------------------- #
+
+VERIFIED = "verified"
+REJECTED = "rejected"
+UNINSPECTED = "uninspected"
+STATES = (VERIFIED, REJECTED, UNINSPECTED)
+
+CONTENT_MISMATCH = "content_mismatch"      # the subject or action is not there
+SETTING_MISMATCH = "setting_mismatch"      # right action, wrong world
+UNSAFE_CROP = "unsafe_crop"                # correct, but lost by the 9:16 crop
+LOW_CONFIDENCE = "low_confidence"          # the model is guessing
+PROVIDER_FAILURE = "provider_failure"      # no key, no frames, call failed
+BUDGET_EXHAUSTED = "budget_exhausted"      # inspection allowance spent
+REASONS = (CONTENT_MISMATCH, SETTING_MISMATCH, UNSAFE_CROP, LOW_CONFIDENCE,
+           PROVIDER_FAILURE, BUDGET_EXHAUSTED)
 
 
 # --------------------------------------------------------------------------- #
@@ -66,7 +96,6 @@ def _int(name: str, default: int, maximum: int) -> int:
 
 
 def enabled() -> bool:
-    """Off unless explicitly switched on."""
     return (os.environ.get("SCENE_VISION_ENABLED", "false").strip().lower()
             in {"1", "true", "yes", "on"})
 
@@ -91,13 +120,10 @@ def retries() -> int:
 
 
 def max_candidates() -> int:
-    """How many clips may be inspected for one beat."""
     return _int("SCENE_VISION_MAX_CANDIDATES", 3, 8)
 
 
 def frame_count() -> int:
-    """Frames sampled per clip. Too few and a brief action is missed between
-    samples; too many and each call costs more for little added certainty."""
     return _int("SCENE_VISION_FRAMES", 6, 16)
 
 
@@ -115,50 +141,96 @@ def min_confidence() -> float:
 
 @dataclass(frozen=True)
 class MustShow:
-    """What a beat requires to be visible. Empty fields are not requirements.
+    """What a beat requires to be visible, and what may not stand in for it.
 
     Held separately from the search query because they are different things: a
     query is what to type into a stock library, this is what has to be true of
     the result.
+
+    `setting` exists because a correct action in the wrong world is still
+    wrong. A stock library will happily return an airport for "crowded
+    hallway" and a dental surgery for "analysing patient data", and both are
+    honest answers to the question that was asked.
     """
     subject: str = ""
     action: str = ""
     relationship: str = ""
+    setting: str = ""
+    forbidden: tuple = field(default_factory=tuple)
 
     def is_empty(self) -> bool:
-        return not any((self.subject.strip(), self.action.strip(),
-                        self.relationship.strip()))
+        return not any(part.strip() for part in
+                       (self.subject, self.action, self.relationship,
+                        self.setting))
 
     def describe(self) -> str:
-        parts = [p for p in (self.subject, self.action, self.relationship)
-                 if p and p.strip()]
-        return "; ".join(parts)
+        lines = []
+        if self.subject.strip():
+            lines.append(f"Subject that must be visible: {self.subject}")
+        if self.action.strip():
+            lines.append(f"Action that must be happening: {self.action}")
+        if self.relationship.strip():
+            lines.append(f"Relationship that must be clear: {self.relationship}")
+        if self.setting.strip():
+            lines.append(f"Setting the footage must be in: {self.setting}")
+        if self.forbidden:
+            lines.append("Must NOT be any of these, even if they look similar: "
+                         + ", ".join(self.forbidden))
+        return "\n".join(lines)
+
+    def identity(self) -> str:
+        """Everything that changes the question, for the cache key."""
+        return "|".join([self.subject, self.action, self.relationship,
+                         self.setting,
+                         ",".join(sorted(self.forbidden))]).lower()
 
 
 @dataclass(frozen=True)
 class Verdict:
-    """The answer, including the honest negative cases."""
-    shows: bool
-    confidence: float
-    reason: str
-    start: float = 0.0          # source seconds where the action begins
-    end: float = 0.0            # source seconds where it has completed
-    crop_safe: bool = True      # subject survives the centre 9:16 crop
-    inspected: bool = False     # False when verification did not run at all
+    """One state, and when it is not verified, the check that failed."""
+    state: str = UNINSPECTED
+    reason: str | None = None
+    detail: str = ""                # what the model said it saw
+    confidence: float = 0.0
+    shows_subject: bool = False     # the subject/action is present
+    setting_ok: bool = True         # the world is right
+    crop_safe: bool = True          # survives the 9:16 centre crop
+    start: float = 0.0
+    end: float = 0.0
+
+    @property
+    def inspected(self) -> bool:
+        return self.state in (VERIFIED, REJECTED)
 
     def usable(self) -> bool:
-        return (self.shows and self.crop_safe
-                and self.confidence >= min_confidence())
+        return self.state == VERIFIED
+
+    def needs_review(self) -> bool:
+        """Rejected or uninspected: either way nobody confirmed this scene.
+
+        Uninspected counts. A clip that shipped because the inspection budget
+        ran out has exactly as little evidence behind it as one that was never
+        looked at for any other reason.
+        """
+        return self.state != VERIFIED
 
     def as_evidence(self) -> dict:
         data = asdict(self)
+        data["inspected"] = self.inspected
+        data["needsReview"] = self.needs_review()
         data["promptVersion"] = PROMPT_VERSION
         data["model"] = model_name()
+        data["explanation"] = explain(self)
         return data
 
 
-NOT_INSPECTED = Verdict(shows=True, confidence=0.0, reason="not inspected",
-                        inspected=False)
+def uninspected(reason: str, detail: str = "") -> Verdict:
+    """A clip nobody looked at, and why not."""
+    return Verdict(state=UNINSPECTED, reason=reason,
+                   detail=detail or reason.replace("_", " "))
+
+
+NOT_INSPECTED = uninspected(PROVIDER_FAILURE, "verification did not run")
 
 
 # --------------------------------------------------------------------------- #
@@ -170,7 +242,6 @@ def sample_times(duration: float, count: int) -> list:
 
     The edges are skipped deliberately: the opening frame is a fade or a title
     on a large fraction of real footage, and the closing frame is often black.
-    Neither tells you anything about the action.
     """
     if duration <= 0 or count <= 0:
         return []
@@ -215,50 +286,61 @@ def extract_frames(path: str, times: list, width: int = 512) -> list:
 # --------------------------------------------------------------------------- #
 
 PROMPT = """You are checking whether a stock clip can illustrate one line of a
-short video. You are shown frames sampled from the clip, in order, each labelled
-with its time in seconds.
+short video. You are shown frames sampled from the clip, in order, each
+labelled with its time in seconds.
 
-The line requires this to be visible:
+THE LINE REQUIRES:
 {requirement}
 
-Answer only about what you can see. Judging by the caption or the filename is
-the mistake this check exists to prevent.
+STORY CONTEXT - the clip has to belong in this, not merely match the words:
+{context}
 
-shows        true only if the required action or subject is genuinely visible.
-             A related setting is not enough: a hospital corridor does not show
-             a doctor examining a patient.
-confidence   0 to 1. Be strict. Use below 0.5 when you are inferring rather
-             than seeing.
-start, end   the seconds between which the required thing is visible, taken
-             from the frame labels. Give the widest range that stays true, and
-             leave the action room to complete rather than clipping it.
-crop_safe    the video will be centre-cropped to a tall 9:16 frame. False if
-             the important subject sits near the left or right edge and would
-             be cut off.
-reason       one short sentence naming what you actually saw.
+Answer only about what you can SEE. Judging by a caption or a filename is the
+mistake this check exists to prevent. Each field below is a SEPARATE
+judgement: do not let a strong yes on one carry another.
+
+shows_subject   true only if the required subject and action are genuinely
+                visible. A related setting is not enough - a hospital corridor
+                does not show a doctor examining a patient.
+setting_ok      true only if the footage is in the required setting AND is not
+                one of the excluded substitutions. This is where plausible
+                wrong answers get caught: a busy airport concourse is a
+                genuine "crowded hallway" and belongs in no hospital story; a
+                dental surgery genuinely shows "analysing patient data" and is
+                not emergency care. If a setting is required and you cannot
+                confirm it from the frames, answer false.
+crop_safe       the video will be centre-cropped to a tall 9:16 frame. False
+                if an important subject sits near the left or right edge and
+                would be cut off.
+confidence      0 to 1 for what you actually saw. Be strict. Below 0.5 when
+                you are inferring rather than seeing. Do not report high
+                confidence merely because the frames are sharp.
+start, end      the seconds between which the required thing is visible, taken
+                from the frame labels. Give the widest range that stays true,
+                and leave the action room to complete.
+detail          one short sentence naming what you actually saw, including the
+                setting. If you answered false to anything, say which and why.
 """
 
 
-class _Answer:
-    """Response schema. Defined lazily so pydantic stays an import-time
-    dependency of the caller rather than of this module."""
+def _schema():
+    from pydantic import BaseModel, Field
 
-    @staticmethod
-    def model():
-        from pydantic import BaseModel, Field
+    class SceneAnswer(BaseModel):
+        shows_subject: bool = Field(description="Subject and action visible?")
+        setting_ok: bool = Field(
+            default=True,
+            description="Right setting, and not an excluded substitute?")
+        crop_safe: bool = Field(default=True)
+        confidence: float = Field(description="0 to 1, strict.")
+        start: float = Field(default=0.0)
+        end: float = Field(default=0.0)
+        detail: str = Field(default="")
 
-        class SceneAnswer(BaseModel):
-            shows: bool = Field(description="Is the required thing visible?")
-            confidence: float = Field(description="0 to 1, strict.")
-            start: float = Field(default=0.0, description="Source seconds.")
-            end: float = Field(default=0.0, description="Source seconds.")
-            crop_safe: bool = Field(default=True)
-            reason: str = Field(default="")
-
-        return SceneAnswer
+    return SceneAnswer
 
 
-def _ask(frames: list, requirement: str, api_key: str) -> dict:
+def _ask(frames: list, requirement: str, context: str, api_key: str) -> dict:
     """One vision call. Split out so tests can stub it without a network."""
     from google import genai
     from google.genai import types as genai_types
@@ -271,10 +353,11 @@ def _ask(frames: list, requirement: str, api_key: str) -> dict:
                                                  mime_type="image/jpeg"))
     response = client.models.generate_content(
         model=model_name(),
-        contents=parts + [PROMPT.format(requirement=requirement)],
+        contents=parts + [PROMPT.format(requirement=requirement,
+                                        context=context or "(none given)")],
         config=genai_types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=_Answer.model(),
+            response_schema=_schema(),
         ))
     return json.loads(response.text) or {}
 
@@ -283,25 +366,29 @@ def _ask(frames: list, requirement: str, api_key: str) -> dict:
 # caching
 # --------------------------------------------------------------------------- #
 
-def cache_key(path: str, must_show: MustShow) -> str:
-    """Content-addressed, and versioned by prompt and model.
+def cache_key(path: str, must_show: MustShow, context: str = "",
+              aspect: str = "9:16", frames: int | None = None) -> str:
+    """Content-addressed, and versioned by everything that changes the answer.
 
-    Keyed on the file's bytes rather than its URL so the same asset reached
-    through two providers is inspected once, and so a re-download that differs
-    is not served a stale verdict.
+    A clip suitable for one narration is wrong for another, so the requirement,
+    the story context, the crop the answer was judged against, the model, the
+    prompt version, the sampling density and the confidence floor all
+    participate. Keying on the asset alone would serve one line's verdict to a
+    different line.
     """
     digest = hashlib.sha256()
     try:
         with open(path, "rb") as handle:
-            # A prefix is enough to identify an asset and keeps this cheap on
-            # a large file; the size is mixed in to separate truncated copies.
             digest.update(handle.read(1024 * 1024))
             digest.update(str(os.path.getsize(path)).encode())
     except OSError:
         digest.update(path.encode())
-    digest.update(b"\x00")
-    digest.update(must_show.describe().lower().encode())
-    digest.update(f"\x00{PROMPT_VERSION}\x00{model_name()}".encode())
+    for part in (must_show.identity(), (context or "").lower().strip(),
+                 aspect, PROMPT_VERSION, model_name(),
+                 str(frames if frames is not None else frame_count()),
+                 f"{min_confidence():.3f}"):
+        digest.update(b"\x00")
+        digest.update(str(part).encode())
     return digest.hexdigest()
 
 
@@ -331,25 +418,25 @@ def _store(cache_dir: str, key: str, verdict: Verdict) -> None:
 # --------------------------------------------------------------------------- #
 
 def verify(path: str, must_show: MustShow, cache_dir: str,
-           duration: float = 0.0, log_fn=None) -> Verdict:
+           duration: float = 0.0, log_fn=None, context: str = "") -> Verdict:
     """Inspect one clip against one requirement.
 
-    Never raises. Every failure - no key, no frames, a model error, a response
-    that does not parse - returns NOT_INSPECTED, which is truthful and lets the
-    caller fall back to the ranking it would have used anyway. Refusing to
-    render because a vision call failed would be a worse product than rendering
-    the keyword match.
+    Never raises. Every failure returns an UNINSPECTED verdict naming why,
+    which is truthful and lets the caller fall back to ranking. Refusing to
+    render because a vision call failed would be a worse product than
+    rendering the keyword match - but the result must not then be recorded as
+    though it had been checked.
     """
     say = log_fn or (lambda message: None)
     if not enabled() or must_show.is_empty():
-        return NOT_INSPECTED
+        return uninspected(PROVIDER_FAILURE, "verification not enabled")
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         say("   scene check skipped: no Gemini key")
-        return NOT_INSPECTED
+        return uninspected(PROVIDER_FAILURE, "no api key")
 
-    key = cache_key(path, must_show)
+    key = cache_key(path, must_show, context)
     cached = _load(cache_dir, key)
     if cached:
         try:
@@ -361,28 +448,27 @@ def verify(path: str, must_show: MustShow, cache_dir: str,
     frames = extract_frames(path, times)
     if not frames:
         say("   scene check skipped: no frames could be read")
-        return NOT_INSPECTED
+        return uninspected(PROVIDER_FAILURE, "no frames could be read")
 
     raw = None
     attempts = retries() + 1
     for attempt in range(attempts):
         try:
-            raw = _ask(frames, must_show.describe(), api_key)
+            raw = _ask(frames, must_show.describe(), context, api_key)
             break
         except Exception as exc:              # provider, network, parse
-            transient = _is_transient(exc)
-            if transient and attempt + 1 < attempts:
+            if _is_transient(exc) and attempt + 1 < attempts:
                 # Short, increasing pause. A demand spike clears in seconds;
                 # anything longer is not worth holding a render for.
                 time.sleep(1.5 * (attempt + 1))
                 continue
             say(f"   scene check unavailable: {type(exc).__name__}"
                 f"{' (retried)' if attempt else ''}")
-            return NOT_INSPECTED
+            return uninspected(PROVIDER_FAILURE, type(exc).__name__)
     if raw is None:
-        return NOT_INSPECTED
+        return uninspected(PROVIDER_FAILURE, "no answer from the provider")
 
-    verdict = _coerce(raw, frames)
+    verdict = _judge(raw, frames)
     _store(cache_dir, key, verdict)
     return verdict
 
@@ -402,8 +488,15 @@ def _is_transient(exc: Exception) -> bool:
                             "high demand", "overloaded"))
 
 
-def _coerce(raw: dict, frames: list) -> Verdict:
-    """Model output is untrusted. Clamp it into the frames we actually sent."""
+def _judge(raw: dict, frames: list) -> Verdict:
+    """Turn one model answer into a state and, on failure, the failed check.
+
+    Model output is untrusted input, so everything is clamped into the frames
+    actually sent. The check ORDER decides which reason is reported when more
+    than one fails, and runs from most fundamental to most incidental: it is
+    more useful to be told the action is absent than that the crop is unsafe
+    on footage that was wrong anyway.
+    """
     first, last = frames[0][0], frames[-1][0]
 
     def number(name, fallback):
@@ -416,13 +509,45 @@ def _coerce(raw: dict, frames: list) -> Verdict:
     end = min(max(number("end", last), start), last)
     if end <= start:
         start, end = first, last
-    return Verdict(
-        shows=bool(raw.get("shows")),
-        confidence=min(max(number("confidence", 0.0), 0.0), 1.0),
-        reason=str(raw.get("reason") or "")[:300],
-        start=round(start, 3), end=round(end, 3),
-        crop_safe=bool(raw.get("crop_safe", True)),
-        inspected=True)
+
+    shows = bool(raw.get("shows_subject"))
+    setting_ok = bool(raw.get("setting_ok", True))
+    crop_safe = bool(raw.get("crop_safe", True))
+    confidence = min(max(number("confidence", 0.0), 0.0), 1.0)
+    detail = str(raw.get("detail") or "")[:300]
+
+    common = dict(detail=detail, confidence=confidence, shows_subject=shows,
+                  setting_ok=setting_ok, crop_safe=crop_safe,
+                  start=round(start, 3), end=round(end, 3))
+
+    if not shows:
+        return Verdict(state=REJECTED, reason=CONTENT_MISMATCH, **common)
+    if not setting_ok:
+        return Verdict(state=REJECTED, reason=SETTING_MISMATCH, **common)
+    if not crop_safe:
+        return Verdict(state=REJECTED, reason=UNSAFE_CROP, **common)
+    if confidence < min_confidence():
+        return Verdict(state=REJECTED, reason=LOW_CONFIDENCE, **common)
+    return Verdict(state=VERIFIED, reason=None, **common)
+
+
+_LABELS = {
+    CONTENT_MISMATCH: "does not show the required subject or action",
+    SETTING_MISMATCH: "wrong setting for this story",
+    UNSAFE_CROP: "subject would be lost by the vertical crop",
+    LOW_CONFIDENCE: "the model was not confident enough",
+    PROVIDER_FAILURE: "verification could not run",
+    BUDGET_EXHAUSTED: "inspection budget spent before this candidate",
+}
+
+
+def explain(verdict: Verdict) -> str:
+    """One line naming the failed check, for a log or a review screen."""
+    if verdict.state == VERIFIED:
+        return f"verified ({verdict.confidence:.2f}): {verdict.detail}"
+    label = _LABELS.get(verdict.reason or "", verdict.reason or "unknown")
+    suffix = f" - {verdict.detail}" if verdict.detail else ""
+    return f"{verdict.state}: {label}{suffix}"
 
 
 def _probe_duration(path: str) -> float:
