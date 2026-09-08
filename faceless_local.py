@@ -352,10 +352,29 @@ def _write_styled(topic: str, beats: int, style, content_mode: str,
     # minute allowance and could not run alongside anything else.
     ceiling = 700 + 260 * max(1, beats)
 
+    def _ask(text):
+        """The primary text provider, falling back to Gemini on a quota wall.
+
+        The project has always named Gemini as the fallback for the free-tier
+        text provider; it was wired for the clip pipeline and never for script
+        generation, so a daily ceiling on the primary stopped this tool making
+        videos at all. Two hundred thousand tokens a day sounds ample until a
+        few renders and their retries have gone through it.
+        """
+        try:
+            data, _cost = llm_backend.generate_json(
+                text, _Script, max_output_tokens=ceiling)
+            return data
+        except Exception as exc:
+            if not (story_engine.is_rate_limited(exc)
+                    and story_engine.gemini_available()):
+                raise
+            log(f"   ⚠️ text provider refused: {str(exc)[:120]}")
+            return story_engine.write_with_gemini(text, _Script, log=log)
+
     script, notes = None, []
     for attempt in range(2):
-        data, _cost = llm_backend.generate_json(prompt, _Script,
-                                                max_output_tokens=ceiling)
+        data = _ask(prompt)
         candidate = _Script.model_validate(data)
         candidate.beats = candidate.beats[:beats]
         notes = story_engine.repair_notes(candidate, style)

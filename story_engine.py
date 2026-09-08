@@ -27,6 +27,8 @@ gate - is untouched and unaware a style was involved.
 
 from __future__ import annotations
 
+import os
+
 import story_style
 
 # Openings that announce themselves instead of starting. Checked after
@@ -195,6 +197,87 @@ waiting for. Empty otherwise; on every video it stops meaning anything.
 
 `title`: the file name a creator sees. Plain and descriptive.
 """
+
+
+def gemini_available() -> bool:
+    return bool(os.environ.get("GEMINI_API_KEY", "").strip())
+
+
+def write_with_gemini(prompt: str, schema, log=None):
+    """Ask Gemini for the script instead. Returns a dict, or raises.
+
+    The project has always named Gemini as the fallback for the free-tier
+    text provider, and it was wired for the clip pipeline's scoring passes and
+    never for script generation - so a Groq daily ceiling stopped the tool
+    producing videos at all, which is the one failure a documented fallback
+    exists to prevent. Groq's free tier is two hundred thousand tokens a day
+    and a seven-beat script costs about five thousand.
+
+    Deliberately a direct call rather than a route through `gemini_worker`:
+    that is a subprocess with fixed modes and its own prompt templates, and
+    adding a mode to it to send one string would be a much larger change than
+    the problem deserves. `scene_vision` already talks to this SDK the same
+    way.
+    """
+    say = log or (lambda message: None)
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("no Gemini key for the script fallback")
+
+    import time
+
+    from google import genai
+    from google.genai import types as genai_types
+
+    import scene_vision
+
+    # A PINNED model, not the "latest" alias. `GEMINI_MODEL` is set to
+    # gemini-flash-latest here and returned 503 "experiencing high demand" on
+    # the first call - the same lesson `scene_vision` already learned and
+    # pinned for: the alias routes to whatever is newest and therefore
+    # busiest. Its pinned choice is the default, and an operator can still
+    # override deliberately.
+    model = (os.environ.get("STORY_GEMINI_MODEL", "").strip()
+             or scene_vision.DEFAULT_MODEL)
+    say(f"   ↩️ primary text provider unavailable; writing with {model}")
+    client = genai.Client(api_key=key)
+
+    attempts = 3
+    for attempt in range(attempts):
+        try:
+            response = client.models.generate_content(
+                model=model, contents=prompt,
+                config=genai_types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=schema,
+                    temperature=0.9,
+                ))
+            break
+        except Exception as exc:
+            # A demand spike clears in seconds. Anything else is real, and
+            # waiting on it only makes the render slower.
+            transient = "503" in str(exc) or "UNAVAILABLE" in str(exc) \
+                or "high demand" in str(exc)
+            if not transient or attempt + 1 >= attempts:
+                raise
+            say(f"   {model} busy; retrying in {2 * (attempt + 1)}s")
+            time.sleep(2 * (attempt + 1))
+
+    parsed = getattr(response, "parsed", None)
+    if parsed is not None:
+        return parsed.model_dump() if hasattr(parsed, "model_dump") else parsed
+    import json
+    return json.loads(response.text or "{}")
+
+
+def is_rate_limited(exc: Exception) -> bool:
+    """Whether this failure is the provider refusing on quota.
+
+    Matched on the message because the OpenAI-compatible client surfaces it as
+    a RuntimeError carrying the body rather than as a typed error.
+    """
+    text = str(exc).lower()
+    return "429" in text or "rate limit" in text or "quota" in text
 
 
 def hook_is_dead(text: str) -> str:

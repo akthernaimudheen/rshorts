@@ -175,17 +175,51 @@ def test_the_music_licence_travels_with_the_export():
         assert key in credit
 
 
-def test_no_new_module_prints_a_credential():
-    """Nothing added here logs a key, and the redactor still covers the ones
-    that could reach a log."""
+def test_no_new_module_emits_a_credential():
+    """Reading a key is fine; putting it anywhere it can be seen is not.
+
+    This started as a ban on the string "API_KEY" anywhere in the new modules,
+    which was the wrong test: the Gemini script fallback has to READ the key,
+    and a blanket rule would have forced it to obscure the read rather than
+    proving anything about the key's safety. What matters is that the value
+    never reaches a log line, a return value or an exception.
+    """
     import job_errors
-    for module in ("story_engine", "story_timeline", "story_quality",
-                   "music_catalog", "sfx", "audio_mix", "story_overlay",
-                   "story_captions", "story_style"):
-        source = inspect.getsource(__import__(module))
-        assert "API_KEY" not in source, module
-        assert "DEEPGRAM_API_KEY" not in source, module
+
+    modules = ("story_engine", "story_timeline", "story_quality",
+               "music_catalog", "sfx", "audio_mix", "story_overlay",
+               "story_captions", "story_style")
+    for name in modules:
+        source = inspect.getsource(__import__(name))
+        # The key is only ever bound to a local and handed to a client.
+        for line in source.splitlines():
+            stripped = line.strip()
+            if "API_KEY" not in stripped or stripped.startswith("#"):
+                continue
+            assert stripped.startswith(("key =", "return bool(os.environ",
+                                        "key = os.environ")), \
+                f"{name}: {stripped}"
+        for emitter in ("say(f\"", "log(f\"", "print(f\""):
+            for line in source.splitlines():
+                if emitter in line:
+                    assert "key" not in line.lower() or "keyed" in line.lower(), \
+                        f"{name}: {line.strip()}"
     assert job_errors.redact("key=sk-abc123456789") != "key=sk-abc123456789"
+
+
+def test_the_gemini_fallback_never_returns_or_logs_its_key():
+    source = inspect.getsource(story_engine_module().write_with_gemini)
+    assert "return key" not in source
+    # The only use is constructing the client.
+    assert "api_key=key" in source
+    for line in source.splitlines():
+        if "say(" in line:
+            assert "key" not in line
+
+
+def story_engine_module():
+    import story_engine
+    return story_engine
 
 
 def test_the_pace_multiplier_is_clamped_by_the_provider():

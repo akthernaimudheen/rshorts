@@ -433,6 +433,68 @@ def test_every_delivery_the_styles_name_actually_exists():
         assert style.delivery in narration_provider.DELIVERY_SPEED, style.name
 
 
+def test_a_rate_limit_is_recognised_but_a_real_error_is_not():
+    assert story_engine.is_rate_limited(RuntimeError("LLM server 429 ..."))
+    assert story_engine.is_rate_limited(RuntimeError("tokens per day quota"))
+    assert not story_engine.is_rate_limited(RuntimeError("connection refused"))
+    assert not story_engine.is_rate_limited(ValueError("bad schema"))
+
+
+def test_the_script_falls_back_to_gemini_on_a_quota_wall(monkeypatch):
+    """The project always named Gemini as the fallback for the free-tier text
+    provider; it was wired for the clip pipeline and never for scripts, so a
+    daily ceiling stopped the tool making videos at all."""
+    import faceless_local
+    import llm_backend
+
+    def refuse(*a, **k):
+        raise RuntimeError("LLM server 429: tokens per day (TPD) exhausted")
+
+    written = {}
+
+    def gemini(prompt, schema, log=None):
+        written["prompt"] = prompt
+        return {"title": "t", "hook": "h", "headline": "a b c d e f",
+                "beats": [{"narration": "one two three four five six seven",
+                           "visual_query": "a thing moving"}] * 7}
+
+    monkeypatch.setattr(llm_backend, "generate_json", refuse)
+    monkeypatch.setattr(story_engine, "gemini_available", lambda: True)
+    monkeypatch.setattr(story_engine, "write_with_gemini", gemini)
+    result = faceless_local.write_script("x", 7, log=lambda m: None,
+                                         style=CURIOSITY)
+    assert len(result.beats) == 7
+    assert "TOPIC: x" in written["prompt"]
+
+
+def test_a_non_quota_failure_is_not_masked_by_the_fallback(monkeypatch):
+    """A schema error or a dead connection is a real problem. Silently asking
+    a different provider would hide it."""
+    import faceless_local
+    import llm_backend
+
+    def broken(*a, **k):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(llm_backend, "generate_json", broken)
+    monkeypatch.setattr(story_engine, "gemini_available", lambda: True)
+    monkeypatch.setattr(story_engine, "write_with_gemini",
+                        lambda *a, **k: pytest.fail("should not have fallen back"))
+    with pytest.raises(RuntimeError, match="connection refused"):
+        faceless_local.write_script("x", 7, log=lambda m: None, style=CURIOSITY)
+
+
+def test_the_fallback_pins_a_model_rather_than_an_alias():
+    """gemini-flash-latest returned 503 'high demand' on the first real call -
+    the same lesson scene_vision already learned and pinned for."""
+    import inspect
+
+    import scene_vision
+    source = inspect.getsource(story_engine.write_with_gemini)
+    assert "scene_vision.DEFAULT_MODEL" in source
+    assert "latest" not in scene_vision.DEFAULT_MODEL
+
+
 def test_the_documentary_delivery_slows_piper_too():
     """The paid provider and the local voice have to agree about what
     'unhurried' means, or a development render sounds nothing like a live
