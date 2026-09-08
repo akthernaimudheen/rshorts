@@ -271,8 +271,17 @@ def _drain(stream, collected, started, label, echo):
                 if text:
                     # Redacted: pipeline output carries provider URLs and
                     # occasionally an argv with a key in it.
-                    log.info("[+%6.1fs] %s %s", time.monotonic() - started,
-                             label, job_errors.redact(text)[:400])
+                    #
+                    # `collected` keeps the FULL line either way - that is what
+                    # gets persisted - so this cap only shortens what reaches
+                    # the journal. A structured trace is exempt: it is one JSON
+                    # object written to be read back, and a cap slices it
+                    # mid-object into something no parser can use.
+                    safe = job_errors.redact(text)
+                    if "TRACE_SHOT" not in safe and "TRACE_JOB" not in safe:
+                        safe = safe[:400]
+                    log.info("[+%6.1fs] %s %s",
+                             time.monotonic() - started, label, safe)
     except Exception:                      # pragma: no cover - pipe teardown
         pass
     finally:

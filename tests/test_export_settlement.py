@@ -327,6 +327,51 @@ def test_a_clean_export_cannot_be_released_or_rejected(env):
 # a cancelled or failed job is still free
 # --------------------------------------------------------------------------- #
 
+def test_rejecting_an_already_charged_export_says_so_instead_of_pretending(env):
+    """Exports rendered before the charge was deferred were committed at
+    success. `release` correctly declines to touch a settled reservation, so a
+    rejection refunds nothing - and would have reported success anyway, which
+    is the silent failure this whole area exists to remove."""
+    from db import Asset
+    from sqlalchemy import select
+
+    _admin(env)
+    client = _signup(env, "legacy@example.com", credits=100)
+    user_id = client.get("/api/auth/me").json()["user"]["id"]
+    job_id = _rendered_job(env, user_id, CLEAN, credits=5)
+    _settle(env, job_id)                       # charged, as the old code did
+    assert _reservation(env, job_id) == "committed"
+
+    # Now it turns out the export was flagged all along.
+    with env["Maker"]() as session:
+        clip = session.execute(
+            select(Asset).where(Asset.job_id == job_id)).scalar_one()
+        clip.meta = {**clip.meta, "needsSceneReview": True,
+                     "unresolvedScenes": [{"beat": 1, "shot": 1}]}
+        session.commit()
+
+    settled = _balance(env, user_id)
+    reply = _operator(env).post(f"/api/admin/clips/{_clip_id(env, job_id)}/reject",
+                                json={"note": "legacy"})
+    assert reply.status_code == 200
+    body = reply.json()["settlement"]
+    assert body["refunded"] is False
+    assert body["chargeStranded"] is True, "an operator must be told to grant"
+    assert _balance(env, user_id) == settled
+
+
+def test_a_normal_rejection_reports_the_refund(env):
+    _admin(env)
+    client = _signup(env, "rej4@example.com", credits=100)
+    user_id = client.get("/api/auth/me").json()["user"]["id"]
+    job_id = _rendered_job(env, user_id, FLAGGED)
+    _settle(env, job_id)
+    reply = _operator(env).post(f"/api/admin/clips/{_clip_id(env, job_id)}/reject",
+                                json={"note": "no"})
+    body = reply.json()["settlement"]
+    assert body["refunded"] is True and body["chargeStranded"] is False
+
+
 def test_a_cancelled_job_is_refunded_even_though_its_export_was_flagged(env):
     """The deferral must not outrank the existing rule that unfinished work is
     free."""

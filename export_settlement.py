@@ -88,7 +88,9 @@ def _decide(session, clip, actor, *, to: str, reason: str = ""):
         # Same decision, already applied. A retried request is not an error;
         # returning the settled state is what makes the endpoint safe to call
         # again after a dropped response.
-        return {"state": current, "changed": False}
+        return {"state": current, "changed": False,
+                "reservation": reservation_state(session, clip.job_id),
+                "refunded": False, "chargeStranded": False}
     if current in export_gate.TERMINAL_DECISIONS:
         raise SettlementConflict(
             f"That export was already {current.replace('_', ' ')}.",
@@ -97,6 +99,7 @@ def _decide(session, clip, actor, *, to: str, reason: str = ""):
         raise SettlementConflict("That export is not awaiting review.",
                                  code="not_held")
 
+    before = reservation_state(session, clip.job_id)
     if to == export_gate.RELEASED:
         clip.meta = export_gate.release(clip.meta, actor)
         session.flush()
@@ -108,6 +111,18 @@ def _decide(session, clip, actor, *, to: str, reason: str = ""):
         clip.meta = export_gate.reject(clip.meta, actor, reason)
         session.flush()
         entitlements.release_for_job(session, job_id=clip.job_id)
+    after = reservation_state(session, clip.job_id)
+
+    # A rejection that refunded NOTHING is the case worth naming.
+    #
+    # Exports rendered before the charge was deferred were committed at
+    # success, so their reservation is already `committed` and `release` -
+    # correctly - declines to touch a settled one. Rejecting one of those
+    # would otherwise report success while the customer stayed charged, which
+    # is exactly the silent failure this whole area exists to remove. The
+    # caller is told, so the credits can be granted deliberately.
+    refunded = to == export_gate.REJECTED and after == "released"
+    stranded = (to == export_gate.REJECTED and before == "committed")
 
     # Decided means there is nothing left to re-render, so the retained
     # narration and script go. Kept deliberately narrow: this is the only
@@ -117,7 +132,8 @@ def _decide(session, clip, actor, *, to: str, reason: str = ""):
         render_inputs.discard(clip.job_id)
     except Exception:
         pass
-    return {"state": to, "changed": True}
+    return {"state": to, "changed": True, "reservation": after,
+            "refunded": refunded, "chargeStranded": stranded}
 
 
 def release(session, clip, actor):

@@ -306,6 +306,46 @@ def test_a_summary_with_no_rewrites_does_not_divide_by_zero():
     assert render_trace.summarise([]).rewrite_success_rate == 0.0
 
 
+def test_a_trace_line_survives_the_log_relay_intact(caplog):
+    """It did not. The relay caps progress narration at 200 characters, which
+    sliced every trace mid-object at exactly 201 - the records were written,
+    persisted, and unparseable. Found by trying to read them back."""
+    import logging
+
+    import faceless_service
+    trace = render_trace.ShotTrace(
+        beat=1, shot=1, initial_query="a" * 90,
+        rejection_reasons=["content_mismatch"] * 6,
+        rewrite_query=["b" * 40, "c" * 40, "d" * 40])
+    line = trace.line()
+    assert len(line) > 250, "this test needs a line longer than the cap"
+
+    with caplog.at_level(logging.INFO, logger="faceless"):
+        faceless_service._relay(lambda _stage: None)(line)
+    emitted = [r.getMessage() for r in caplog.records][-1]
+    payload = emitted.split(render_trace.SHOT_MARKER + " ", 1)[1]
+    assert json.loads(payload)["beat"] == 1
+
+
+def test_ordinary_narration_is_still_capped(caplog):
+    """The cap exists so a runaway line from deep in the pipeline cannot fill
+    a log. Only structured records are exempt."""
+    import logging
+
+    import faceless_service
+    with caplog.at_level(logging.INFO, logger="faceless"):
+        faceless_service._relay(lambda _stage: None)("x" * 5000)
+    assert len(caplog.records[-1].getMessage()) < 300
+
+
+def test_the_worker_echo_does_not_slice_traces_either():
+    import inspect
+
+    import worker
+    source = inspect.getsource(worker._drain)
+    assert "TRACE_SHOT" in source and "[:400]" in source
+
+
 # --------------------------------------------------------------------------- #
 # an omitted voice means the server default
 # --------------------------------------------------------------------------- #

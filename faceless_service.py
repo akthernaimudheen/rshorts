@@ -38,6 +38,7 @@ import narration_provider
 import job_errors
 import job_budget
 import render_inputs
+import render_trace
 import storage
 from db import JobKind
 
@@ -408,9 +409,21 @@ def _relay(stage):
     """faceless_local logs progress as free text; the worker wants stages.
 
     Rather than re-plumb the legacy module, swallow its text into the log and
-    let the caller drive stages explicitly."""
+    let the caller drive stages explicitly.
+
+    Progress narration is capped at 200 characters, because a runaway line
+    from deep in the pipeline should not fill a log. A structured trace is
+    not narration: it is a single JSON object written to be read back, and
+    the cap was slicing every one of them mid-object at exactly 201
+    characters - the records were being written, persisted, and were
+    unparseable. Bounded by construction anyway, so they get the redactor's
+    own limit instead of a display cap.
+    """
     def _log(message):
-        log.info("faceless: %s", job_errors.redact(str(message))[:200])
+        text = job_errors.redact(str(message)) or ""
+        structured = text.startswith((render_trace.SHOT_MARKER,
+                                      render_trace.JOB_MARKER))
+        log.info("faceless: %s", text if structured else text[:200])
     return _log
 
 
