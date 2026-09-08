@@ -39,6 +39,9 @@ import job_errors
 import job_budget
 import render_inputs
 import render_trace
+import story_quality
+import story_style
+import story_timeline
 import storage
 from db import JobKind
 
@@ -150,7 +153,24 @@ def describe_capability() -> dict:
         "creditsPerBeat": CREDITS_PER_BEAT,
         "minBeats": MIN_BEATS,
         "maxBeats": MAX_BEATS,
+        # The creative menu, with the tuning kept server-side. A client shows
+        # the label and sends back the id.
+        "styles": story_style.catalogue(),
+        "defaultStyle": story_style.DEFAULT_STYLE,
+        "contentModes": ["realistic", "speculative", "fictional"],
+        # Whether a style that scores its videos has real music to score them
+        # with. False means the bed is the development one, which is a fact an
+        # operator needs before publishing anything.
+        "licensedMusic": _music_ready(),
     }
+
+
+def _music_ready() -> bool:
+    try:
+        import music_catalog
+        return music_catalog.production_ready()
+    except Exception:
+        return False
 
 
 def available_voices() -> list:
@@ -187,7 +207,8 @@ def default_voice() -> str:
     return voice_config.default_voice()
 
 
-def validate_request(*, topic: str, beats, voice: str) -> dict:
+def validate_request(*, topic: str, beats, voice: str, style: str = "",
+                     content_mode: str = "realistic") -> dict:
     """Everything that can be rejected before a credit is reserved.
 
     Check the provider and selected voice's environment, model and executable
@@ -205,6 +226,15 @@ def validate_request(*, topic: str, beats, voice: str) -> dict:
     # Thalia, …", while the dashboard worked because it always sends one.
     voice = (voice or "").strip() or default_voice()
 
+    # Snapshotted like the voice, and for the same reason: a style change must
+    # not re-shape a video already queued. An unknown name falls back rather
+    # than failing - the styles are a creative menu, not a contract, and
+    # refusing a render over a typo in one is the wrong trade.
+    chosen_style = story_style.get(style)
+    mode = str(content_mode or "realistic").strip().lower()
+    if mode not in ("realistic", "speculative", "fictional"):
+        mode = "realistic"
+
     if narration_provider.configured():
         # Paid narration: the voice is a key from the server-side catalogue,
         # never a provider model id from the request.
@@ -219,7 +249,8 @@ def validate_request(*, topic: str, beats, voice: str) -> dict:
                 # not silently re-voice a job already sitting in the queue.
                 "providerVoice": chosen,
                 "providerVoiceModel": deepgram_voices.model_for(chosen),
-                "voice": voice_config.default_voice()}
+                "voice": voice_config.default_voice(),
+                "style": chosen_style.name, "contentMode": mode}
 
     # Local voice path, for development and private testing. The gate carries
     # its own reason, so a tester is told to set PIPER_ENABLED rather than
@@ -230,7 +261,7 @@ def validate_request(*, topic: str, beats, voice: str) -> dict:
         raise FacelessError(refusal)
 
     return {"topic": clean_topic(topic), "beats": clamp_beats(beats),
-            "voice": voice}
+            "voice": voice, "style": chosen_style.name, "contentMode": mode}
 
 
 # --------------------------------------------------------------------------- #
@@ -266,8 +297,23 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     if refusal:
         raise FacelessError(f"Narration unavailable: {refusal}")
 
+    # The creative style, snapshotted on the job the same way the voice is.
+    # A style change must not re-shape a video already sitting in the queue.
+    style = story_style.get(params.get("style"))
+    content_mode = str(params.get("contentMode") or "realistic")
+
     stage("selecting")            # script generation
-    script = faceless_local.write_script(topic, beats, log=_relay(stage))
+    script = faceless_local.write_script(topic, beats, log=_relay(stage),
+                                         style=style,
+                                         content_mode=content_mode)
+    # Scored before a single credit of narration or a single vision call is
+    # spent. The number does not gate the render - a merely flat story is
+    # still a video, and refusing to make one helps nobody - but it is
+    # recorded, so a weak result can be explained rather than guessed at.
+    quality = story_quality.score(script, style)
+    _relay(stage)(f"   📊 {quality.summary()}")
+    for note in quality.notes[:6]:
+        _relay(stage)(f"      · {note}")
     if check_cancelled:
         check_cancelled()
 
@@ -278,6 +324,9 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         from sqlalchemy.orm import sessionmaker
         context = narration_provider.Context(job.user_id, job.id,
             sessionmaker(bind=db.get_bind(), expire_on_commit=False))
+    # Roles, pace and pauses decided before anything is spoken, so the reveal
+    # is read slower than the hook and the silence after it is longer.
+    beat_plan = story_timeline.plan(script, style)
     vo_wav, durations = faceless_local.synth_voice(
         script.beats, voice, workdir, log=_relay(stage),
         provider_voice=provider_voice,
@@ -285,7 +334,17 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         # long gaps. Scoped to this tool: ranking videos and the clip
         # generator are unaffected.
         delivery="energetic",
+        beat_plan=beat_plan,
         narration_context=context, narration_metadata=narration)
+    # The master clock, built from the narration that actually exists rather
+    # than from what the style asked for. Everything after this - picture,
+    # music, effects, captions - reads these times instead of computing its
+    # own, which is what stops four layers each choosing a different climax.
+    timeline = story_timeline.measure(beat_plan, durations, style)
+    _relay(stage)(f"   🎞️ {timeline.summary()}")
+    fits, why = story_timeline.fits_duration(timeline, style)
+    if not fits:
+        _relay(stage)(f"   ⏱️ {why}")
     if check_cancelled:
         check_cancelled()
 
@@ -333,7 +392,8 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     # length is identical either way, so narration and captions are unchanged.
     final = faceless_local.assemble(script, broll, durations, vo_wav, workdir,
                                     log=_relay(stage), music=False,
-                                    shot_list=shots)
+                                    shot_list=shots,
+                                    timeline=timeline, style=style)
 
     stage("encoding")
     if not final or not os.path.isfile(final):
@@ -387,7 +447,24 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
                  # What this render actually spent. Kept with the export
                  # because the render directory is deleted and the question
                  # "what did that job cost" is asked afterwards, not during.
-                 "renderBudget": budget.snapshot()},
+                 "renderBudget": budget.snapshot(),
+
+                 # --- story --------------------------------------------- #
+                 "style": style.name,
+                 "styleLabel": style.label,
+                 "contentMode": script.content_mode or content_mode,
+                 "headline": script.headline,
+                 "retentionLine": script.retention_line,
+                 "hookArchetype": script.hook_archetype,
+                 "storyQuality": quality.as_dict(),
+                 "storyTimeline": timeline.as_dict(),
+                 "durationFitsStyle": fits,
+                 # What actually came out of the mixer, including whether the
+                 # bed was a licensed track or the development one - a video
+                 # scored with a synthetic bed is not ready to publish and the
+                 # export has to be able to say so.
+                 "audioMix": _audio_report(faceless_local),
+                 },
     }]
 
 
@@ -403,6 +480,24 @@ def _spoken_voice_label(narration, provider_voice, local_voice) -> str:
         return deepgram_voices.label_for(provider_voice) if provider_voice \
             else str((narration[0] or {}).get("model") or "provider default")
     return local_voice
+
+
+def _audio_report(faceless_local) -> dict:
+    """What the mixer did, read back off the assembler.
+
+    `assemble` returns a path, as every caller expects, so the report is left
+    on the function that produced it rather than widening a return type that
+    a dozen call sites unpack. Cleared as it is read: a stale report from the
+    previous render attached to this one would be worse than none.
+    """
+    report = getattr(faceless_local._finish_assembly, "last_audio_report", None)
+    try:
+        faceless_local._finish_assembly.last_audio_report = None
+    except Exception:
+        pass
+    if not isinstance(report, dict):
+        return {}
+    return {key: value for key, value in report.items() if key != "path"}
 
 
 def _relay(stage):

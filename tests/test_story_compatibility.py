@@ -1,0 +1,197 @@
+"""The story engine sits ON the production systems, not instead of them.
+
+FIRST-PARTY TEST.
+
+A creative change is exactly the kind of work that quietly erodes the
+unglamorous machinery around it: verification gets bypassed because a
+conceptual shot "obviously" cannot be checked, a budget gets raised because
+the new style wants more candidates, a gate gets skipped because the video
+looks good now.
+
+None of that happened, and this is how that stays true.
+"""
+
+import inspect
+
+import export_gate
+import faceless_local
+import job_budget
+import scene_vision
+import story_style
+import story_timeline
+from faceless_local import _Beat, _Script
+
+CURIOSITY = story_style.CINEMATIC_CURIOSITY
+CLASSIC = story_style.CLASSIC
+
+
+# --------------------------------------------------------------------------- #
+# nothing was disabled
+# --------------------------------------------------------------------------- #
+
+def test_scene_vision_is_still_consulted_for_every_shot():
+    source = inspect.getsource(faceless_local._one_shot)
+    assert "scene_vision.verify" in source
+    assert "scene_vision.max_candidates()" in source
+
+
+def test_the_job_budget_is_still_the_authority():
+    source = inspect.getsource(faceless_local._one_shot)
+    assert "budget.can_inspect()" in source
+    assert "budget.note_vision" in source
+    assert "budget.can_rewrite()" in source
+
+
+def test_query_rewriting_still_shares_the_shot_budget():
+    """The style must not have become a reason to look at more candidates."""
+    source = inspect.getsource(faceless_local._one_shot)
+    assert "per_shot - spent" in source or "per_shot - reserve" in source
+    assert "query_rewrite.rewrite" in source
+
+
+def test_the_style_did_not_raise_any_ceiling(monkeypatch):
+    monkeypatch.delenv("SCENE_VISION_MAX_CANDIDATES", raising=False)
+    monkeypatch.delenv("JOB_MAX_VISION_CALLS", raising=False)
+    assert scene_vision.max_candidates() == 3
+    assert job_budget.JobBudget.from_env().max_vision_calls == 40
+
+
+def test_every_verification_status_still_exists():
+    for reason, expected in (
+        (scene_vision.BUDGET_EXHAUSTED, "unverified_budget_exhausted"),
+        (scene_vision.PROVIDER_FAILURE, "unverified_provider_failure"),
+    ):
+        assert scene_vision.status(scene_vision.uninspected(reason)) == expected
+    assert scene_vision.status(
+        scene_vision.Verdict(state=scene_vision.VERIFIED)) == "verified"
+    assert scene_vision.status(None) == "unverified_not_inspected"
+
+
+def test_a_forced_fallback_is_still_not_verified():
+    """The distinction the whole verification architecture exists to keep."""
+    verdict = scene_vision.uninspected(scene_vision.BUDGET_EXHAUSTED)
+    assert verdict.needs_review() is True
+    assert not verdict.usable()
+    assert scene_vision.status(verdict) != "verified"
+
+
+def test_the_export_gate_still_holds_a_flagged_render():
+    class _User:
+        from db import UserRole
+        id, role = "u1", UserRole.user
+    flagged = {"needsSceneReview": True, "unresolvedScenes": [{"beat": 1}],
+               "style": "cinematic_curiosity"}
+    assert export_gate.state(flagged) == export_gate.NEEDS_REVIEW
+    assert export_gate.held(flagged, _User()) is True
+
+
+# --------------------------------------------------------------------------- #
+# the conceptual mode narrows the question, it does not lower the bar
+# --------------------------------------------------------------------------- #
+
+def test_a_conceptual_requirement_still_states_what_must_be_shown():
+    need = scene_vision.MustShow(
+        subject="a signal crossing a synapse", action="travelling",
+        setting="inside neural tissue", mode="conceptual")
+    described = need.describe()
+    assert "signal crossing a synapse" in described
+    assert "travelling" in described
+    # It permits a visualisation, and says the clip must still communicate it.
+    assert "visualisation" in described or "visualization" in described
+    assert "merely on the same topic does not" in described
+
+
+def test_the_mode_changes_the_cache_key():
+    """Asking whether a clip literally shows a thing and asking whether it
+    communicates it are different questions; a verdict for one must not be
+    served for the other."""
+    literal = scene_vision.MustShow(subject="a neuron", action="firing")
+    conceptual = scene_vision.MustShow(subject="a neuron", action="firing",
+                                       mode="conceptual")
+    assert literal.identity() != conceptual.identity()
+
+
+def test_an_unstyled_beat_asks_exactly_the_old_question():
+    """Every cached verdict from before this change must still be valid."""
+    beat = _Beat(narration="x", visual_query="y", must_show_subject="a nurse",
+                 must_show_action="assessing")
+    need = faceless_local._requirement(beat)
+    assert need.mode == ""
+    baseline = scene_vision.MustShow(subject="a nurse", action="assessing")
+    assert need.identity() == baseline.identity()
+    assert need.describe() == baseline.describe()
+
+
+# --------------------------------------------------------------------------- #
+# the classic path is untouched
+# --------------------------------------------------------------------------- #
+
+def test_a_script_without_style_fields_still_validates():
+    """Old job rows and the classic prompt both produce these."""
+    script = _Script(title="t", hook="h",
+                     beats=[_Beat(narration="a", visual_query="b")])
+    assert script.headline == "" and script.retention_line == ""
+    assert script.beats[0].visual_scale == "" and script.beats[0].emphasis == []
+    assert script.content_mode == "realistic"
+
+
+def test_the_classic_style_plans_no_pacing():
+    script = _Script(title="t", hook="h",
+                     beats=[_Beat(narration="a b c", visual_query="d")] * 3)
+    planned = story_timeline.plan(script, CLASSIC)
+    assert {item.role for item in planned} == {""}
+    # One pause for every beat, which is the behaviour that existed before.
+    assert len({item.pause_after for item in planned}) == 1
+
+
+def test_synth_voice_without_a_plan_uses_the_delivery_pause():
+    source = inspect.getsource(faceless_local.synth_voice)
+    assert 'gap = settings["pause"]' in source
+    assert "if beat_plan is not None" in source
+
+
+def test_assemble_without_a_timeline_takes_the_original_path():
+    source = inspect.getsource(faceless_local._finish_assembly)
+    assert "if timeline is not None and style is not None:" in source
+    assert "_music_bed(out_dir, total) if music else None" in source
+
+
+def test_the_overlay_is_skipped_entirely_without_a_style():
+    source = inspect.getsource(faceless_local._finish_assembly)
+    assert "if style is not None:" in source
+
+
+# --------------------------------------------------------------------------- #
+# provenance and redaction
+# --------------------------------------------------------------------------- #
+
+def test_the_music_licence_travels_with_the_export():
+    import music_catalog
+    credit = music_catalog.credit({"id": "x", "license": "CC0",
+                                   "commercial_use": True, "synthetic": False,
+                                   "author": "A", "mood": "dark_cinematic"})
+    for key in ("license", "commercial_use", "attribution_required",
+                "synthetic"):
+        assert key in credit
+
+
+def test_no_new_module_prints_a_credential():
+    """Nothing added here logs a key, and the redactor still covers the ones
+    that could reach a log."""
+    import job_errors
+    for module in ("story_engine", "story_timeline", "story_quality",
+                   "music_catalog", "sfx", "audio_mix", "story_overlay",
+                   "story_captions", "story_style"):
+        source = inspect.getsource(__import__(module))
+        assert "API_KEY" not in source, module
+        assert "DEEPGRAM_API_KEY" not in source, module
+    assert job_errors.redact("key=sk-abc123456789") != "key=sk-abc123456789"
+
+
+def test_the_pace_multiplier_is_clamped_by_the_provider():
+    """A style asking for something the provider will not accept must get the
+    nearest legal value, not a failed render."""
+    import narration_provider
+    source = inspect.getsource(narration_provider.generate)
+    assert "min(1.5, max(0.7," in source
+    assert "_key(text, voice_model, speaking_speed)" in source

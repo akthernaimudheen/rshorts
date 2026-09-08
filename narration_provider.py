@@ -289,18 +289,33 @@ def _request(text, voice_model, speaking_speed, destination):
                                    0, provider_request_id=request_id)
 
 
-def generate(text, destination, context, delivery=None, voice=None):
+def generate(text, destination, context, delivery=None, voice=None,
+             pace=None):
     """One bounded paid request or a private cache hit. Static errors only.
 
     `delivery` selects the speaking rate and `voice` the narrator. Both reach
     the cache key through the resolved model and speed, so switching either
     cannot serve back audio recorded in the other.
+
+    `pace` is a per-line multiplier on that rate, used by a story style to
+    slow a reveal and let an opening run. It is applied here rather than by
+    the caller for two reasons: it passes through the same clamp as every
+    other speed, so a style asking for something the provider will not accept
+    gets the nearest legal value instead of a failed render; and it reaches
+    the cache key, so the same sentence at two paces is two recordings rather
+    than one served at the wrong speed.
     """
     if not configured() or context is None:
         raise NarrationUnavailable("not_configured")
     if not text.strip() or len(text) > _integer("DEEPGRAM_MAX_CHARS_REQUEST", 2000, 2000):
         raise NarrationUnavailable("character_limit")
     voice_model, speaking_speed = model(voice), speed(delivery)
+    if pace is not None:
+        try:
+            speaking_speed = float(speaking_speed) * float(pace)
+        except (TypeError, ValueError):
+            raise NarrationUnavailable("invalid_speed") from None
+        speaking_speed = round(min(1.5, max(0.7, speaking_speed)), 3)
     key = _key(text, voice_model, speaking_speed)
     root = _user_cache(context.user_id)
     root.mkdir(parents=True, mode=0o700, exist_ok=True)

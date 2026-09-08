@@ -31,6 +31,9 @@ from pydantic import BaseModel, Field
 import llm_backend
 import query_rewrite
 import render_trace
+import story_captions
+import story_overlay
+import story_style
 import scene_vision
 import stock_media
 import subtitles as _subs
@@ -132,6 +135,28 @@ class _Beat(BaseModel):
                     "would return for this query and that must be rejected, "
                     "e.g. ['airport terminal', 'dental surgery', 'office'].")
 
+    # --- story-style fields ------------------------------------------------
+    # All optional with defaults, so a script written without a style
+    # validates unchanged and every existing caller keeps working. A style
+    # fills them in; the classic path leaves them empty and nothing reads them.
+    visual_scale: str = Field(
+        default="",
+        description="How close in this shot sits on the topic's own ladder: "
+                    "object, surface, internal, micro, system, network, "
+                    "landscape, cosmic. The picture should travel outwards as "
+                    "the explanation deepens.")
+    visual_mode: str = Field(
+        default="",
+        description="literal (film the thing), conceptual (visualise an "
+                    "invisible process) or metaphorical (an image that stands "
+                    "for the idea). Choose conceptual when the subject cannot "
+                    "be filmed.")
+    emphasis: list[str] = Field(
+        default_factory=list,
+        description="Up to three words from THIS narration that carry the "
+                    "meaning - a name, a number, the surprising word. They "
+                    "get caption emphasis. Copy them exactly as written.")
+
     def visual_queries(self) -> list[str]:
         queries = [self.visual_query, *self.visual_alternatives]
         out = []
@@ -157,8 +182,44 @@ class _Script(BaseModel):
                     "whole video, e.g. 'emergency medicine inside a hospital'.")
     beats: list[_Beat]
 
+    # --- story-style fields ------------------------------------------------
+    headline: str = Field(
+        default="",
+        description="Five to ten words held on screen for the whole video. "
+                    "States the curiosity promise. NOT a copy of the spoken "
+                    "hook - it frames the video, the hook opens it.")
+    retention_line: str = Field(
+        default="",
+        description="Optional short line at the bottom, e.g. 'the last part "
+                    "is the strangest'. Leave empty unless the story genuinely "
+                    "has something worth waiting for.")
+    content_mode: str = Field(
+        default="realistic",
+        description="realistic (every claim must be true), speculative "
+                    "(framed as possibility) or fictional (invented). Choose "
+                    "realistic unless the topic is explicitly imaginary.")
+    visual_scales: list[str] = Field(
+        default_factory=list,
+        description="The ladder THIS topic's pictures should climb, from "
+                    "closest to widest, five to seven rungs. Pick rungs that "
+                    "exist for this subject: bread has no cosmic scale.")
+    hook_archetype: str = Field(
+        default="",
+        description="Which opening structure was used, from the list given.")
 
-def write_script(topic: str, beats: int, log=print) -> _Script:
+
+def write_script(topic: str, beats: int, log=print, *, style=None,
+                 content_mode: str = "realistic") -> _Script:
+    """Topic to script. With a style, a story; without one, exactly as before.
+
+    The style path builds its brief from the style profile - roles per beat,
+    an opening archetype chosen for the topic, a scale ladder for the picture
+    and a reveal that reframes the hook. The classic path is the original
+    prompt, unchanged, because it still renders every existing job and there
+    is no reason to move those.
+    """
+    if style is not None and getattr(style, "role_profiles", None):
+        return _write_styled(topic, beats, style, content_mode, log)
     log(f"📝 Scripting '{topic}' ({beats} beats)...")
     prompt = f"""You write tight, punchy faceless short-form video scripts (TikTok / YT Shorts / Reels).
 
@@ -276,6 +337,50 @@ coloured card.
     return script
 
 
+def _write_styled(topic: str, beats: int, style, content_mode: str,
+                  log=print) -> _Script:
+    """A story in a named style, with one retry when the shape comes back weak.
+
+    One retry, not a loop. The failures worth re-asking for are the structural
+    ones - an announced opening, every beat the same length - and a model that
+    produces those twice will produce them a third time. Past that the script
+    is rendered with its problems recorded, because a story that is merely
+    flat is still a video and refusing to make one helps nobody.
+    """
+    import story_engine
+    log(f"📝 Scripting '{topic}' — {style.label}, {beats} beats, "
+        f"~{style.target_seconds:.0f}s")
+    prompt = story_engine.build_prompt(topic, style, beats, content_mode)
+
+    script, notes = None, []
+    for attempt in range(2):
+        data, _cost = llm_backend.generate_json(prompt, _Script)
+        candidate = _Script.model_validate(data)
+        candidate.beats = candidate.beats[:beats]
+        notes = story_engine.repair_notes(candidate, style)
+        script = candidate
+        if not notes:
+            break
+        log(f"   ⚠️ {'; '.join(notes)}"
+            + ("; asking once more" if attempt == 0 else "; keeping it"))
+        if attempt == 0:
+            prompt += ("\n\nYour previous attempt had these problems. Fix "
+                       "them and keep everything that was working:\n"
+                       + "\n".join(f"  - {note}" for note in notes))
+
+    if not script.content_mode:
+        script.content_mode = content_mode
+    roles = story_style.plan_roles(style, len(script.beats))
+    for index, (beat, role) in enumerate(zip(script.beats, roles), 1):
+        log(f"   {index}. [{role}] {beat.narration[:64]}")
+        log(f"      {beat.visual_scale or '-'}/{beat.visual_mode or '-'}  "
+            f"[{', '.join(beat.visual_queries())}]")
+    log(f"   headline: {script.headline or '(none)'}")
+    if script.retention_line:
+        log(f"   retention: {script.retention_line}")
+    return script
+
+
 # --------------------------------------------------------------------------- #
 # 2. Voice (Piper)
 # --------------------------------------------------------------------------- #
@@ -338,12 +443,21 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
                 *, minimum_durations: list[float] | None = None,
                 delivery: str = "standard", narration_context=None,
                 narration_metadata: list | None = None,
-                provider_voice: str | None = None):
+                provider_voice: str | None = None,
+                beat_plan: list | None = None):
     """One WAV per beat.
 
     `provider_voice` is the paid narrator chosen for THIS job, snapshotted when
     the job was created. `voice` remains the local Piper voice used for
     development and private testing.
+
+    `beat_plan` carries the style's direction for each beat: how fast to speak
+    it and how long to leave afterwards. Without it every beat gets the same
+    speed and the same gap, which is the single most robotic property of a
+    synthetic read - a narrator who pauses for exactly 0.35 seconds after
+    every sentence, including the one before the reveal, is obviously a
+    machine. With it, the silence after the pivot is twice the silence in the
+    opening, because that is what the sentence deserves.
 
     When VOICE_PROVIDER pins Deepgram, a provider failure raises rather than
     falling back. A public beta that quietly substitutes a different narrator
@@ -363,10 +477,16 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
             if total_chars > narration_provider._integer("DEEPGRAM_MAX_CHARS_JOB", 8000, 16000):
                 raise narration_provider.NarrationUnavailable("job_character_limit")
             for i, beat in enumerate(beats):
+                # The style's pace for this line, when there is one. A reveal
+                # read at the same speed as the hook is a reveal nobody hears
+                # arrive.
+                pace = None
+                if beat_plan is not None and i < len(beat_plan):
+                    pace = getattr(beat_plan[i], "pace", None)
                 details.append(narration_provider.generate(
                     beat.narration, os.path.join(out_dir, f"vo_{i:02d}.wav"),
                     narration_context, delivery=delivery,
-                    voice=provider_voice))
+                    voice=provider_voice, pace=pace))
             deepgram_audio = bool(beats)
         except Exception as exc:
             details = []
@@ -411,7 +531,14 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
         # A hair of breathing room after each beat so cuts don't clip the tail.
         pad = os.path.join(out_dir, f"vo_{i:02d}_p.wav")
         minimum = minimum_durations[i] if minimum_durations is not None else 0
-        padding = max(settings["pause"], minimum - spoken_duration)
+        # The style's pause for THIS beat, when there is one. A reveal is
+        # followed by twice the silence of an opening; a beat mid-explanation
+        # by less than either. The fixed gap remains the default so every
+        # existing caller is unchanged.
+        gap = settings["pause"]
+        if beat_plan is not None and i < len(beat_plan):
+            gap = max(0.0, float(getattr(beat_plan[i], "pause_after", gap)))
+        padding = max(gap, minimum - spoken_duration)
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", wav,
              "-af", f"apad=pad_dur={padding:.4f}",
@@ -516,7 +643,10 @@ def _requirement(beat) -> "scene_vision.MustShow":
         subject=getattr(beat, "must_show_subject", "") or "",
         action=getattr(beat, "must_show_action", "") or "",
         setting=getattr(beat, "must_show_setting", "") or "",
-        forbidden=forbidden)
+        forbidden=forbidden,
+        # Empty unless a style filled it in, which keeps the question - and
+        # therefore every cached verdict - identical for the classic path.
+        mode=str(getattr(beat, "visual_mode", "") or "").strip().lower())
 
 
 def _unresolved(found) -> bool:
@@ -942,10 +1072,43 @@ def _music_bed(out_dir: str, total: float) -> str | None:
     return bed
 
 
-def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations):
+def _story_audio(vo_wav, out_dir, timeline, style, log):
+    """Narration, bed and effects mixed against the story's own clock.
+
+    Returns (path, report). Falls back to the bare narration on any failure -
+    everything here is a layer on top of a video that already works, and none
+    of it is worth losing a render for.
+    """
+    import audio_mix
+    import music_catalog
+    import sfx
+
+    track = music_catalog.bed_for(timeline, style,
+                                  os.path.join(out_dir, "bed.wav"), log=log)
+    cues = sfx.build(timeline.sfx_events(), os.path.join(out_dir, "sfx"),
+                     log=log) if getattr(style, "sfx_enabled", False) else []
+    mixed = os.path.join(out_dir, "mix.wav")
+    report = audio_mix.build(
+        vo_wav, mixed, music=track, sfx_events=cues,
+        music_curve=timeline.curve("music_intensity"),
+        bed_db=float(getattr(style, "music_bed_db", -22.0)),
+        duck_db=float(getattr(style, "music_duck_db", -8.0)),
+        total=timeline.total, log=log)
+    report["track"] = music_catalog.credit(track)
+    path = report.get("path") or vo_wav
+    return (path if os.path.isfile(path) else vo_wav), report
+
+
+def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
+                     timeline=None, style=None):
     """Concatenate the shots, lay the voiceover over them and burn
     captions. Shared by the per-beat and per-shot paths, which differ
     only in how the segment list was built.
+
+    With a `timeline` the audio is mixed against the story's clock - bed
+    shaped by the music curve, effects at the beats that earned them - and the
+    headline is drawn into a band above the picture. Without one this is
+    exactly the render it has always been.
     """
     concat_list = os.path.join(out_dir, "seg_concat.txt")
     with open(concat_list, "w") as fh:
@@ -957,7 +1120,26 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations):
          "-i", concat_list, "-c", "copy", silent], check=True)
 
     total = _probe_duration(silent)
-    bed = _music_bed(out_dir, total) if music else None
+
+    # The headline goes on before the audio, while the track is video-only:
+    # the band is a scale-and-pad, so doing it here costs one encode instead
+    # of re-encoding a muxed file. Captions are burned last, on top.
+    if style is not None:
+        silent = story_overlay.apply(
+            silent, os.path.join(out_dir, "framed.mp4"), style=style,
+            headline=getattr(script, "headline", "") or "",
+            retention=getattr(script, "retention_line", "") or "", log=log)
+
+    # The story path mixes its own audio: one track, already carrying the bed
+    # and the effects at the times the timeline says, already normalised.
+    # Muxing it is then a copy rather than a second filter graph deciding
+    # levels for a second time.
+    audio_report = None
+    if timeline is not None and style is not None:
+        vo_wav, audio_report = _story_audio(vo_wav, out_dir, timeline, style, log)
+        bed = None
+    else:
+        bed = _music_bed(out_dir, total) if music else None
 
     voiced = os.path.join(out_dir, "voiced.mp4")
     if bed:
@@ -978,28 +1160,48 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations):
     # word timings removes a full Whisper transcription pass from every render.
     log("   💬 timing captions...")
     transcript = estimated_transcript(script.beats, durations)
-    style = FACELESS_CAPTION_STYLE
+    # Renamed from `style`, which now means the STORY style and was silently
+    # shadowed here. Two different things called the same name inside one
+    # function is a bug waiting for whoever edits it next.
+    caption_style = story_captions.plan(FACELESS_CAPTION_STYLE, script,
+                                        timeline, style)
     ass = os.path.join(out_dir, "captions.ass")
     final = os.path.join(out_dir, f"{_slug(script.title)}.mp4")
     made = _subs.generate_ass(
         transcript, 0.0, total + 1, ass,
-        max_chars=style["max_chars"], max_duration=style["max_duration"],
-        alignment=style["alignment"], fontsize=style["font_size"],
-        font_name=style["font_name"], font_color=style["font_color"],
-        border_color=style["border_color"], border_width=style["border_width"],
-        highlight_color=style["highlight_color"], effect=style["effect"],
-        base_opacity=style["base_opacity"], uppercase=style["uppercase"])
+        max_chars=caption_style["max_chars"],
+        max_duration=caption_style["max_duration"],
+        alignment=caption_style["alignment"],
+        fontsize=caption_style["font_size"],
+        font_name=caption_style["font_name"],
+        font_color=caption_style["font_color"],
+        border_color=caption_style["border_color"],
+        border_width=caption_style["border_width"],
+        highlight_color=caption_style["highlight_color"],
+        effect=caption_style["effect"],
+        base_opacity=caption_style["base_opacity"],
+        uppercase=caption_style["uppercase"],
+        margin_v=caption_style.get("margin_v"))
     if made:
         _subs.burn_subtitles(
             voiced, ass, final,
-            alignment=style["alignment"], fontsize=style["font_size"],
-            font_name=style["font_name"], font_color=style["font_color"],
-            border_color=style["border_color"], border_width=style["border_width"])
+            alignment=caption_style["alignment"],
+            fontsize=caption_style["font_size"],
+            font_name=caption_style["font_name"],
+            font_color=caption_style["font_color"],
+            border_color=caption_style["border_color"],
+            border_width=caption_style["border_width"])
     else:
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", voiced,
              *video_encode_args(QUALITY), *faceless_audio_args(),
              *METADATA_SCRUB, "-movflags", "+faststart", final], check=True)
+    log(f"   💬 {story_captions.describe(caption_style)}")
+    if audio_report is not None:
+        # Recorded on the module so the caller can put it in the export
+        # without changing what `assemble` returns - every existing caller
+        # expects a path back, and a tuple would break all of them.
+        _finish_assembly.last_audio_report = audio_report
     log(f"✅ {final}")
     return final
 
@@ -1008,7 +1210,8 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations):
 def assemble(script: _Script, broll: list[str], durations: list[float],
              vo_wav: str, out_dir: str, log=print, music: bool = True,
              offsets: list[float] | None = None,
-             shot_list: list | None = None) -> str:
+             shot_list: list | None = None,
+             timeline=None, style=None) -> str:
     log("🎬 Assembling...")
     segs = []
 
@@ -1040,7 +1243,7 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
         segs.append(seg)
 
     return _finish_assembly(script, segs, vo_wav, out_dir, log, music,
-                            durations)
+                            durations, timeline=timeline, style=style)
 
 def _slug(text: str) -> str:
     keep = "".join(c if c.isalnum() or c in " -_" else "" for c in text)

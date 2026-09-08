@@ -157,6 +157,13 @@ class MustShow:
     relationship: str = ""
     setting: str = ""
     forbidden: tuple = field(default_factory=tuple)
+    # literal / conceptual / metaphorical, or empty for the original
+    # behaviour. A process nobody can film has no literal footage, and judging
+    # a scientific visualisation of it against "show me the actual thing"
+    # rejects the only correct answer there is. The check is not being
+    # loosened - a conceptual shot still has to communicate THIS line - it is
+    # being asked the right question.
+    mode: str = ""
 
     def is_empty(self) -> bool:
         return not any(part.strip() for part in
@@ -176,13 +183,31 @@ class MustShow:
         if self.forbidden:
             lines.append("Must NOT be any of these, even if they look similar: "
                          + ", ".join(self.forbidden))
+        mode = str(self.mode or "").strip().lower()
+        if mode == "conceptual":
+            lines.append(
+                "This line describes something that cannot be filmed. A "
+                "scientific visualisation, animation or diagram that clearly "
+                "communicates it COUNTS as showing it. Footage that is merely "
+                "on the same topic does not.")
+        elif mode == "metaphorical":
+            lines.append(
+                "This shot stands in for the idea rather than depicting it. "
+                "Accept an image that clearly carries the meaning; reject one "
+                "that is only decorative or that suggests something else.")
         return "\n".join(lines)
 
     def identity(self) -> str:
-        """Everything that changes the question, for the cache key."""
+        """Everything that changes the question, for the cache key.
+
+        `mode` is part of it: asking whether a clip literally shows a thing
+        and asking whether it communicates it are different questions, and a
+        verdict cached for one must not be served for the other.
+        """
         return "|".join([self.subject, self.action, self.relationship,
                          self.setting,
-                         ",".join(sorted(self.forbidden))]).lower()
+                         ",".join(sorted(self.forbidden)),
+                         str(self.mode or "")]).lower()
 
 
 @dataclass(frozen=True)

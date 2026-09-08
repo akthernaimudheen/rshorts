@@ -116,6 +116,11 @@ class FacelessBody(BaseModel):
     topic: str = Field(min_length=1, max_length=400)
     beats: int = Field(default=5, ge=3, le=8)
     voice: str = Field(default="", max_length=40)   # empty = the server default
+    # Creative style and content mode. Both fall back server-side rather than
+    # rejecting the request: they are a creative menu, not a contract, and a
+    # typo in one is not worth refusing a render over.
+    style: str = Field(default="", max_length=40)
+    content_mode: str = Field(default="realistic", max_length=20)
     idempotency_key: str | None = Field(default=None, max_length=120)
 
 
@@ -808,7 +813,8 @@ def faceless_generate(body: FacelessBody, request: Request,
     # 1. validate everything that can be rejected before charging
     try:
         clean = faceless_service.validate_request(
-            topic=body.topic, beats=body.beats, voice=body.voice)
+            topic=body.topic, beats=body.beats, voice=body.voice,
+            style=body.style, content_mode=body.content_mode)
     except faceless_service.FacelessError as exc:
         raise SafeError(400, str(exc), code="invalid_request")
 
