@@ -736,8 +736,11 @@ def faceless_generate(body: FacelessBody, request: Request,
         job, created = jobqueue.enqueue(
             db, user_id=user.id, kind=JobKind.faceless,
             idempotency_key=body.idempotency_key,
-            params={"topic": clean["topic"], "beats": clean["beats"],
-                    "voice": clean["voice"]})
+            # The whole validated result, not a hand-picked subset. Listing
+            # fields here meant providerVoice - the snapshotted narrator - was
+            # silently dropped, and the worker fell back to the operator
+            # default while the export reported the wrong voice.
+            params=dict(clean))
         entitlements.reserve(db, user_id=user.id, job_id=job.id, credits=cost)
     except entitlements.InsufficientCredits as exc:
         db.rollback()

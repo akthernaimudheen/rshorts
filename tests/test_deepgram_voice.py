@@ -232,3 +232,33 @@ def test_a_local_fallback_is_not_reported_as_the_chosen_voice():
     """These are different facts and only one is what the listener hears."""
     narration = [{"provider": "piper", "model": "en_US-amy-medium"}]
     assert fs._spoken_voice_label(narration, "apollo", "amy") == "amy"
+
+
+# --------------------------------------------------------------------------- #
+# the snapshot has to survive into the job row
+# --------------------------------------------------------------------------- #
+
+def test_the_endpoint_persists_the_whole_validated_request():
+    """Found on a real public job: the endpoint listed three fields by hand
+    and silently dropped providerVoice, so the worker fell back to the
+    operator default and the export reported the wrong narrator."""
+    import inspect
+
+    import api_beta
+    source = inspect.getsource(api_beta)
+    assert "params=dict(clean)" in source,         "hand-picking params drops any field added to validate_request"
+
+
+def test_validated_keys_reach_the_job_params(paid):
+    """Whatever validate_request returns must be storable as-is."""
+    clean = fs.validate_request(topic="triage", beats=3, voice="apollo")
+    import json
+    stored = json.loads(json.dumps(dict(clean)))
+    assert stored["providerVoice"] == "apollo"
+    assert stored["providerVoiceModel"] == "aura-2-apollo-en"
+
+
+def test_the_label_is_not_the_raw_model_id(paid):
+    """A creator should see Aries, not aura-2-aries-en."""
+    narration = [{"provider": "deepgram", "model": "aura-2-aries-en"}]
+    assert fs._spoken_voice_label(narration, "aries", "amy") == "Aries"
