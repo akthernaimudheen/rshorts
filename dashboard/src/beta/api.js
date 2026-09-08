@@ -129,6 +129,26 @@ export const api = {
   cancel: (jobId) => request(`/api/jobs/${jobId}/cancel`, { method: 'POST' }),
   deleteJob: (jobId) => request(`/api/jobs/${jobId}`, { method: 'DELETE' }),
   clips: () => request('/api/clips'),
+
+  // --- scene review -------------------------------------------------------
+  // Operator only. Every one of these is refused server-side for a normal
+  // account; listing them here reflects that boundary, it does not create it.
+  heldClips: () => request('/api/admin/clips/held'),
+  reviewClip: (clipId) => request(`/api/admin/clips/${clipId}/review`),
+  acceptScene: (clipId, beat, shot, note = '') =>
+    request(`/api/admin/clips/${clipId}/scenes/${beat}/${shot}/accept`,
+            { method: 'POST', body: { note } }),
+  replaceScene: (clipId, beat, shot, query = '') =>
+    request(`/api/admin/clips/${clipId}/scenes/${beat}/${shot}/replace`,
+            { method: 'POST', body: { query } }),
+  rerenderClip: (clipId) =>
+    request(`/api/admin/clips/${clipId}/rerender`, { method: 'POST', body: {} }),
+  releaseClip: (clipId, force = false) =>
+    request(`/api/admin/clips/${clipId}/release`,
+            { method: 'POST', body: { force } }),
+  rejectClip: (clipId, note = '') =>
+    request(`/api/admin/clips/${clipId}/reject`,
+            { method: 'POST', body: { note } }),
 };
 
 // Clips are not public URLs. Both of these hit an authenticated, ownership

@@ -445,6 +445,21 @@ def commit_for_job(session, *, job_id: str, quantity: float = 0.0,
     if job and job.status in (JobStatus.failed, JobStatus.cancelled):
         release_for_job(session, job_id=job_id)
         return None
+    # Nobody pays for a video the product is refusing to hand over.
+    #
+    # This check lives HERE, not at the call sites, because three separate
+    # places settle a successful job: the queue on success, the worker after
+    # it, and the stale-hold sweeper that runs from the usage ledger on a
+    # timer. The sweeper is the dangerous one - it would charge a held export
+    # minutes later with nobody watching. A caller cannot forget a check it
+    # cannot see.
+    #
+    # The reservation simply stays held, which is already its correct resting
+    # place: reserved, not charged, and returnable in full if the export is
+    # rejected.
+    from export_settlement import deferred
+    if deferred(session, job_id):
+        return None
     event = commit(session, reservation_id=reservation.id, quantity=quantity,
                    kind=f"{job.kind.value}_job" if job else "clip_job", meta=meta)
     from usage_ledger import settle_project

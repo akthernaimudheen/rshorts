@@ -56,6 +56,66 @@ MESSAGE = ("This video has scenes we could not confirm match the narration, "
            "so it is waiting on a review before download.")
 
 
+# --------------------------------------------------------------------------- #
+# the four states an export can be in
+# --------------------------------------------------------------------------- #
+#
+# Named rather than inferred. Before this, "can it be downloaded" was worked
+# out afresh at each call site from a handful of metadata keys, which is how a
+# forced fallback came to be treated as an approved pick - the same mistake as
+# state-plus-reason inside the verifier, one level up.
+#
+# The money follows the state exactly: needs_review holds the reservation,
+# released charges it once, rejected refunds it once. Nothing else moves it.
+
+VERIFIED = "verified"          # nothing flagged; deliverable; charged
+NEEDS_REVIEW = "needs_review"  # flagged; withheld; credits still only RESERVED
+RELEASED = "released"          # an operator approved it; deliverable; charged
+REJECTED = "rejected"          # an operator refused it; withheld; refunded
+
+STATES = (VERIFIED, NEEDS_REVIEW, RELEASED, REJECTED)
+
+# The two an operator can move an export to, and only from NEEDS_REVIEW.
+TERMINAL_DECISIONS = (RELEASED, REJECTED)
+
+RELEASED_AT = "sceneReviewReleasedAt"
+RELEASED_BY = "sceneReviewReleasedBy"
+REJECTED_AT = "sceneReviewRejectedAt"
+REJECTED_BY = "sceneReviewRejectedBy"
+REJECTED_REASON = "sceneReviewRejectedReason"
+
+
+def state(meta) -> str:
+    """Which of the four this export is in.
+
+    Order matters: a decision, once made, outranks the flag that prompted it.
+    The flag is never erased, so "why was this released" stays answerable.
+    """
+    if not isinstance(meta, dict):
+        return VERIFIED
+    if meta.get(REJECTED_AT):
+        return REJECTED
+    if meta.get(RELEASED_AT):
+        return RELEASED
+    if meta.get("needsSceneReview"):
+        return NEEDS_REVIEW
+    return VERIFIED
+
+
+def decided(meta) -> bool:
+    """Whether an operator has already ruled on this one."""
+    return state(meta) in TERMINAL_DECISIONS
+
+
+def deliverable(meta) -> bool:
+    """Whether the owner may have the file at all, ignoring who is asking.
+
+    Rejected is NOT deliverable: the customer has been refunded, so handing
+    over the video afterwards would be giving it away.
+    """
+    return state(meta) in (VERIFIED, RELEASED)
+
+
 def enabled() -> bool:
     """On by default. The gate exists because the flags are real."""
     return (os.environ.get("BETA_HOLD_FLAGGED_EXPORTS", "true").strip().lower()
@@ -78,7 +138,11 @@ def flagged(meta) -> bool:
 
 def released(meta) -> bool:
     """Whether an operator has already let this one through."""
-    return bool(isinstance(meta, dict) and meta.get("sceneReviewReleasedAt"))
+    return state(meta) == RELEASED
+
+
+def rejected(meta) -> bool:
+    return state(meta) == REJECTED
 
 
 def held(meta, user) -> bool:
@@ -87,10 +151,16 @@ def held(meta, user) -> bool:
     A property of the pair, not of the file: the same clip is held from its
     owner and visible to an operator, which is what makes the hold
     diagnosable instead of a dead end.
+
+    A rejected export stays held from its owner even with the gate switched
+    off, because by then they have been refunded for it. Turning the feature
+    off must not hand back videos somebody has already been paid back for.
     """
+    if rejected(meta):
+        return not accounts.is_admin(user)
     if not enabled():
         return False
-    if not flagged(meta) or released(meta):
+    if deliverable(meta):
         return False
     return not accounts.is_admin(user)
 
@@ -106,7 +176,12 @@ def explain(meta) -> str:
 
     The count is honest and actionable; the per-scene detail is written for an
     operator reading a log and would only alarm someone who cannot act on it.
+    No provider name, no model name, no budget: those are facts about how we
+    work, not about their video.
     """
+    if rejected(meta):
+        return ("This video did not pass review, so it was not delivered and "
+                "the credits have been returned to your balance.")
     count = unresolved_count(meta)
     if count == 1:
         return ("One scene could not be confirmed to match its narration, "
@@ -126,6 +201,21 @@ def release(meta, admin) -> dict:
     """
     from db import utcnow
     base = dict(meta) if isinstance(meta, dict) else {}
-    base["sceneReviewReleasedAt"] = utcnow().isoformat()
-    base["sceneReviewReleasedBy"] = getattr(admin, "id", None)
+    base[RELEASED_AT] = utcnow().isoformat()
+    base[RELEASED_BY] = getattr(admin, "id", None)
+    return base
+
+
+def reject(meta, admin, reason: str = "") -> dict:
+    """Refuse an export. The owner does not get it and is refunded.
+
+    The flag and the evidence are kept, not erased: "why was this rejected"
+    has to stay answerable after the fact, and the same scenes are what a
+    later fix has to address.
+    """
+    from db import utcnow
+    base = dict(meta) if isinstance(meta, dict) else {}
+    base[REJECTED_AT] = utcnow().isoformat()
+    base[REJECTED_BY] = getattr(admin, "id", None)
+    base[REJECTED_REASON] = " ".join(str(reason or "").split())[:300]
     return base

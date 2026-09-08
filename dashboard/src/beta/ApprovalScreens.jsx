@@ -1,5 +1,6 @@
 import { Component, useEffect, useState } from 'react';
 import { api } from './api';
+import SceneReviewQueue from './SceneReviewQueue';
 import './approval.css';
 
 export function ApplicationScreen({ onRefresh, onSignOut }) {
@@ -53,7 +54,7 @@ class AdminBoundary extends Component {
   }
 }
 
-const sections = ['Overview', 'Applications', 'Users', 'Credits', 'Jobs', 'Controls', 'Audit'];
+const sections = ['Overview', 'Applications', 'Scenes', 'Users', 'Credits', 'Jobs', 'Controls', 'Audit'];
 export function AdminScreen(props) {
   return <AdminBoundary onClose={props.onClose}><AdminPanel {...props} /></AdminBoundary>;
 }
@@ -74,6 +75,9 @@ function AdminPanel({ onClose }) {
   const data = loaded.section === section ? loaded.data : null;
   async function load() {
     const target = section;
+    // The scene queue owns its own data and has no admin/beta endpoint,
+    // so there is nothing to fetch and nothing to wait for.
+    if (target === 'Scenes') { setLoaded({ section: target, data: {} }); return; }
     const path = target === 'Users' ? '/api/admin/users' : `/api/admin/beta/${target === 'Controls' ? 'overview' : target.toLowerCase()}`;
     const body = await api.request(path);
     // Discard a response that arrived after the operator moved on, so a slow
@@ -88,7 +92,9 @@ function AdminPanel({ onClose }) {
   }
   return <main className="beta-admin"><header><span className="kicker">rshorts / Administration</span><button onClick={onClose}>Back to Studio</button></header>
     <h1>{section}</h1><nav aria-label="Administration">{sections.map(s => <button key={s} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}</button>)}</nav>
-    {error && <p role="alert">{error}</p>}{!data ? <p>Loading…</p> : <>
+    {error && <p role="alert">{error}</p>}
+    {section === 'Scenes' && <SceneReviewQueue />}
+    {!data ? <p>Loading…</p> : <>
       {section === 'Overview' && <div className="admin-metrics">{Object.entries(data).map(([key, value]) => <section key={key}><h2>{key.replace(/([A-Z])/g, ' $1')}</h2><p>{String(value)}</p></section>)}</div>}
       {section === 'Applications' && <><label>Review reason (required, min 3 characters &mdash; recorded in the audit log)<input value={reason} onChange={e => setReason(e.target.value)} maxLength={500} placeholder="why this decision"/></label>{reason.trim().length < 3 && <p className="admin-hint">Enter a reason to enable the decision buttons.</p>}{(data.applications || []).map(a => <section key={a.userId}><h2>{a.name}</h2><p>{a.intendedUse}</p><p>{a.status} · {a.counted ? 'New applicant' : 'Existing account'}</p>{a.link && <a href={a.link} target="_blank" rel="noreferrer">Creator link</a>}<div className="admin-actions">{['approved', 'rejected', 'suspended', 'pending'].map(status => <button key={status} disabled={busy || reason.trim().length < 3 || a.status === status} onClick={() => mutate(`/api/admin/beta/applications/${a.userId}`, { status, reason })}>{status}</button>)}</div></section>)}</>}
       {section === 'Controls' && <section><h2>Registration and generation</h2><p>{data.completedRegistrations} of 40 registrations used. Closing or rejecting applications does not free intake slots.</p><label>Reason (required, min 3 characters &mdash; recorded in the audit log)<input value={reason} onChange={e => setReason(e.target.value)} maxLength={500} placeholder="why this change"/></label>{reason.trim().length < 3 && <p className="admin-hint">Enter a reason to enable these controls.</p>}<div className="admin-actions"><button disabled={busy || reason.trim().length < 3 || (!data.registrationOpen && data.completedRegistrations >= 40)} onClick={() => mutate('/api/admin/beta/controls', { registration_open: !data.registrationOpen, generation_enabled: data.generationEnabled, reason })}>{data.registrationOpen ? 'Close registration' : 'Open registration'}</button><button disabled={busy || reason.trim().length < 3} onClick={() => mutate('/api/admin/beta/controls', { registration_open: data.registrationOpen, generation_enabled: !data.generationEnabled, reason })}>{data.generationEnabled ? 'Emergency generation pause' : 'Resume generation'}</button></div></section>}

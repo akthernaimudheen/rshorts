@@ -30,6 +30,8 @@ import './beta-premium.css';
 import CreationPanel from './CreationPanel';
 import RankingReview from './RankingReview';
 import QualityReview from './QualityReview';
+import SceneReviewNotice from './SceneReviewNotice';
+import SceneReviewQueue from './SceneReviewQueue';
 import { AdminScreen, ApplicationScreen, RecoveryScreen } from './ApprovalScreens';
 import { Button, Tabs, TabsList, TabsTrigger, TabsContent } from './UIControls';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -375,9 +377,23 @@ function ClipCard({ clip }) {
     }
   };
 
+  // The server withholds both paths for an export that is not deliverable, so
+  // the card has nothing to link to. Reading THAT rather than re-deriving the
+  // rule here is what keeps the interface from drifting out of step with the
+  // gate: if the server would refuse, there is no control to press. A
+  // disabled button beside an explanation still reads as "ready but broken";
+  // no control at all reads as "not ready yet", which is the true statement.
+  const withheld = clip.held || !clip.downloadPath;
+
   return (
     <>
-      <article className="clip-card">
+      <article className={`clip-card${withheld ? ' clip-card--withheld' : ''}`}>
+        {withheld ? (
+          <div className="clip-card__visual clip-card__visual--withheld">
+            <span className="clip-card__frame-lines" aria-hidden="true" />
+            <span className="clip-card__ratio">9:16</span>
+          </div>
+        ) : (
         <button ref={previewButtonRef} type="button" className="clip-card__visual" onClick={preview} disabled={previewing} aria-label={`Preview ${title}`}>
           <span className="clip-card__frame-lines" aria-hidden="true" />
           <span className="clip-card__play" aria-hidden="true">
@@ -386,6 +402,7 @@ function ClipCard({ clip }) {
           <span className="clip-card__ratio">9:16</span>
           {clip.score && <span className="clip-card__score">{clip.score} score</span>}
         </button>
+        )}
         <div className="clip-card__body">
           <div>
             <p className="clip-card__name">{title}</p>
@@ -393,10 +410,13 @@ function ClipCard({ clip }) {
               {[formatDuration(clip.durationSeconds), formatBytes(clip.sizeBytes)].filter(Boolean).join(' · ')}
             </p>
           </div>
+          {!withheld && (
           <button type="button" className="icon-button" onClick={download} disabled={downloading} aria-label="Download clip">
             {downloading ? <LoaderCircle size={17} className="spin" /> : <Download size={17} />}
           </button>
+          )}
         </div>
+        <SceneReviewNotice clip={clip} />
         {clip.expiresAt && (
           <p className="clip-card__expiry"><Clock3 size={12} /> Kept until {formatDate(clip.expiresAt)}</p>
         )}

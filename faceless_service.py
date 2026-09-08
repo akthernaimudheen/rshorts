@@ -37,6 +37,7 @@ import voice_config
 import narration_provider
 import job_errors
 import job_budget
+import render_inputs
 import storage
 from db import JobKind
 
@@ -314,6 +315,13 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     # The draft stays playable: an unverified scene is a reason to look, not a
     # reason to withhold the work.
     unresolved = [entry for entry in attribution if entry.get("needsReview")]
+
+    # Only for an export that will be held. A clean render is deliverable
+    # immediately and will never be re-rendered, so retaining its narration
+    # would be storing customer audio for no reason at all.
+    if unresolved:
+        render_inputs.save(job.id, workdir=workdir, script=script,
+                           durations=durations, shots=shots, log=_relay(stage))
 
     if check_cancelled:
         check_cancelled()

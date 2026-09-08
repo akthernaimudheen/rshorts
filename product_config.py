@@ -81,7 +81,12 @@ BETA_ALLOWED_ROUTES = frozenset({
     "GET /api/admin/beta/jobs",
     "GET /api/admin/beta/credits",
     "GET /api/admin/clips/held",
+    "GET /api/admin/clips/{clip_id}/review",
     "POST /api/admin/clips/{clip_id}/release",
+    "POST /api/admin/clips/{clip_id}/reject",
+    "POST /api/admin/clips/{clip_id}/rerender",
+    "POST /api/admin/clips/{clip_id}/scenes/{beat}/{shot}/accept",
+    "POST /api/admin/clips/{clip_id}/scenes/{beat}/{shot}/replace",
     "GET /api/admin/beta/audit",
     # liveness / readiness / build info
     "GET /health",

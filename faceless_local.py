@@ -677,6 +677,15 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
         label += f" shot {shot_index + 1}/{shot_total}"
 
     def _finish(entry, credit):
+        # The contract this shot was held to, persisted with it. A later
+        # replacement has to be judged against the SAME requirement, and
+        # rebuilding it from the request instead would let a replacement move
+        # the target until something passed.
+        credit.setdefault("mustShow", {
+            "subject": must_show.subject, "action": must_show.action,
+            "setting": must_show.setting,
+            "relationship": must_show.relationship,
+            "forbidden": list(must_show.forbidden)})
         trace.elapsed_ms = watch.ms()
         trace.accepted_query = str(credit.get("query") or "")
         trace.accepted_candidate = (

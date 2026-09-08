@@ -41,6 +41,9 @@ import provider_config
 import source_urls
 import storage
 import export_gate
+import export_settlement
+import render_inputs
+import scene_review
 from api_deps import (clear_session_cookie, get_db, owned_clip, owned_job,
                       owned_upload, require_admin, require_csrf, require_user,
                       set_session_cookie)
@@ -169,6 +172,20 @@ def approve_ranking(job_id: str, body: RankingReviewBody, user=Depends(require_u
     return {'job': _job_json(job)}
 
 
+class SceneNoteBody(BaseModel):
+    """An operator's note on a decision. Optional, capped, never shown to the
+    owner except as a rejection reason."""
+    note: str = Field(default="", max_length=300)
+    force: bool = False
+
+
+class SceneReplaceBody(BaseModel):
+    # Empty means "search again with what the script asked for". A supplied
+    # query is the operator correcting the SEARCH, never the narration - the
+    # line the picture has to support is not editable from here.
+    query: str = Field(default="", max_length=100)
+
+
 class ProcessBody(BaseModel):
     upload_id: str
     target_clips: int = Field(default=3, ge=1, le=10)
@@ -239,6 +256,23 @@ def _job_json(job: Job, db=None):
     }
 
 
+# The only attribution fields an owner needs, which are the ones a licence
+# requires them to reproduce. Everything else on a provenance entry is
+# diagnostics - what the model saw, its confidence, which check failed, how
+# many candidates were rejected first - and was being handed to the customer
+# wholesale.
+_CREDIT_FIELDS = ("beat", "shot", "provider", "author", "license",
+                  "license_url", "source_url", "attribution_url", "changes",
+                  "media_type", "retrieval_date")
+
+
+def _public_attribution(meta) -> list:
+    """Licensing credits, and nothing about how the clip was judged."""
+    return [{field: entry.get(field) for field in _CREDIT_FIELDS
+             if entry.get(field) is not None}
+            for entry in (meta.get("attribution") or [])]
+
+
 def _clip_json(clip: Asset, user=None):
     meta = clip.meta if isinstance(clip.meta, dict) else {}
     # A property of the clip AND the viewer: the same export is held from its
@@ -262,15 +296,23 @@ def _clip_json(clip: Asset, user=None):
         "selectedVoiceLabel": meta.get("selectedVoiceLabel"),
         "narrationProvider": meta.get("narrationProvider"),
         "narration": meta.get("narration") or [],
-        "attribution": meta.get("attribution") or [],
+        "attribution": _public_attribution(meta),
         # Surfaced at last. The pipeline has been recording this per video for
         # some time and no client could see it, so an export with seven
         # unconfirmed scenes looked exactly like one with none.
+        # One named state rather than three booleans the client recombines.
+        # verified / needs_review / released / rejected.
+        "state": export_gate.state(meta),
         "needsSceneReview": export_gate.flagged(meta),
+        # A count and a sentence. Deliberately nothing else: which model was
+        # used, what it saw, which check failed and what the render spent are
+        # facts about how we work, not about this customer's video, and none
+        # of them is actionable by the person reading it.
         "unresolvedSceneCount": export_gate.unresolved_count(meta),
         "held": is_held,
         "heldReason": export_gate.explain(meta) if is_held else None,
-        "sceneReviewReleasedAt": meta.get("sceneReviewReleasedAt"),
+        "sceneReviewReleasedAt": meta.get(export_gate.RELEASED_AT),
+        "sceneReviewRejectedAt": meta.get(export_gate.REJECTED_AT),
         "expiresAt": (as_aware(clip.expires_at).isoformat()
                       if clip.expires_at else None),
         # Deliberately NOT a file URL. Clips are reachable only through the
@@ -958,45 +1000,178 @@ def held_clips(admin=Depends(require_admin), db=Depends(get_db)):
         select(Asset).where(Asset.kind == AssetKind.clip)
         .order_by(Asset.created_at.asc()).limit(200)).scalars().all()
     waiting = [row for row in rows
-               if export_gate.flagged(row.meta) and not export_gate.released(row.meta)]
-    return {"clips": [{
-        "id": row.id,
-        "jobId": row.job_id,
-        "userId": row.user_id,
-        "name": row.display_name,
-        "title": (row.meta or {}).get("title"),
-        "unresolvedSceneCount": export_gate.unresolved_count(row.meta),
-        # The operator's evidence, unlike the owner-facing message: which
-        # scenes, what was searched for, and why nobody could confirm it.
-        "unresolvedScenes": (row.meta or {}).get("unresolvedScenes") or [],
-        "renderBudget": (row.meta or {}).get("renderBudget"),
-        "createdAt": as_aware(row.created_at).isoformat() if row.created_at else None,
-    } for row in waiting]}
+               if export_gate.state(row.meta) == export_gate.NEEDS_REVIEW]
+    return {"clips": [_admin_clip_json(db, row) for row in waiting]}
 
 
-@router.post("/api/admin/clips/{clip_id}/release")
-def release_clip(clip_id: str, admin=Depends(require_admin),
-                 _csrf=Depends(require_csrf), db=Depends(get_db)):
-    """Let one held export through to its owner.
+def _admin_clip_json(db, clip: Asset) -> dict:
+    """Everything an operator needs to decide, and nothing an owner sees.
 
-    Not owner-scoped, because the point is that somebody other than the owner
-    decides. Recorded in the audit log with who did it: a release overrides an
-    automated judgement, and that must never be anonymous.
+    The diagnostics live only here. What the model saw, which check failed,
+    how many candidates were rejected first, what the render spent - all of it
+    is a fact about how we work, not about the customer's video.
     """
+    meta = clip.meta if isinstance(clip.meta, dict) else {}
+    return {
+        "id": clip.id,
+        "jobId": clip.job_id,
+        "userId": clip.user_id,
+        "name": clip.display_name,
+        "title": meta.get("title"),
+        "state": export_gate.state(meta),
+        "unresolvedSceneCount": export_gate.unresolved_count(meta),
+        "unresolvedScenes": meta.get("unresolvedScenes") or [],
+        "attribution": meta.get("attribution") or [],
+        "renderBudget": meta.get("renderBudget"),
+        "sceneDecisions": scene_review.decisions(meta),
+        "outstandingScenes": scene_review.outstanding(meta),
+        "canRelease": scene_review.all_resolved(meta),
+        "canReplace": render_inputs.available(clip.job_id),
+        # What the money is doing. A held export must be RESERVED here, never
+        # committed: that is the whole point of deferring the charge.
+        "reservation": export_settlement.reservation_state(db, clip.job_id),
+        "releasedAt": meta.get(export_gate.RELEASED_AT),
+        "rejectedAt": meta.get(export_gate.REJECTED_AT),
+        "rejectedReason": meta.get(export_gate.REJECTED_REASON),
+        "createdAt": as_aware(clip.created_at).isoformat() if clip.created_at else None,
+    }
+
+
+def _admin_clip(db, clip_id: str) -> Asset:
+    """Deliberately not owner-scoped: the point is that somebody other than
+    the owner decides."""
     clip = db.scalar(select(Asset).where(Asset.id == clip_id,
                                          Asset.kind == AssetKind.clip))
     if clip is None:
         raise SafeError(404, "Not found.", code="not_found")
-    if not export_gate.flagged(clip.meta):
-        raise SafeError(409, "That export is not held.", code="not_held")
-    clip.meta = export_gate.release(clip.meta, admin)
+    return clip
+
+
+@router.get("/api/admin/clips/{clip_id}/review")
+def review_detail(clip_id: str, admin=Depends(require_admin), db=Depends(get_db)):
+    """One export's full scene review, shot by shot."""
+    clip = _admin_clip(db, clip_id)
+    return {"clip": _admin_clip_json(db, clip),
+            "shots": scene_review.shots(clip.meta)}
+
+
+@router.post("/api/admin/clips/{clip_id}/scenes/{beat}/{shot}/accept")
+def accept_scene(clip_id: str, beat: int, shot: int, body: SceneNoteBody,
+                 admin=Depends(require_admin), _csrf=Depends(require_csrf),
+                 db=Depends(get_db)):
+    """Record that a human looked at one flagged scene and it is fine.
+
+    The verifier is not always right - it rejected a clip whose own recorded
+    reason described a match - so an operator overruling it is a legitimate
+    outcome, provided it is recorded as an override rather than as a pass.
+    """
+    clip = _admin_clip(db, clip_id)
+    clip.meta = scene_review.accept(clip.meta, beat=beat, shot=shot,
+                                    actor=admin, note=body.note)
+    accounts.audit(db, action="clip.scene_accepted", actor_user_id=admin.id,
+                   subject_user_id=clip.user_id, object_type="asset",
+                   object_id=clip.id, detail={"beat": beat, "shot": shot})
+    db.commit()
+    return {"clip": _admin_clip_json(db, clip),
+            "shots": scene_review.shots(clip.meta)}
+
+
+@router.post("/api/admin/clips/{clip_id}/scenes/{beat}/{shot}/replace")
+def replace_scene(clip_id: str, beat: int, shot: int, body: SceneReplaceBody,
+                  admin=Depends(require_admin), _csrf=Depends(require_csrf),
+                  db=Depends(get_db)):
+    """Search again for one scene, through the real pipeline.
+
+    The same `stock_media.fetch` and the same `scene_vision.verify` a render
+    uses - a replacement that skipped verification would be a way to launder
+    unchecked footage past the gate that exists to catch it.
+    """
+    clip = _admin_clip(db, clip_id)
+    try:
+        outcome = scene_review.replace_scene(
+            clip, beat=beat, shot=shot, query=body.query, actor=admin)
+    except scene_review.ReplacementUnavailable as exc:
+        raise SafeError(409, str(exc), code=exc.code)
+    accounts.audit(db, action="clip.scene_replaced", actor_user_id=admin.id,
+                   subject_user_id=clip.user_id, object_type="asset",
+                   object_id=clip.id,
+                   detail={"beat": beat, "shot": shot,
+                           "verified": outcome.get("verified"),
+                           "query": outcome.get("query")})
+    db.commit()
+    return {"result": outcome, "clip": _admin_clip_json(db, clip),
+            "shots": scene_review.shots(clip.meta)}
+
+
+@router.post("/api/admin/clips/{clip_id}/rerender")
+def rerender_clip(clip_id: str, admin=Depends(require_admin),
+                  _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Rebuild the video with the replacement footage in it.
+
+    Without this a "replacement" changes a record and not the picture, and the
+    operator would be releasing the same wrong clip with a note attached.
+    Narration is reused from the retained inputs, so no new provider spend and
+    no change to what the video says.
+    """
+    clip = _admin_clip(db, clip_id)
+    try:
+        result = scene_review.rerender(db, clip, actor=admin)
+    except scene_review.ReplacementUnavailable as exc:
+        raise SafeError(409, str(exc), code=exc.code)
+    accounts.audit(db, action="clip.rerendered", actor_user_id=admin.id,
+                   subject_user_id=clip.user_id, object_type="asset",
+                   object_id=clip.id, detail={"replaced": result.get("replaced")})
+    db.commit()
+    return {"result": result, "clip": _admin_clip_json(db, clip)}
+
+
+@router.post("/api/admin/clips/{clip_id}/release")
+def release_clip(clip_id: str, body: SceneNoteBody | None = None,
+                 admin=Depends(require_admin),
+                 _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Let one reviewed export through, and charge for it exactly once.
+
+    Refused while any flagged scene is still outstanding: releasing without
+    looking would make the gate a speed bump. Force is available and audited,
+    because an operator who has decided is allowed to decide.
+    """
+    clip = _admin_clip(db, clip_id)
+    force = bool(body and body.force)
+    if not scene_review.all_resolved(clip.meta) and not force:
+        raise SafeError(
+            409, f"{len(scene_review.outstanding(clip.meta))} scene(s) still "
+                 f"need a decision. Accept or replace them, or force.",
+            code="scenes_outstanding")
+    try:
+        outcome = export_settlement.release(db, clip, admin)
+    except export_settlement.SettlementConflict as exc:
+        raise SafeError(409, str(exc), code=exc.code)
     accounts.audit(db, action="clip.scene_review_released",
                    actor_user_id=admin.id, subject_user_id=clip.user_id,
                    object_type="asset", object_id=clip.id,
                    detail={"unresolvedScenes":
-                           export_gate.unresolved_count(clip.meta)})
+                           export_gate.unresolved_count(clip.meta),
+                           "forced": force, "changed": outcome["changed"]})
     db.commit()
-    return {"clip": _clip_json(clip, admin)}
+    return {"clip": _admin_clip_json(db, clip), "settlement": outcome}
+
+
+@router.post("/api/admin/clips/{clip_id}/reject")
+def reject_clip(clip_id: str, body: SceneNoteBody, admin=Depends(require_admin),
+                _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Refuse an export. The owner does not get it and is refunded in full."""
+    clip = _admin_clip(db, clip_id)
+    try:
+        outcome = export_settlement.reject(db, clip, admin,
+                                           reason=body.note or "")
+    except export_settlement.SettlementConflict as exc:
+        raise SafeError(409, str(exc), code=exc.code)
+    accounts.audit(db, action="clip.scene_review_rejected",
+                   actor_user_id=admin.id, subject_user_id=clip.user_id,
+                   object_type="asset", object_id=clip.id,
+                   detail={"reason": body.note or "", "changed": outcome["changed"]})
+    db.commit()
+    return {"clip": _admin_clip_json(db, clip), "settlement": outcome}
 
 
 @router.post("/api/admin/invitations")

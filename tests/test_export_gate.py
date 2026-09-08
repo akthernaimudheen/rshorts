@@ -302,7 +302,19 @@ def test_an_operator_releases_it_and_the_owner_can_then_download(env):
     assert queue.status_code == 200
     assert [row["id"] for row in queue.json()["clips"]] == [clip_id]
 
-    assert operator.post(f"/api/admin/clips/{clip_id}/release").status_code == 200
+    # Refused while scenes are outstanding: releasing without looking would
+    # make the gate a speed bump.
+    blocked = operator.post(f"/api/admin/clips/{clip_id}/release", json={})
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["code"] == "scenes_outstanding"
+
+    for beat in (1, 2, 3):
+        assert operator.post(
+            f"/api/admin/clips/{clip_id}/scenes/{beat}/1/accept",
+            json={"note": "looked at it, the shot is fine"}).status_code == 200
+
+    assert operator.post(f"/api/admin/clips/{clip_id}/release",
+                         json={}).status_code == 200
     assert client.get(f"/api/clips/{clip_id}/download").status_code == 200
     assert operator.get("/api/admin/clips/held").json()["clips"] == []
 
