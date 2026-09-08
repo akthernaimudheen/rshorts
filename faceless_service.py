@@ -212,7 +212,9 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         # Faceless shorts read flat on the default preset - a level pace with
         # long gaps. Scoped to this tool: ranking videos and the clip
         # generator are unaffected.
-        delivery="energetic",
+        # Conversational rather than energetic: varied cadence and per-beat
+        # pacing, so a reveal slows and a setup does not.
+        delivery="conversational",
         narration_context=context, narration_metadata=narration)
     if check_cancelled:
         check_cancelled()
