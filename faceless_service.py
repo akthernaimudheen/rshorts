@@ -435,7 +435,12 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
         # airport is a genuine "crowded hallway" and has no place in a
         # hospital story.
         context=getattr(script, "story_context", "") or "",
-        budget=budget)
+        budget=budget,
+        # Real progress inside the longest stage. Scene building on a cinematic
+        # short is seven beats of retrieval and vision checks - twenty minutes
+        # on a bad day - and it used to hold one number for all of it, which
+        # reads as a frozen render however hard the process is working.
+        on_progress=lambda done, total: stage(f"reframing {done}/{total}"))
     broll = [shot["path"] for shot in shots]
     attribution = [shot["provenance"] for shot in shots]
     faceless_local.stock_media.write_attributions(workdir, attribution)

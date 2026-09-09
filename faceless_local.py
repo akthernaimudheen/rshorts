@@ -930,7 +930,7 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
 
 def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=print,
                 *, return_provenance: bool = False, shots: bool = False,
-                context: str = "", budget=None):
+                context: str = "", budget=None, on_progress=None):
     """Footage for every beat, under one job-wide ceiling.
 
     `budget` is a `job_budget.JobBudget`. Passing None keeps the old
@@ -951,6 +951,12 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
     rewrites: dict = {}
     traces: list = []
     shot_list = []
+    # How many shots this render owes, counted before any are fetched, so
+    # progress is a fraction of the real work and not of elapsed time. A bar
+    # driven by a clock keeps moving after the thing has hung.
+    total_shots = (sum(len(shot_plan(dur)) for dur in durations) if shots
+                   else len(beats))
+    say_progress = on_progress or (lambda done, total: None)
     for i, (beat, dur) in enumerate(zip(beats, durations)):
         if shots:
             # Each shot is shorter than the beat, which also widens the pool:
@@ -969,6 +975,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                                   rewrites=rewrites, budget=budget,
                                   traces=traces)
                 shot_list.append(entry)
+                say_progress(len(shot_list), total_shots)
             continue
         must_show = _requirement(beat)
 
@@ -997,6 +1004,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             provenance.append(credit)
             label = "cached" if source == "cache" else credit["provider"]
             log(f"   🎞️ beat {i+1}: {label} '{credit['query']}'")
+            say_progress(len(paths), total_shots)
             continue
 
         card = os.path.join(out_dir, f"card_{i:02d}.mp4")
@@ -1015,6 +1023,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             "media_type": "generated", "query": beat.visual_query,
         })
         log(f"   🎨 beat {i+1}: gradient card (all media searches failed)")
+        say_progress(len(paths), total_shots)
     if shots:
         # One summary line per job. Twenty cold-topic renders can then be
         # answered by grepping twenty logs instead of watching twenty videos.

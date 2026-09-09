@@ -152,14 +152,42 @@ def backoff_seconds(attempt: int) -> float:
 # progress
 # --------------------------------------------------------------------------- #
 
-def set_stage(db, job_id: str, stage: str) -> None:
+def stage_ceiling(stage: str) -> int:
+    """Where the NEXT stage begins - the top of this stage's band."""
+    names = [name for name, _ in STAGES]
+    try:
+        return STAGES[names.index(stage) + 1][1]
+    except (ValueError, IndexError):
+        return STAGE_PROGRESS.get(stage, 100)
+
+
+def set_stage(db, job_id: str, stage: str, fraction: float | None = None) -> None:
     """Persist stage and progress. Monotonic: a later stage never lowers the
     number, so a retry re-entering an early stage cannot make the bar go
-    backwards under the user."""
+    backwards under the user.
+
+    `fraction` is how far through this stage the work is, 0 to 1, and it moves
+    the number WITHIN the stage's own band rather than jumping to the next.
+    Scene building is the reason it exists: on a cinematic short it is seven
+    beats of retrieval and vision checks, twenty minutes on a bad day, and it
+    used to sit on one number for all of it. A creator watching a bar that has
+    not moved in ten minutes is looking at a frozen render, whatever the
+    process is actually doing.
+
+    Real work completed, never a timer. A bar that advances on elapsed time is
+    a bar that keeps advancing after the thing has hung.
+    """
     job = db.get(Job, job_id)
     if job is None:
         return
     target = STAGE_PROGRESS.get(stage, job.progress)
+    if fraction is not None and stage in STAGE_PROGRESS:
+        span = max(0, stage_ceiling(stage) - STAGE_PROGRESS[stage])
+        # One short of the ceiling: this stage finishing is what claims the
+        # next stage's number, and arriving there early says a thing that has
+        # not happened yet.
+        target = STAGE_PROGRESS[stage] + min(span - 1 if span else 0,
+                                             int(span * max(0.0, min(1.0, fraction))))
     job.stage = stage
     job.progress = max(job.progress or 0, target)
     job.heartbeat_at = utcnow()
@@ -495,7 +523,7 @@ def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
     this does not reimplement. Remote input is restricted to the canonical
     YouTube pointer stored on an owner-scoped source asset.
     """
-    stage = on_stage or (lambda s: None)
+    stage = on_stage or (lambda s, f=None: None)
 
     stage("validating")
     source = _source_for_job(db, job)
@@ -641,11 +669,23 @@ def run_tool_pipeline(db, job: Job, workdir: str, *, on_stage) -> list[dict]:
         nonlocal last_stage
         try:
             with open(report, encoding="utf-8") as handle:
-                stage = handle.read(64).strip()
+                line = handle.read(64).strip()
         except FileNotFoundError:
             return
-        if stage in STAGE_PROGRESS and stage != last_stage:
-            on_stage(stage)
+        # "reframing" or "reframing 4/21". The count is optional so a tool that
+        # reports only stage names keeps working unchanged.
+        stage, _, counted = line.partition(" ")
+        fraction = None
+        if counted:
+            done, _, total = counted.partition("/")
+            try:
+                fraction = int(done) / max(1, int(total))
+            except ValueError:
+                fraction = None
+        if stage not in STAGE_PROGRESS:
+            return
+        if stage != last_stage or fraction is not None:
+            on_stage(stage, fraction)
             last_stage = stage
 
     child_env = dict(os.environ)
@@ -744,8 +784,9 @@ def process_job(db, job: Job, *, redis_client=None) -> str:
             require_generation(db, job.user_id, job.id)
         except SafeError as exc:
             raise PermanentFailure(exc.detail) from None
-        clips = dispatch_pipeline(db, job, workdir,
-                                  on_stage=lambda s: set_stage(db, job.id, s))
+        clips = dispatch_pipeline(
+            db, job, workdir,
+            on_stage=lambda s, f=None: set_stage(db, job.id, s, f))
 
         review_outputs(db, job, clips, workdir)
         set_stage(db, job.id, "storing")

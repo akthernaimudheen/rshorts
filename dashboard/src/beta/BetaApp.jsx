@@ -32,7 +32,11 @@ import StoryStudio from './StoryStudio';
 import RankingReview from './RankingReview';
 import QualityReview from './QualityReview';
 import SceneReviewNotice from './SceneReviewNotice';
-import SceneReviewQueue from './SceneReviewQueue';
+/* SceneReviewQueue is NOT imported here. It is the operator's tool and lives on
+   the Administration screen, which only an admin role can open. Importing it
+   into the creator shell was dead code that read as though a creator could
+   reach it - and a creator releasing their own held export is exactly what the
+   gate exists to prevent. */
 import { AdminScreen, ApplicationScreen, RecoveryScreen } from './ApprovalScreens';
 import { Button, Tabs, TabsList, TabsTrigger, TabsContent } from './UIControls';
 import * as Dialog from '@radix-ui/react-dialog';
