@@ -100,6 +100,19 @@ export const api = {
   createTool: (kind, body) => request(`/api/${kind}/generate`, { method: 'POST', body }),
   resetOwnCredits: () => request('/api/admin/credits/reset-self', { method: 'POST' }),
 
+  // --- story drafts -------------------------------------------------------
+  // None of these spends a credit. The story is written, read and edited
+  // before anything is rendered, so a creator can change the opening without
+  // having bought a video first.
+  //
+  // The script never travels in full in either direction: the server keeps the
+  // authoritative story and sends back only what a creator can see and change.
+  // Sending the whole thing would mean accepting the whole thing back.
+  storyDraft: (body) => request('/api/faceless/story', { method: 'POST', body }),
+  storyRead: (draftId) => request(`/api/faceless/story/${draftId}`),
+  storyEdit: (draftId, body) =>
+    request(`/api/faceless/story/${draftId}`, { method: 'PATCH', body }),
+
   upload: (file) => {
     const form = new FormData();
     form.append('file', file);

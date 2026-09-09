@@ -41,6 +41,7 @@ import render_inputs
 import render_trace
 import story_quality
 import text_budget
+import story_draft
 import story_style
 import story_timeline
 import storage
@@ -157,7 +158,15 @@ def describe_capability() -> dict:
         # The creative menu, with the tuning kept server-side. A client shows
         # the label and sends back the id.
         "styles": story_style.catalogue(),
-        "defaultStyle": story_style.DEFAULT_STYLE,
+        # What a NEW draft starts on, which the client then sends back
+        # explicitly. Not the same as the fallback a style-less row renders
+        # as: that stays classic so existing jobs keep their look, and it is
+        # not advertised because nothing new should land on it by accident.
+        "defaultStyle": story_style.NEW_DRAFT_STYLE,
+        "legacyStyle": story_style.DEFAULT_STYLE,
+        # The revision instructions a creator can ask for after reading a
+        # draft. Ids only - the wording is server-side.
+        "storyDirections": list(story_draft.DIRECTIONS),
         "contentModes": ["realistic", "speculative", "fictional"],
         # Whether a style that scores its videos has real music to score them
         # with. False means the bed is the development one, which is a fact an
@@ -209,11 +218,18 @@ def default_voice() -> str:
 
 
 def validate_request(*, topic: str, beats, voice: str, style: str = "",
-                     content_mode: str = "realistic") -> dict:
+                     content_mode: str = "realistic", script: dict | None = None,
+                     stale_beats=None) -> dict:
     """Everything that can be rejected before a credit is reserved.
 
     Check the provider and selected voice's environment, model and executable
     before creating a job or reserving credits.
+
+    `script` is an approved story from a draft. When present it is snapshotted
+    onto the job and its beat count - not the requested one - decides the
+    price, because that is the number of scenes actually rendered. It is passed
+    in by the API from the server's own draft table; it is never a field a
+    client can populate.
     """
     if not provider_config.feature_available("moment_selection"):
         raise FacelessError(
@@ -236,6 +252,18 @@ def validate_request(*, topic: str, beats, voice: str, style: str = "",
     if mode not in ("realistic", "speculative", "fictional"):
         mode = "realistic"
 
+    # An approved story sets the beat count, because that is how many scenes
+    # will be rendered and therefore what the job costs. Taking the requested
+    # number instead would let a seven-beat story be charged as three.
+    approved = dict(script) if script else None
+    if approved:
+        counted = clamp_beats(len(approved.get("beats") or []))
+        extra = {"script": approved, "beats": counted,
+                 "staleBeats": sorted(set(int(index)
+                                          for index in (stale_beats or [])))}
+    else:
+        extra = {"beats": clamp_beats(beats)}
+
     if narration_provider.configured():
         # Paid narration: the voice is a key from the server-side catalogue,
         # never a provider model id from the request.
@@ -245,13 +273,13 @@ def validate_request(*, topic: str, beats, voice: str, style: str = "",
                 "Choose one of: "
                 + ", ".join(entry["label"]
                             for entry in deepgram_voices.catalogue()) + ".")
-        return {"topic": clean_topic(topic), "beats": clamp_beats(beats),
+        return {"topic": clean_topic(topic),
                 # Snapshotted at creation. A later change to the default must
                 # not silently re-voice a job already sitting in the queue.
                 "providerVoice": chosen,
                 "providerVoiceModel": deepgram_voices.model_for(chosen),
                 "voice": voice_config.default_voice(),
-                "style": chosen_style.name, "contentMode": mode}
+                "style": chosen_style.name, "contentMode": mode, **extra}
 
     # Local voice path, for development and private testing. The gate carries
     # its own reason, so a tester is told to set PIPER_ENABLED rather than
@@ -261,8 +289,8 @@ def validate_request(*, topic: str, beats, voice: str, style: str = "",
     if refusal:
         raise FacelessError(refusal)
 
-    return {"topic": clean_topic(topic), "beats": clamp_beats(beats),
-            "voice": voice, "style": chosen_style.name, "contentMode": mode}
+    return {"topic": clean_topic(topic), "voice": voice,
+            "style": chosen_style.name, "contentMode": mode, **extra}
 
 
 # --------------------------------------------------------------------------- #
@@ -316,10 +344,32 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
             sessionmaker(bind=db.get_bind(), expire_on_commit=False),
             job.user_id, getattr(job, "id", None), log=_relay(stage))
     try:
-        script = faceless_local.write_script(topic, beats, log=_relay(stage),
-                                             style=style,
-                                             content_mode=content_mode,
-                                             meter=meter)
+        approved = params.get("script")
+        if approved:
+            # The creator read this story and approved it. Rewriting it here
+            # would render something they never saw - which is the entire
+            # failure the draft step exists to prevent - so the approved script
+            # is used as it stands and no text provider is called at all.
+            #
+            # Re-validated rather than trusted: it came from our own table, but
+            # a schema check on the way out of storage costs nothing and is the
+            # difference between a clear error and a crash halfway through a
+            # render if the shape ever changes underneath it.
+            script = faceless_local._Script.model_validate(approved)
+            _relay(stage)(f"📝 Approved story — {style.label}, "
+                          f"{len(script.beats)} beats")
+            stale = list(params.get("staleBeats") or [])
+            if stale:
+                _relay(stage)(
+                    "   ✏️ edited since it was written: beats "
+                    + ", ".join(str(index) for index in stale)
+                    + " — footage found and checked fresh")
+        else:
+            script = faceless_local.write_script(topic, beats,
+                                                 log=_relay(stage),
+                                                 style=style,
+                                                 content_mode=content_mode,
+                                                 meter=meter)
     except text_budget.TextBudgetExceeded as exc:
         # A limit, not a fault. The creator is told what happened and when it
         # clears, and no credits are settled for a job that never started.

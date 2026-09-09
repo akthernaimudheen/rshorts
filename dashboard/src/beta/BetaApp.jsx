@@ -28,6 +28,7 @@ import {
 import { api, clipDownloadUrl, clipPreviewUrl, setCsrfToken } from './api';
 import './beta-premium.css';
 import CreationPanel from './CreationPanel';
+import StoryStudio from './StoryStudio';
 import RankingReview from './RankingReview';
 import QualityReview from './QualityReview';
 import SceneReviewNotice from './SceneReviewNotice';
@@ -1142,7 +1143,14 @@ function StudioShell({ config, user, onSignedOut }) {
               onOpen={(mode) => ['faceless', 'ranking'].includes(mode) ? changeView(mode) : changeView('studio', mode)}
               onUnavailable={(name) => setNotice(`${name} is not available in this beta yet.`)}
             />
-          ) : view === 'faceless' || view === 'ranking' ? (
+          ) : view === 'faceless' ? (
+            /* The faceless tool writes a story first and renders second, so it
+               has its own stepped studio. Ranking keeps the single form below:
+               its input is a list of sources, and there is nothing to read
+               back before committing. */
+            <StoryStudio key={view} capability={capabilities[view]} entitlements={entitlements}
+              activeJobs={activeJobs} busy={busy} onCreate={createTool} onBack={() => changeView('tools')} />
+          ) : view === 'ranking' ? (
             <CreationPanel key={view} kind={view} capability={capabilities[view]} entitlements={entitlements}
               activeJobs={activeJobs} busy={busy} onCreate={createTool} onBack={() => changeView('tools')} />
           ) : (

@@ -83,6 +83,13 @@ RATE_LIMITS = {
     # be able to walk the catalogue in a loop.
     "voice_preview": (int(os.environ.get("RL_VOICE_PREVIEW", "60")), 3600),
     "download": (int(os.environ.get("RL_DOWNLOAD", "120")), 3600),
+    # Drafting a story costs no credits, which is exactly why it needs a limit
+    # of its own: it is the one creative action with nothing in front of it.
+    # Every call spends text tokens from a shared daily pool, so an unbounded
+    # regenerate button is a way for one account to empty the day. The per-user
+    # ceiling in `text_budget` is the real backstop; this stops a stuck client
+    # reaching it in a minute.
+    "story_draft": (int(os.environ.get("RL_STORY_DRAFT", "40")), 3600),
 }
 
 _local_hits: dict[str, deque] = defaultdict(deque)

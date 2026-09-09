@@ -202,7 +202,8 @@ class _Script(BaseModel):
 
 
 def write_script(topic: str, beats: int, log=print, *, style=None,
-                 content_mode: str = "realistic", meter=None) -> _Script:
+                 content_mode: str = "realistic", meter=None,
+                 direction: str = "") -> _Script:
     """Topic to script. With a style, a story; without one, exactly as before.
 
     The style path builds its brief from the style profile - roles per beat,
@@ -213,7 +214,11 @@ def write_script(topic: str, beats: int, log=print, *, style=None,
     """
     if style is not None and getattr(style, "role_profiles", None):
         return _write_styled(topic, beats, style, content_mode, log,
-                             meter=meter)
+                             meter=meter, direction=direction)
+    # `direction` is a story-control revision and belongs to the styled brief.
+    # The classic prompt has no revision section, and bolting one on would
+    # change output for every existing job - so it is ignored here rather than
+    # half-honoured.
     log(f"📝 Scripting '{topic}' ({beats} beats)...")
     prompt = f"""You write tight, punchy faceless short-form video scripts (TikTok / YT Shorts / Reels).
 
@@ -332,7 +337,7 @@ coloured card.
 
 
 def _write_styled(topic: str, beats: int, style, content_mode: str,
-                  log=print, meter=None) -> _Script:
+                  log=print, meter=None, direction: str = "") -> _Script:
     """A story in a named style, with one retry when the shape comes back weak.
 
     One retry, not a loop. The failures worth re-asking for are the structural
@@ -344,7 +349,8 @@ def _write_styled(topic: str, beats: int, style, content_mode: str,
     import story_engine
     log(f"📝 Scripting '{topic}' — {style.label}, {beats} beats, "
         f"~{style.target_seconds:.0f}s")
-    prompt = story_engine.build_prompt(topic, style, beats, content_mode)
+    prompt = story_engine.build_prompt(topic, style, beats, content_mode,
+                                       direction=direction)
 
     # Named rather than left to the provider's default, because a rate limiter
     # charges for what a request RESERVES: unspecified, a seven-beat script

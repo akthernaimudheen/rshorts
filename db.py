@@ -661,6 +661,45 @@ class DeletionRequest(Base, TimestampMixin):
     __table_args__ = (Index("ix_deletion_requests_status", "status"),)
 
 
+class StoryDraft(Base, TimestampMixin):
+    """A story a creator is still working on, before any credit is spent.
+
+    Held server-side rather than round-tripped through the browser, because the
+    script carries the scene checker's own requirements: what each shot must
+    show, and which plausible wrong answers to reject. A client able to send
+    those back could send empty ones, and the verification gate would open from
+    the outside. So the client edits narration and sees a sanitised view, and
+    the authoritative story never leaves this table.
+
+    `revision` increments on every regenerate and every edit, and the render
+    request names the revision it approves. That is what stops a creator
+    pressing "create" on the story they were reading while a regenerate they
+    had already asked for was still in flight.
+    """
+
+    __tablename__ = "story_drafts"
+
+    id: Mapped[str] = _uuid_col(primary_key=True, default=uid)
+    user_id: Mapped[str] = _uuid_col(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    topic: Mapped[str] = mapped_column(String(400), nullable=False)
+    style: Mapped[str] = mapped_column(String(40), nullable=False)
+    content_mode: Mapped[str] = mapped_column(String(20), default="realistic",
+                                              nullable=False)
+    beats: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # The full validated script, exactly as the model returned it.
+    script: Mapped[dict] = _json_col(nullable=False)
+    # The 1-based beats the creator has edited since this story was written.
+    stale_beats: Mapped[dict | None] = _json_col(nullable=True)
+    job_id: Mapped[str | None] = _uuid_col(
+        ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
+
+    __table_args__ = (
+        Index("ix_story_drafts_user_created", "user_id", "created_at"),
+    )
+
+
 # --------------------------------------------------------------------------- #
 # billing scaffolding — shaped for Stripe, inert in the beta
 # --------------------------------------------------------------------------- #

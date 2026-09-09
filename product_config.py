@@ -133,6 +133,11 @@ BETA_ALLOWED_ROUTES = frozenset({
     "POST /api/jobs/{job_id}/cancel",
     "GET /api/jobs",
     "POST /api/faceless/generate",
+    # The story step: write a draft, read it back, edit it. None of the three
+    # reserves a credit or calls a media provider.
+    "POST /api/faceless/story",
+    "GET /api/faceless/story/{draft_id}",
+    "PATCH /api/faceless/story/{draft_id}",
     "POST /api/ranking/generate",
     "GET /api/ranking/capability",
     "GET /api/faceless/capability",

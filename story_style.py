@@ -358,7 +358,20 @@ CLASSIC = StyleProfile(
 
 
 STYLES = {style.name: style for style in (CINEMATIC_CURIOSITY, CLASSIC)}
+
+# Two defaults, deliberately, because they answer two different questions.
+#
+# DEFAULT_STYLE is what a row with NO style recorded renders as. Every job made
+# before styles existed is such a row, every one of them was classic, and so
+# this stays classic: otherwise old work re-renders as something its creator
+# never asked for.
+#
+# NEW_DRAFT_STYLE is what a new draft STARTS on. It is advertised to the client,
+# which sends it back explicitly on the request - so a cinematic video is
+# cinematic because the draft said so, not because the server happened to be
+# configured that way on the day it ran. Moving this moves new work only.
 DEFAULT_STYLE = CLASSIC.name
+NEW_DRAFT_STYLE = CINEMATIC_CURIOSITY.name
 
 
 def get(name: str | None) -> StyleProfile:

@@ -89,16 +89,61 @@ def content_rules(mode: str) -> str:
             "Never invent a study, a number or a quotation.")
 
 
+# The story controls a creator gets, as instructions rather than as five
+# separate prompts. Each one is a REVISION of a brief that is otherwise
+# identical, so a re-roll changes what the creator asked to change and leaves
+# the topic, the length and the shape where they were.
+#
+# None of these may loosen a factual rule. "More suspenseful" is a instruction
+# about ordering and withholding, not about inventing - the content rules above
+# still apply and are still sent, and a direction that could be read as licence
+# to embellish says so explicitly.
+DIRECTIONS = {
+    "stronger_hook": (
+        "REVISION — the opening did not earn the second sentence. Rewrite beat "
+        "one so it starts already inside the surprising part. Open the gap in "
+        "the first six words. Keep every fact; change where you begin."),
+    "more_suspense": (
+        "REVISION — this told the viewer too much too early. Hold the "
+        "explanation back: state the effect before the cause, and let the "
+        "reveal beat carry information the earlier beats deliberately withheld. "
+        "Withhold, do not embellish - no fact may change."),
+    "different_angle": (
+        "REVISION — a previous draft took the obvious approach to this topic. "
+        "Find a different true entry point: a different mechanism, a different "
+        "consequence, or a different person it happens to. Same topic, "
+        "different story."),
+    "shorter": (
+        "REVISION — cut. Every beat should lose its least load-bearing "
+        "sentence. Aim for the LOW end of each beat's word count. If a beat "
+        "could be deleted without breaking the chain, merge it into its "
+        "neighbour."),
+    "expand": (
+        "REVISION — this moved too fast to land. Give the mechanism and the "
+        "escalation the room they need. Aim for the HIGH end of each beat's "
+        "word count. Add steps in the chain, not adjectives to the existing "
+        "ones."),
+}
+
+
+def direction_note(direction: str) -> str:
+    """The revision instruction for one story control, or nothing."""
+    return DIRECTIONS.get(str(direction or "").strip().lower(), "")
+
+
 def build_prompt(topic: str, style: story_style.StyleProfile, beats: int,
-                 content_mode: str = "realistic") -> str:
+                 content_mode: str = "realistic", direction: str = "") -> str:
     """The brief for one story in one style."""
     low, high = style.words_per_beat
     head_low, head_high = style.headline_words
     total = style.target_words()
     per_beat = max(low, round(total / max(1, beats)))
+    revision = direction_note(direction)
+    revision = f"\n{revision}\n" if revision else ""
     return f"""You write short-form documentary stories people watch to the end.
 
 TOPIC: {topic}
+{revision}
 
 {content_rules(content_mode)}
 

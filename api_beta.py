@@ -44,6 +44,9 @@ import export_gate
 import export_settlement
 import render_inputs
 import scene_review
+import story_draft
+import story_style
+import text_budget
 from api_deps import (clear_session_cookie, get_db, owned_clip, owned_job,
                       owned_upload, require_admin, require_csrf, require_user,
                       set_session_cookie)
@@ -121,7 +124,47 @@ class FacelessBody(BaseModel):
     # typo in one is not worth refusing a render over.
     style: str = Field(default="", max_length=40)
     content_mode: str = Field(default="realistic", max_length=20)
+    # An approved story from the draft table. The script itself is NOT a field
+    # here and never will be: it carries the scene checker's requirements, and
+    # a client able to send those could send empty ones. The client names a
+    # draft it owns; the server reads the story from its own row.
+    draft_id: str | None = Field(default=None, max_length=64)
     idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class StoryDraftBody(BaseModel):
+    """Write a story, or rewrite one that already exists."""
+    topic: str = Field(default="", max_length=400)
+    beats: int = Field(default=5, ge=3, le=8)
+    style: str = Field(default="", max_length=40)
+    content_mode: str = Field(default="realistic", max_length=20)
+    # Present = rewrite this draft. Absent = write a new one.
+    draft_id: str | None = Field(default=None, max_length=64)
+    direction: str = Field(default="", max_length=40)
+
+
+class StoryBeatEdit(BaseModel):
+    index: int = Field(ge=0, le=32)
+    narration: str = Field(default="", max_length=story_draft.MAX_BEAT_CHARS)
+    visual_intent: str = Field(default="", max_length=120)
+
+
+class StoryEditBody(BaseModel):
+    """What a creator may change.
+
+    Everything absent from this model is server-owned and is read from the
+    stored draft: the story context the scene checker judges against, and every
+    per-beat retrieval requirement. That omission is deliberate and is the
+    security property - see `story_draft.restore`.
+    """
+    title: str | None = Field(default=None, max_length=200)
+    headline: str | None = Field(default=None,
+                                 max_length=story_draft.MAX_HEADLINE_CHARS)
+    hook: str | None = Field(default=None,
+                             max_length=story_draft.MAX_HOOK_CHARS)
+    retention_line: str | None = Field(
+        default=None, max_length=story_draft.MAX_HEADLINE_CHARS)
+    beats: list[StoryBeatEdit] = Field(default_factory=list, max_length=32)
 
 
 class RankingBody(BaseModel):
@@ -794,6 +837,123 @@ def faceless_capability(user=Depends(require_user)):
     return faceless_service.describe_capability()
 
 
+# --------------------------------------------------------------------------- #
+# story drafts — read it and change it before anything is paid for
+# --------------------------------------------------------------------------- #
+#
+# None of these routes reserves a credit, calls a narration provider, fetches
+# stock footage or runs a vision check. They spend text tokens and nothing
+# else, which is what makes it reasonable to let a creator press "different
+# angle" until the story is right.
+
+def _draft_meter(db, user_id):
+    """Per-user text-token accounting for a drafting call.
+
+    The same ceiling the render path uses. Drafting is free of credits, not
+    free of cost, and this is the thing that stops one account's regenerate
+    button emptying the day's shared token pool.
+    """
+    from sqlalchemy.orm import sessionmaker
+    return text_budget.Meter(
+        sessionmaker(bind=db.get_bind(), expire_on_commit=False), user_id)
+
+
+def _story_or_400(work):
+    try:
+        return work()
+    except text_budget.TextBudgetExceeded as exc:
+        # A limit, not a fault, and its message names which limit and when it
+        # clears. Nothing about the provider or the model reaches the client.
+        raise SafeError(429, exc.message(), code="text_budget")
+    except Exception as exc:
+        log.warning("story draft failed: %s", type(exc).__name__)
+        raise SafeError(503, "The story writer is unavailable right now. "
+                             "Please try again shortly.",
+                        code="story_unavailable")
+
+
+@router.post("/api/faceless/story")
+def faceless_story(body: StoryDraftBody, request: Request,
+                   user=Depends(require_user), _csrf=Depends(require_csrf),
+                   db=Depends(get_db)):
+    """Write a story, or rewrite one under a named direction.
+
+    No credits. A creator should be able to read the opening and ask for a
+    different one without having bought a video first - that was the whole
+    problem with generating the script inside the render.
+    """
+    check_rate_limit("story_draft", user.id)
+    if not provider_config.feature_available("moment_selection"):
+        raise SafeError(503, "Story writing is unavailable right now.",
+                        code="provider_unavailable")
+
+    meter = _draft_meter(db, user.id)
+
+    if body.draft_id:
+        draft = story_draft.load(db, user_id=user.id, draft_id=body.draft_id)
+        if draft is None:
+            raise SafeError(404, "That story is not available.",
+                            code="not_found")
+        # The style is the one the draft was made with, not one the rewrite
+        # request can change: a "stronger hook" must not silently re-shape a
+        # cinematic story into a classic one.
+        style = story_style.get(draft.style)
+        draft = _story_or_400(lambda: story_draft.regenerate(
+            db, draft, style=style, direction=body.direction, meter=meter))
+    else:
+        topic = faceless_service.clean_topic(body.topic)
+        if not topic:
+            raise SafeError(400, "Give your video a topic.",
+                            code="invalid_request")
+        # Explicit, never implicit: the client sends the style it showed the
+        # creator, and an unknown one falls back rather than failing.
+        style = story_style.get(body.style or story_style.NEW_DRAFT_STYLE)
+        draft = _story_or_400(lambda: story_draft.create(
+            db, user_id=user.id, topic=topic, beats=body.beats, style=style,
+            content_mode=body.content_mode, meter=meter))
+
+    return {"story": story_draft.view(draft, story_style.get(draft.style))}
+
+
+@router.get("/api/faceless/story/{draft_id}")
+def faceless_story_read(draft_id: str, user=Depends(require_user),
+                        db=Depends(get_db)):
+    draft = story_draft.load(db, user_id=user.id, draft_id=draft_id)
+    if draft is None:
+        raise SafeError(404, "That story is not available.", code="not_found")
+    return {"story": story_draft.view(draft, story_style.get(draft.style))}
+
+
+@router.patch("/api/faceless/story/{draft_id}")
+def faceless_story_edit(draft_id: str, body: StoryEditBody,
+                        user=Depends(require_user),
+                        _csrf=Depends(require_csrf), db=Depends(get_db)):
+    """Take a creator's own edits to the narration.
+
+    Calls no provider at all - this is the one story action that is genuinely
+    free - and records which beats changed so the render knows their footage
+    was chosen for words nobody is saying any more.
+    """
+    draft = story_draft.load(db, user_id=user.id, draft_id=draft_id)
+    if draft is None:
+        raise SafeError(404, "That story is not available.", code="not_found")
+    payload = {
+        "beats": [{"index": beat.index, "narration": beat.narration,
+                   "visualIntent": beat.visual_intent} for beat in body.beats],
+    }
+    for field, key in (("title", "title"), ("headline", "headline"),
+                       ("hook", "hook"), ("retention_line", "retentionLine")):
+        value = getattr(body, field)
+        if value is not None:
+            payload[key] = value
+    try:
+        draft, _stale = story_draft.apply_edits(
+            db, draft, payload, style=story_style.get(draft.style))
+    except ValueError as exc:
+        raise SafeError(400, str(exc), code="invalid_request")
+    return {"story": story_draft.view(draft, story_style.get(draft.style))}
+
+
 @router.post("/api/faceless/generate")
 def faceless_generate(body: FacelessBody, request: Request,
                       user=Depends(require_user), _csrf=Depends(require_csrf),
@@ -810,11 +970,28 @@ def faceless_generate(body: FacelessBody, request: Request,
         raise SafeError(503, "New jobs are paused. Try again shortly.",
                         code="intake_paused")
 
+    # An approved story, read from our own table rather than from the request.
+    # The client names a draft; if it is not theirs, they get the same answer
+    # as if it did not exist.
+    draft = approved = stale = None
+    if body.draft_id:
+        draft = story_draft.load(db, user_id=user.id, draft_id=body.draft_id)
+        if draft is None:
+            raise SafeError(404, "That story is not available.",
+                            code="not_found")
+        approved, stale = draft.script, list(draft.stale_beats or [])
+
     # 1. validate everything that can be rejected before charging
     try:
         clean = faceless_service.validate_request(
-            topic=body.topic, beats=body.beats, voice=body.voice,
-            style=body.style, content_mode=body.content_mode)
+            topic=(draft.topic if draft else body.topic),
+            beats=body.beats, voice=body.voice,
+            # From the draft when there is one. A creator who chose cinematic
+            # in the studio and whose client then sent something else would
+            # otherwise get a story written in one style rendered in another.
+            style=(draft.style if draft else body.style),
+            content_mode=(draft.content_mode if draft else body.content_mode),
+            script=approved, stale_beats=stale)
     except faceless_service.FacelessError as exc:
         raise SafeError(400, str(exc), code="invalid_request")
 
@@ -851,10 +1028,19 @@ def faceless_generate(body: FacelessBody, request: Request,
                              f"you have {exc.available}.",
                         code="insufficient_credits")
 
+    if draft is not None:
+        # Which story became which video. Not a lock: a creator is entitled to
+        # render the same story twice, and the idempotency key already stops
+        # the double-click that is the real risk.
+        draft.job_id = job.id
+
     accounts.audit(db, action="faceless.created", actor_user_id=user.id,
                    subject_user_id=user.id, object_type="job",
-                   object_id=job.id, detail={"credits": cost,
-                                             "beats": clean["beats"]},
+                   object_id=job.id,
+                   detail={"credits": cost, "beats": clean["beats"],
+                           "style": clean.get("style"),
+                           "fromDraft": bool(draft),
+                           "editedBeats": len(stale or [])},
                    ip=client_ip(request))
     db.commit()
     return {"job": _job_json(job), "created": created, "creditsReserved": cost}
