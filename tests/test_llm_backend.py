@@ -177,6 +177,38 @@ def test_an_output_ceiling_is_sent_when_asked_for(local, monkeypatch):
     assert seen["body"]["max_tokens"] == 2500
 
 
+def test_a_schema_the_server_will_not_enforce_falls_down_the_ladder(local,
+                                                                    monkeypatch):
+    """Groq answers a schema it cannot enforce with `json_validate_failed` and
+    an EMPTY failed_generation - no mention of "format" anywhere - so the
+    ladder never fired and a request that succeeds perfectly well in
+    json_object mode surfaced as a hard 400."""
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        kind = (body.get("response_format") or {}).get("type", "none")
+        seen.append(kind)
+        if kind == "json_schema":
+            return httpx.Response(400, text=(
+                '{"error":{"message":"Failed to validate JSON. Please adjust '
+                'your prompt.","code":"json_validate_failed",'
+                '"failed_generation":""}}'))
+        return _completion({"windows": []})
+
+    _serve(handler, monkeypatch)
+    parsed, _cost = llm_backend.generate_json("p", gemini_worker.ScoreResponse)
+    assert seen == ["json_schema", "json_object"]
+    assert parsed["windows"] == []
+
+
+def test_a_genuine_bad_request_still_raises(local, monkeypatch):
+    _serve(lambda r: httpx.Response(400, text="model does not exist"),
+           monkeypatch)
+    with pytest.raises(RuntimeError, match="400"):
+        llm_backend.generate_json("p", gemini_worker.ScoreResponse)
+
+
 def test_a_daily_ceiling_is_not_waited_out(local, monkeypatch):
     """A per-minute limit clears in seconds. A per-day one does not: waiting a
     minute three times and failing anyway spends three minutes and hides which

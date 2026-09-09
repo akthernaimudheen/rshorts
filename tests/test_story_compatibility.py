@@ -161,6 +161,52 @@ def test_the_overlay_is_skipped_entirely_without_a_style():
     assert "if style is not None:" in source
 
 
+def test_every_assemble_path_forwards_the_timeline_and_style():
+    """`assemble` returns from two places - the shot-list branch and the
+    per-beat one - and only the second was updated. The shot-list branch is
+    the one production uses, so the headline, the band, the music and the
+    effects were all silently inert in every render: the code was present,
+    reachable, tested, and never given the arguments that switch it on.
+
+    Caught by looking at a rendered video rather than at the logs, which said
+    nothing because nothing had failed.
+    """
+    source = inspect.getsource(faceless_local.assemble)
+    calls = [line for line in source.splitlines()
+             if "_finish_assembly(" in line]
+    assert len(calls) == 2, "the branch count changed; check both forward on"
+    forwarded = source.count("timeline=timeline, style=style")
+    assert forwarded == len(calls), \
+        "an assemble branch does not forward the story timeline"
+
+
+def test_the_shot_list_branch_reaches_the_overlay(monkeypatch, tmp_path):
+    """The behavioural half of the test above: drive the real function and
+    assert the overlay was handed the style."""
+    seen = {}
+
+    def fake_finish(script, segs, vo, out_dir, log, music, durations,
+                    timeline=None, style=None):
+        seen["timeline"] = timeline
+        seen["style"] = style
+        return "final.mp4"
+
+    monkeypatch.setattr(faceless_local, "_finish_assembly", fake_finish)
+    monkeypatch.setattr(faceless_local, "_segment", lambda *a, **k: None)
+
+    class _Marker:
+        pass
+    marker = _Marker()
+    faceless_local.assemble(
+        _Script(title="t", hook="h",
+                beats=[_Beat(narration="a", visual_query="b")]),
+        [], [3.0], "vo.wav", str(tmp_path), log=lambda m: None,
+        shot_list=[{"path": "x.mp4", "seconds": 3.0, "start": 0.0}],
+        timeline=marker, style=CURIOSITY)
+    assert seen["style"] is CURIOSITY
+    assert seen["timeline"] is marker
+
+
 # --------------------------------------------------------------------------- #
 # provenance and redaction
 # --------------------------------------------------------------------------- #

@@ -26,7 +26,7 @@ import os
 import subprocess
 import time
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 import llm_backend
 import query_rewrite
@@ -345,12 +345,17 @@ def _write_styled(topic: str, beats: int, style, content_mode: str,
         f"~{style.target_seconds:.0f}s")
     prompt = story_engine.build_prompt(topic, style, beats, content_mode)
 
-    # Roughly 150 tokens of JSON per beat plus the script-level fields, with
-    # headroom. Named rather than left to the provider's default because a
-    # rate limiter charges for what a request reserves: unspecified, a
-    # seven-beat script was counted at 6,066 tokens against an 8,000 per
-    # minute allowance and could not run alongside anything else.
-    ceiling = 700 + 260 * max(1, beats)
+    # Named rather than left to the provider's default, because a rate limiter
+    # charges for what a request RESERVES: unspecified, a seven-beat script
+    # was counted at 6,066 tokens against an 8,000-per-minute allowance and
+    # could not run alongside anything else.
+    #
+    # The fixed part is REASONING headroom, and it is most of the number. The
+    # configured model thinks before it answers: a measured seven-beat script
+    # spent 3,206 tokens reasoning and 899 on the JSON itself. Sizing this
+    # from the JSON alone truncated the answer into something that failed
+    # validation, which looked exactly like a bad schema.
+    ceiling = 3500 + 260 * max(1, beats)
 
     def _ask(text):
         """The primary text provider, falling back to Gemini on a quota wall.
@@ -366,10 +371,24 @@ def _write_styled(topic: str, beats: int, style, content_mode: str,
                 text, _Script, max_output_tokens=ceiling)
             return data
         except Exception as exc:
-            if not (story_engine.is_rate_limited(exc)
-                    and story_engine.gemini_available()):
+            if not story_engine.gemini_available():
                 raise
-            log(f"   ⚠️ text provider refused: {str(exc)[:120]}")
+            # Two failures are worth switching provider for, and they are
+            # different problems with the same answer.
+            #
+            # A quota refusal is the documented one. A SCHEMA failure is the
+            # subtler: this provider will not enforce a schema of this shape,
+            # so the request degrades to plain JSON mode - which asks for the
+            # shape but does not guarantee it, and a beat missing a required
+            # field then fails validation here. Gemini enforces the schema
+            # server-side, so it is the right place to send a script this
+            # provider cannot promise.
+            schema_failure = isinstance(exc, ValidationError)
+            if not (schema_failure or story_engine.is_rate_limited(exc)):
+                raise
+            reason = ("the schema was not enforced" if schema_failure
+                      else str(exc)[:120])
+            log(f"   ⚠️ text provider refused: {reason}")
             return story_engine.write_with_gemini(text, _Script, log=log)
 
     script, notes = None, []
@@ -1247,7 +1266,7 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
                      start=max(0.0, float(shot.get("start") or 0.0)))
             segs.append(seg)
         return _finish_assembly(script, segs, vo_wav, out_dir, log, music,
-                                durations)
+                                durations, timeline=timeline, style=style)
 
     for i, (src, dur) in enumerate(zip(broll, durations)):
         seg = os.path.join(out_dir, f"seg_{i:02d}.mp4")

@@ -97,11 +97,22 @@ def _response_formats(schema: Type[BaseModel]):
 
 
 def _is_format_rejection(resp: httpx.Response) -> bool:
+    """Whether this 400 means "I cannot do that response_format".
+
+    The ladder exists to degrade from json_schema to json_object to nothing,
+    and it can only do that if it recognises the refusal. Groq answers a
+    schema it will not enforce with `json_validate_failed` and an EMPTY
+    `failed_generation` - no mention of "format" anywhere - so the ladder
+    never fired and a schema the server simply could not handle surfaced as a
+    hard error. The same request in json_object mode succeeds.
+    """
     if resp.status_code not in (400, 422):
         return False
     body = resp.text.lower()
-    return "response_format" in body or "json_schema" in body or "json_object" in body \
-        or "format" in body
+    return ("response_format" in body or "json_schema" in body
+            or "json_object" in body or "format" in body
+            or "json_validate_failed" in body
+            or "failed to validate json" in body)
 
 
 def _retry_after(resp) -> float:
