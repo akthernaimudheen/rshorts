@@ -119,10 +119,17 @@
 
 /* --- the working panel ---------------------------------------------------- */
 
+/* `min-width: 0` on both, because a grid or flex child defaults to
+   `min-width: auto` and will refuse to shrink below its content - one long
+   unbreakable line inside then widens the whole studio and pushes the panel
+   past the right-hand edge instead of wrapping. */
+.studio__stage { min-width: 0; }
+
 .studio__panel {
   display: flex;
   flex-direction: column;
   gap: 1rem;
+  min-width: 0;
   padding: 1.25rem;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.03);
@@ -134,7 +141,10 @@
   justify-content: space-between;
   align-items: flex-start;
   gap: 1rem;
+  flex-wrap: wrap;
 }
+
+.studio__panelHead > div { min-width: 0; flex: 1 1 16rem; }
 
 .studio__panelHead h3 { margin: 0 0 0.25rem; font-size: 1.05rem; }
 .studio__panelHead p { margin: 0; opacity: 0.7; font-size: 0.85rem; }

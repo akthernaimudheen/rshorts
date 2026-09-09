@@ -11,10 +11,21 @@ leave Alembic and reality disagreeing about the current revision.
 from logging.config import fileConfig
 
 from alembic import context
+from dotenv import load_dotenv
 from sqlalchemy import engine_from_config, pool
 
-import db  # noqa: F401 - imported so every model registers on Base.metadata
-import approval_beta  # noqa: F401
+# Before importing db, which resolves DATABASE_URL at import time.
+#
+# `app.py` loads the same file, so the API and these migrations now read one
+# configuration. Without this, `alembic upgrade head` in a plain shell found no
+# DATABASE_URL, fell through to the development SQLite default, migrated THAT,
+# and reported the new revision as head. The message said success and the real
+# database was untouched - which is the worst way for a migration to fail,
+# because nothing looks wrong until the application asks for a table.
+load_dotenv()
+
+import db  # noqa: E402,F401 - imported so every model registers on Base.metadata
+import approval_beta  # noqa: E402,F401
 
 config = context.config
 if config.config_file_name is not None:

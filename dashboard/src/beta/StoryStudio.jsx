@@ -214,9 +214,15 @@ export default function StoryStudio({ capability, entitlements, activeJobs, busy
               className="studio__panel"
               onSubmit={(event) => { event.preventDefault(); writeStory(); }}
             >
+              {/* The heading and its note are ONE flex item, wrapped. Left as
+                  two siblings they became two columns, and the note - which
+                  cannot shrink below its own text - pushed the panel wider
+                  than its grid track and cut off the right-hand edge. */}
               <header className="studio__panelHead">
-                <h3>What is your short about?</h3>
-                <p>A specific claim works better than a subject. “Why ice floats” beats “water”.</p>
+                <div>
+                  <h3>What is your short about?</h3>
+                  <p>A specific claim works better than a subject. “Why ice floats” beats “water”.</p>
+                </div>
               </header>
 
               <label className="studio__field">
@@ -405,8 +411,10 @@ export default function StoryStudio({ capability, entitlements, activeJobs, busy
           {step === 'render' && story && (
             <form className="studio__panel" onSubmit={submit}>
               <header className="studio__panelHead">
-                <h3>Voice and render</h3>
-                <p>{story.title} · {story.beats.length} scenes · {story.styleLabel}</p>
+                <div>
+                  <h3>Voice and render</h3>
+                  <p>{story.title} · {story.beats.length} scenes · {story.styleLabel}</p>
+                </div>
               </header>
 
               <label className="studio__field">

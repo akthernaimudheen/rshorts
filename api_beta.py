@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, Up
 from fastapi.responses import JSONResponse, StreamingResponse, FileResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import desc, func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 import accounts
 import approval_beta
@@ -859,14 +860,30 @@ def _draft_meter(db, user_id):
 
 
 def _story_or_400(work):
+    """Turn a drafting failure into something true.
+
+    The first version of this collapsed every exception into "the story writer
+    is unavailable". A missing database table then told a creator to try again
+    shortly - advice that could never work, for a fault that was ours and not
+    the provider's. Three outcomes, because they need three different things
+    said and three different things done about them.
+    """
     try:
         return work()
     except text_budget.TextBudgetExceeded as exc:
-        # A limit, not a fault, and its message names which limit and when it
-        # clears. Nothing about the provider or the model reaches the client.
+        # A limit, not a fault. Its message names which limit and when it
+        # clears; nothing about the provider or the model reaches the client.
         raise SafeError(429, exc.message(), code="text_budget")
-    except Exception as exc:
-        log.warning("story draft failed: %s", type(exc).__name__)
+    except SQLAlchemyError:
+        # Ours. Logged with the traceback because nobody can act on a bare
+        # exception name, and reported as ours rather than dressed up as a
+        # provider outage.
+        log.exception("story draft failed against the database")
+        raise SafeError(500, "Something went wrong on our side saving your "
+                             "story. This has been logged.",
+                        code="story_storage")
+    except Exception:
+        log.exception("story draft failed")
         raise SafeError(503, "The story writer is unavailable right now. "
                              "Please try again shortly.",
                         code="story_unavailable")
