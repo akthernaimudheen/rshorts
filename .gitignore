@@ -31,6 +31,8 @@
 .claude/
 .config/
 .env
+.env.bak-*
+.env.local
 .env.cloud.example
 .idea/
 .venv/
