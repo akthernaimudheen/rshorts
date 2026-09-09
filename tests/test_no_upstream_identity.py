@@ -77,7 +77,12 @@ def test_placeholders_are_still_flagged_as_unresolved():
     unresolved = product_config.unresolved_placeholders()
     assert "LEGAL_OPERATOR_NAME" in unresolved
     assert "PRODUCT_NAME" not in unresolved
-    assert product_config.PRODUCT_NAME == "rshorts"
+    # Resolved, not any particular word. This used to pin the brand itself,
+    # which made renaming the product a test failure rather than a rename.
+    # What the check is for is that the name is a real one and not a bracketed
+    # placeholder left over from the upstream strip.
+    assert product_config.PRODUCT_NAME
+    assert not product_config.PRODUCT_NAME.startswith("[")
 
 
 def test_license_still_credits_upstream():

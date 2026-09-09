@@ -14,7 +14,7 @@ import { ShieldAlert, ShieldCheck, ShieldX } from 'lucide-react';
  * as "the video is ready and something is broken"; no control at all reads as
  * "it is not ready yet", which is the true statement.
  */
-export default function SceneReviewNotice({ clip }) {
+export default function SceneReviewNotice({ clip, onRelease, busy }) {
   const state = clip?.state;
   if (!state || state === 'verified') return null;
 
@@ -48,15 +48,25 @@ export default function SceneReviewNotice({ clip }) {
       <ShieldAlert size={15} aria-hidden="true" />
       <div>
         <strong>
-          Waiting on a scene review
-          {count > 0 && ` · ${count} scene${count === 1 ? '' : 's'}`}
+          {count > 0
+            ? `${count} scene${count === 1 ? '' : 's'} we could not confirm`
+            : 'Some scenes could not be confirmed'}
         </strong>
         <p>{clip.heldReason}</p>
+        {/* No claim that anybody is looking at it. The previous copy said the
+            video was "with a reviewer", which was untrue whenever no reviewer
+            had claimed it - and the decision is the creator's now anyway. */}
         <p className="scene-review__note">
           We check that each scene's footage matches what the narration says.
-          This one has scenes we could not confirm, so it is with a reviewer
-          before it reaches you. You have not been charged for it yet.
+          These ones we could not confirm. Take the video as it is, or make
+          another. You are charged only when you take it.
         </p>
+        {onRelease && (
+          <button type="button" className="scene-review__take"
+                  onClick={() => onRelease(clip)} disabled={busy}>
+            {busy ? 'Taking…' : 'Take it anyway'}
+          </button>
+        )}
       </div>
     </div>
   );

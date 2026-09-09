@@ -143,6 +143,12 @@ export const api = {
   deleteJob: (jobId) => request(`/api/jobs/${jobId}`, { method: 'DELETE' }),
   clips: () => request('/api/clips'),
 
+  // A creator taking their own held export, unverified scenes and all. Their
+  // own clip only — the server looks it up by owner, so another account's id
+  // is a 404 rather than a decision. This is the moment credits are charged.
+  releaseOwnClip: (clipId) =>
+    request(`/api/clips/${clipId}/release`, { method: 'POST', body: {} }),
+
   // --- scene review -------------------------------------------------------
   // Operator only. Every one of these is refused server-side for a normal
   // account; listing them here reflects that boundary, it does not create it.

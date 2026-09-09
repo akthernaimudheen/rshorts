@@ -30,7 +30,7 @@ import os
 # --------------------------------------------------------------------------- #
 
 # Product name selected by the owner. The legal identity remains unconfigured.
-PRODUCT_NAME = os.environ.get("PRODUCT_NAME", "rshorts")
+PRODUCT_NAME = os.environ.get("PRODUCT_NAME", "Prompt to Short")
 LEGAL_OPERATOR_NAME = os.environ.get("LEGAL_OPERATOR_NAME", "[LEGAL_OPERATOR_NAME]")
 PRODUCT_DOMAIN = os.environ.get("PRODUCT_DOMAIN", "[PRODUCT_DOMAIN]")
 SUPPORT_EMAIL = os.environ.get("SUPPORT_EMAIL", "[SUPPORT_EMAIL]")
@@ -144,6 +144,9 @@ BETA_ALLOWED_ROUTES = frozenset({
     "GET /api/voices/{voice_id}/preview",
     "GET /api/clips",
     "GET /api/clips/{clip_id}/download",
+    # A creator taking their own held export. Owner-scoped and audited; it is
+    # not the operator route with the check removed.
+    "POST /api/clips/{clip_id}/release",
     "GET /api/clips/{clip_id}/preview",
     "DELETE /api/jobs/{job_id}",
 })

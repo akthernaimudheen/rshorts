@@ -121,7 +121,7 @@ function displayProductName(name) {
   const configured = name?.replace(/[-\s]?beta$/i, '').trim();
   // Keep the new identity visible while an existing local API awaits restart.
   return !configured || configured.startsWith('[') || /^shortsmith$/i.test(configured)
-    ? 'rshorts' : configured;
+    ? 'Prompt to Short' : configured;
 }
 
 function ProductMark({ name, compact = false }) {
@@ -359,13 +359,30 @@ function StatusBadge({ status }) {
   );
 }
 
-function ClipCard({ clip }) {
+function ClipCard({ clip, onChanged }) {
   const previewButtonRef = useRef(null);
   const title = clipTitle(clip);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [previewing, setPreviewing] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [releasing, setReleasing] = useState(false);
   const [error, setError] = useState(null);
+
+  // Taking a held video is the moment the credits are actually charged, so
+  // the list is refreshed afterwards rather than patched locally: the balance
+  // the creator then reads is the server's, not this component's guess at it.
+  const release = async (target) => {
+    setError(null);
+    setReleasing(true);
+    try {
+      await api.releaseOwnClip(target.id);
+      await onChanged?.();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setReleasing(false);
+    }
+  };
 
   const closePreview = () => setPreviewUrl(null);
 
@@ -443,7 +460,7 @@ function ClipCard({ clip }) {
           </button>
           )}
         </div>
-        <SceneReviewNotice clip={clip} />
+        <SceneReviewNotice clip={clip} onRelease={release} busy={releasing} />
         {clip.expiresAt && (
           <p className="clip-card__expiry"><Clock3 size={12} /> Kept until {formatDate(clip.expiresAt)}</p>
         )}
@@ -582,7 +599,7 @@ function JobCard({ job, onCancel }) {
           <p className="job-reference">Reference {shortId(job.id)} · Attempt {Math.max(job.attempts || 1, 1)}</p>
           {clips.length ? (
             <div className="clip-grid">
-              {clips.map((clip) => <ClipCard key={clip.id} clip={clip} />)}
+              {clips.map((clip) => <ClipCard key={clip.id} clip={clip} onChanged={load} />)}
             </div>
           ) : (
             <div className="drawer-empty">
@@ -1189,7 +1206,7 @@ function StudioShell({ config, user, onSignedOut }) {
               </div>
               {clips.length ? (
                 <div className="library-grid">
-                  {clips.map((clip) => <ClipCard key={clip.id} clip={clip} />)}
+                  {clips.map((clip) => <ClipCard key={clip.id} clip={clip} onChanged={refresh} />)}
                 </div>
               ) : (
                 <div className="library-empty">
@@ -1231,19 +1248,19 @@ const LEGAL_COPY = {
   privacy: {
     eyebrow: 'Your data',
     title: 'Privacy notice',
-    intro: 'This notice explains the information rshorts uses to operate the private beta.',
+    intro: 'This notice explains the information {product} uses to operate the private beta.',
     sections: [
       ['Information we handle', 'We store your account email, beta application, sign-in records, credit history, job details, uploaded source information and generated files. Security records may include a one-way hash derived from an IP address.'],
       ['How we use it', 'We use this information to authenticate you, review beta access, process videos, provide downloads, account for credits, prevent abuse and support the service.'],
       ['Processing providers', 'A job may send video, audio, transcript or prompt data to the providers enabled for that tool, including Google Gemini, Deepgram and selected stock-media services. The available tool and its interface identify relevant provider use.'],
       ['Retention and deletion', 'Generated files follow the retention period shown in the Studio. Account, credit, audit and security records may be kept longer when needed to operate and protect the beta. Contact the operator to request access, correction or deletion.'],
-      ['Cookies', 'rshorts uses a secure session cookie to keep you signed in. The private beta does not require advertising cookies.'],
+      ['Cookies', '{product} uses a secure session cookie to keep you signed in. The private beta does not require advertising cookies.'],
     ],
   },
   terms: {
     eyebrow: 'Private beta',
     title: 'Terms of use',
-    intro: 'These terms govern access to the rshorts private beta.',
+    intro: 'These terms govern access to the {product} private beta.',
     sections: [
       ['Beta access', 'Access is application-based and may be approved, rejected or suspended by the operator. The service may change or be unavailable while the beta is being tested.'],
       ['Your content', 'Only upload or link to content you own or have permission to process. You remain responsible for your source material, instructions and any output you publish.'],
@@ -1259,8 +1276,13 @@ function LegalPage({ config, page }) {
   const copy = LEGAL_COPY[page];
   const brand = config?.brand || {};
   const product = displayProductName(brand.productName);
-  const operator = brand.operator && !brand.operator.startsWith('[') ? brand.operator : 'the rshorts operator';
+  const operator = brand.operator && !brand.operator.startsWith('[')
+    ? brand.operator : `the ${product} operator`;
   const support = brand.supportEmail && !brand.supportEmail.startsWith('[') ? brand.supportEmail : null;
+  // The product name is configuration, so the legal copy carries a placeholder
+  // rather than a brand. Renaming the product must not leave a privacy notice
+  // describing a company the reader has never heard of.
+  const named = (text) => String(text).replaceAll('{product}', product);
 
   return (
     <main className="legal-shell">
@@ -1272,13 +1294,13 @@ function LegalPage({ config, page }) {
       <article className="legal-document">
         <p className="kicker"><span /> {copy.eyebrow}</p>
         <h1>{copy.title}</h1>
-        <p className="legal-intro">{copy.intro}</p>
+        <p className="legal-intro">{named(copy.intro)}</p>
         <p className="legal-date">Effective September 7, 2026</p>
         <div className="legal-sections">
           {copy.sections.map(([title, body]) => (
             <section key={title}>
               <h2>{title}</h2>
-              <p>{body}</p>
+              <p>{named(body)}</p>
             </section>
           ))}
         </div>

@@ -21,13 +21,13 @@ export function ApplicationScreen({ onRefresh, onSignOut }) {
   }
   const status = data?.application?.status;
   const messages = { pending: 'Your application is awaiting review.', rejected: 'Your application was not approved for this intake.', suspended: 'Your beta access is suspended.' };
-  return <main className="beta-admin"><header><span className="kicker">rshorts / Beta access</span><button onClick={onSignOut}>Sign out</button></header>
+  return <main className="beta-admin"><header><span className="kicker">Prompt to Short / Beta access</span><button onClick={onSignOut}>Sign out</button></header>
     <h1>{status ? 'Your application' : 'Apply for the creator beta'}</h1>
     {error && <p role="alert">{error}</p>}
     {status ? <section><h2>{status}</h2><p>{messages[status] || 'Your account is approved.'}</p>{status === 'pending' && <p className="admin-hint">This page checks for a decision automatically — you can leave it open.</p>}<button onClick={onRefresh}>Check status</button></section>
       : data?.registrationOpen ? <form onSubmit={submit}><p>Tell us what you plan to create. Approval includes 30 credits once.</p>
         <label>Name<input name="name" required maxLength={120}/></label>
-        <label>What will you use rshorts for?<textarea name="use" required minLength={10} maxLength={2000}/></label>
+        <label>What will you use Prompt to Short for?<textarea name="use" required minLength={10} maxLength={2000}/></label>
         <label>Creator or business link (optional)<input name="link" type="url" maxLength={2048}/></label>
         <button disabled={busy}>{busy ? 'Submitting…' : 'Submit application'}</button></form>
       : <p>{data ? 'First beta intake closed.' : 'Loading application…'}</p>}
@@ -44,7 +44,7 @@ class AdminBoundary extends Component {
   componentDidCatch(error) { console.error('Administration screen failed', error); }
   render() {
     if (!this.state.failed) return this.props.children;
-    return <main className="beta-admin"><header><span className="kicker">rshorts / Administration</span>
+    return <main className="beta-admin"><header><span className="kicker">Prompt to Short / Administration</span>
       <button onClick={this.props.onClose}>Back to Studio</button></header>
       <h1>This screen could not be displayed</h1>
       <p role="alert">{String(this.state.failed?.message || this.state.failed)}</p>
@@ -90,7 +90,7 @@ function AdminPanel({ onClose }) {
     try { await api.request(path, { method: 'POST', body }); await load(); }
     catch (e) { setError(e.message); } finally { setBusy(false); }
   }
-  return <main className="beta-admin"><header><span className="kicker">rshorts / Administration</span><button onClick={onClose}>Back to Studio</button></header>
+  return <main className="beta-admin"><header><span className="kicker">Prompt to Short / Administration</span><button onClick={onClose}>Back to Studio</button></header>
     <h1>{section}</h1><nav aria-label="Administration">{sections.map(s => <button key={s} aria-current={s === section ? 'page' : undefined} onClick={() => setSection(s)}>{s}</button>)}</nav>
     {error && <p role="alert">{error}</p>}
     {section === 'Scenes' && <SceneReviewQueue />}

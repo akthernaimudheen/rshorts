@@ -1193,6 +1193,71 @@ def download_clip(clip_id: str, user=Depends(require_user), db=Depends(get_db)):
     return _stream_asset(db, clip=clip, user=user, disposition="attachment")
 
 
+@router.post("/api/clips/{clip_id}/release")
+def release_own_clip(clip_id: str, request: Request,
+                     user=Depends(require_user), _csrf=Depends(require_csrf),
+                     db=Depends(get_db)):
+    """Take your own held export, unverified scenes and all.
+
+    A held video used to need an operator, and with one operator and no queue
+    that meant a creator's video sat still. An approved account can now decide
+    for itself.
+
+    Deliberately NOT the admin route with the check removed, and deliberately
+    not admin role for everyone. Those endpoints list every account's held
+    clips and every diagnostic behind them - which model saw what, which check
+    failed, what the render spent - and the admin surface they sit on also
+    grants credits, edits accounts and opens registration. This is scoped to
+    one thing: the caller's own clip, released by the caller.
+
+    What is NOT relaxed:
+      * ownership - `owned_clip` is the lookup, so another account's clip is
+        a 404 rather than a decision;
+      * approval - the same gate that governs generating;
+      * settlement - the identical `export_settlement.release`, so credits are
+        charged exactly once and the idempotency holds;
+      * the record - the video is stamped as self-released with the number of
+        scenes nobody checked, and that stays in provenance. A creator may
+        decide to publish an unverified video. Nobody gets to decide it was
+        verified.
+    """
+    approval_beta.require_generation(db, user.id)
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+    meta = clip.meta if isinstance(clip.meta, dict) else {}
+    state = export_gate.state(meta)
+    if state != export_gate.NEEDS_REVIEW:
+        raise SafeError(409, "This video is not waiting on a review.",
+                        code="not_held")
+
+    unresolved = export_gate.unresolved_count(meta)
+    try:
+        outcome = export_settlement.release(db, clip, user)
+    except export_settlement.SettlementConflict as exc:
+        raise SafeError(409, str(exc), code=exc.code)
+
+    # Stamped on the clip, not only in the audit log, because this is a fact
+    # about the video that outlives the decision: anyone reading its record
+    # later must be able to see that these scenes were never checked.
+    #
+    # Copied BEFORE anything is added. Mutating `clip.meta` in place and then
+    # assigning it back is a no-op: the value SQLAlchemy compares against is
+    # the same object, so it sees an unchanged attribute and writes nothing.
+    stamped = dict(clip.meta if isinstance(clip.meta, dict) else {})
+    stamped["selfReleased"] = True
+    stamped["selfReleasedUnverifiedScenes"] = unresolved
+    clip.meta = stamped
+
+    accounts.audit(db, action="clip.self_released", actor_user_id=user.id,
+                   subject_user_id=user.id, object_type="asset",
+                   object_id=clip.id,
+                   detail={"unresolvedScenes": unresolved,
+                           "changed": outcome["changed"]},
+                   ip=client_ip(request))
+    db.commit()
+    return {"clip": _clip_json(clip, user), "settlement": outcome,
+            "unverifiedScenes": unresolved}
+
+
 # --------------------------------------------------------------------------- #
 # admin
 # --------------------------------------------------------------------------- #
