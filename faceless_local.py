@@ -600,9 +600,24 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
         if beat_plan is not None and i < len(beat_plan):
             gap = max(0.0, float(getattr(beat_plan[i], "pause_after", gap)))
         padding = max(gap, minimum - spoken_duration)
+        # This beat's place in the intensity curve, as an actual level.
+        #
+        # `narration_intensity` has existed on every role since the style was
+        # written - 0.35 on the hook's setup, 0.92 on the reveal - and was
+        # carried all the way through the timeline and then applied to nothing.
+        # A measured export came back at a loudness range of 2.3 LU, which is
+        # what "no energy" is when you measure it: every sentence at the same
+        # level, including the one the whole video was built to arrive at.
+        #
+        # The narrator cannot be asked to lean in, so the mix leans in for it.
+        gain = _intensity_gain(beat_plan[i] if beat_plan is not None
+                               and i < len(beat_plan) else None)
+        chain = f"apad=pad_dur={padding:.4f}"
+        if gain:
+            chain = f"volume={gain:.2f}dB,{chain}"
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", wav,
-             "-af", f"apad=pad_dur={padding:.4f}",
+             "-af", chain,
              "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", pad], check=True,
             timeout=120)
         wavs.append(pad)
@@ -632,6 +647,24 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
 
 _CARD_COLORS = ["0x1e293b", "0x0f172a", "0x312e81", "0x134e4a", "0x3b0764",
                 "0x7c2d12", "0x1e3a8a", "0x064e3b"]
+
+
+def _intensity_gain(planned) -> float:
+    """One beat's level, in dB, from its place in the intensity curve.
+
+    Centred on the middle of the curve rather than on zero, so the video's
+    overall loudness barely moves and only the RELATIONSHIP between beats
+    changes - the mix still normalises to the same target afterwards.
+
+    The range is deliberately small. Four and a half decibels is the
+    difference between a read that has shape and one that drones; twelve would
+    be the difference between a reveal and a quiet beat nobody can hear on a
+    phone on a bus, which is where most of this is watched.
+    """
+    intensity = getattr(planned, "narration_intensity", None)
+    if intensity is None:
+        return 0.0
+    return max(-3.0, min(2.5, (float(intensity) - 0.6) * 8.0))
 
 
 def _gradient_card(query: str, dest: str, seconds: float, idx: int):
