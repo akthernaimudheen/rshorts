@@ -147,6 +147,9 @@ BETA_ALLOWED_ROUTES = frozenset({
     # A creator taking their own held export. Owner-scoped and audited; it is
     # not the operator route with the check removed.
     "POST /api/clips/{clip_id}/release",
+    # Public and unauthenticated by design: a sitemap a crawler cannot fetch
+    # is not a sitemap.
+    "GET /sitemap.xml",
     "GET /api/clips/{clip_id}/preview",
     "DELETE /api/jobs/{job_id}",
 })

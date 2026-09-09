@@ -1,3 +1,24 @@
-# Beta is invitation-only and not for indexing.
+# Prompt to Short — https://prompttoshort.online/
+#
+# NOTE FOR WHOEVER EDITS THIS NEXT: this file is not the whole story. Cloudflare
+# manages robots.txt for this zone and PREPENDS its own content-signals block
+# before serving ours. The result has two `User-agent: *` groups, and Google
+# merges matching groups and resolves an equal-length Allow/Disallow conflict in
+# favour of Allow. So a `Disallow: /` written here does NOT keep the site out of
+# search - the previous version of this file said exactly that and had no
+# effect for as long as it existed.
+#
+# Exclusion is done with a `noindex` meta tag and with authentication, which is
+# the mechanism Google documents anyway: robots.txt governs crawling, not
+# indexing, and a URL blocked here can still be indexed from a link elsewhere.
+
 User-agent: *
-Disallow: /
+Allow: /
+
+# The authenticated workspace and the API. Both also carry `noindex` and sit
+# behind a session; listing them here only saves crawl budget.
+Disallow: /api/
+Disallow: /app/
+Disallow: /account/
+
+Sitemap: https://prompttoshort.online/sitemap.xml

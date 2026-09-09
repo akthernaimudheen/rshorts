@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Prompt to Short">
+  <!--
+    The product mark: three ascending bars, the same glyph the app header uses,
+    so a browser tab and the signed-in workspace read as one product.
+
+    Drawn rather than exported so it stays legible at 16px: solid shapes, one
+    accent, no gradients or hairlines, and enough contrast on both a light and
+    a dark tab strip.
+  -->
+  <rect width="64" height="64" rx="14" fill="#0b0d12"/>
+  <g fill="#5b8cff">
+    <rect x="16" y="34" width="8" height="16" rx="3"/>
+    <rect x="28" y="24" width="8" height="26" rx="3"/>
+  </g>
+  <rect x="40" y="14" width="8" height="36" rx="3" fill="#e2a05c"/>
+</svg>

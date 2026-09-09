@@ -59,15 +59,62 @@ def test_no_upstream_legal_pages_are_shipped():
 
 
 def test_index_title_uses_owner_selected_product_name():
-    """The selected product name does not assert a legal operator identity."""
+    """The selected product name does not assert a legal operator identity.
+
+    This used to pin the exact title string, which made renaming the product a
+    test failure rather than a rename. What it is actually for is the sentence
+    above: a product name is a name, and the title must not imply a registered
+    company that does not exist yet.
+    """
+    import product_config
     html = (_built() / "index.html").read_text(encoding="utf-8")
-    assert "<title>rshorts · Private beta</title>" in html
+    title = html.split("<title>", 1)[1].split("</title>", 1)[0]
+    assert product_config.PRODUCT_NAME in title
+    for claim in ("Inc", "Ltd", "LLC", "GmbH", "Limited", "Pty", "©"):
+        assert claim not in title, f"title asserts a legal entity: {claim}"
 
 
-def test_beta_is_not_indexable():
+def test_the_public_pages_carry_a_deliberate_robots_policy():
+    """Not "is it noindex" - whether the policy is CHOSEN.
+
+    The served page is rendered by `app`, which substitutes the policy from
+    PUBLIC_INDEXING, so the built file carries the placeholder rather than an
+    answer. A build that hardcoded one would be making the decision at build
+    time for every deployment, which is how a staging robots policy reaches
+    production.
+    """
+    html = (_built() / "index.html").read_text(encoding="utf-8")
+    assert '<meta name="robots" content="__ROBOTS_POLICY__" />' in html
+    assert "__SITE_ORIGIN__" in html, "canonical/og:url must be server-filled"
+
+
+def test_indexing_is_off_unless_switched_on(monkeypatch):
+    """Default off. The only public page today is a sign-in screen, and
+    indexing a thin contentless URL under the product's own name is much
+    harder to undo than to postpone."""
+    import app as app_module
+    monkeypatch.delenv("PUBLIC_INDEXING", raising=False)
+    assert app_module._public_indexing() is False
+    monkeypatch.setenv("PUBLIC_INDEXING", "true")
+    assert app_module._public_indexing() is True
+
+
+def test_robots_txt_does_not_pretend_to_be_the_exclusion_mechanism():
+    """Cloudflare manages robots.txt for this zone and prepends its own
+    `User-agent: * / Allow: /`. Google merges matching groups and resolves an
+    equal-length Allow/Disallow conflict in favour of Allow, so the
+    `Disallow: /` that used to live here never excluded anything. Exclusion is
+    the noindex tag and authentication; this file must not claim otherwise."""
     robots = _built() / "robots.txt"
-    if robots.exists():
-        assert "Disallow: /" in robots.read_text(encoding="utf-8")
+    if not robots.exists():
+        return
+    text = robots.read_text(encoding="utf-8")
+    assert "Sitemap:" in text, "the sitemap has to be discoverable"
+    body = "\n".join(line for line in text.splitlines()
+                     if not line.lstrip().startswith("#"))
+    assert "Disallow: /\n" not in body + "\n", (
+        "a blanket Disallow here is inert behind Cloudflare's managed "
+        "robots.txt and reads as protection that is not there")
 
 
 def test_placeholders_are_still_flagged_as_unresolved():

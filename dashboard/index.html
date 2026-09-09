@@ -8,22 +8,72 @@
   <meta name="color-scheme" content="dark" />
 
   <!--
-    PHASE 2: upstream identity removed. The previous document carried ~55
+    Upstream identity was removed in Phase 2: the original document carried ~55
     references to the upstream project, including a canonical link and og:url
-    pointing at their domain, og:site_name, JSON-LD organisation markup and
-    marketing copy - all of which would have been served as if they were ours.
+    pointing at their domain, which would have been served as if they were ours.
 
-    The owner selected Prompt to Short as the product name. The running UI also reads
-    /api/config, backed by product_config.py. Naming the product does not
-    establish the legal operator or clear the upstream and media licences.
+    __SITE_ORIGIN__ is substituted by the server from PRODUCT_DOMAIN. It is not
+    hardcoded because a canonical URL that still names a previous host after a
+    rename is worse than none: it asserts, with confidence, a preferred
+    location that is no longer ours.
 
-    Deliberately absent until the operating entity exists: canonical URL,
-    Open Graph tags, structured data, analytics, and any privacy, retention or
-    compliance claim.
+    Naming the product does not establish the legal operator. Organization
+    fields beyond name and url are deliberately absent until the operating
+    entity is settled, and SoftwareApplication is absent entirely because
+    Google's guidance requires a real offer and real ratings for eligibility
+    and this product has neither yet.
   -->
-  <title>Prompt to Short · Private beta</title>
-  <meta name="description" content="Upload a video you own and get vertical clips with captions." />
-  <meta name="robots" content="noindex, nofollow" />
+  <title>Prompt to Short · Vertical clips with captions, from video you own</title>
+  <meta name="description"
+        content="Turn a video you own into narrated, captioned vertical clips, or rank several sources into a countdown short. Private beta." />
+
+  <!--
+    Still noindex, and now on purpose rather than by inheritance.
+
+    The only public page today is a sign-in screen. Indexing that would put a
+    thin, contentless URL into the index under the product's own name, which is
+    harder to undo than it is to postpone. The switch is PUBLIC_INDEXING, and
+    it should be turned on in the same change that ships a public page with
+    something on it - not before.
+  -->
+  <meta name="robots" content="__ROBOTS_POLICY__" />
+  <link rel="canonical" href="__SITE_ORIGIN__/" />
+
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="alternate icon" href="/favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Prompt to Short" />
+  <meta property="og:title" content="Prompt to Short · Vertical clips with captions, from video you own" />
+  <meta property="og:description"
+        content="Turn a video you own into narrated, captioned vertical clips, or rank several sources into a countdown short. Private beta." />
+  <meta property="og:url" content="__SITE_ORIGIN__/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="Prompt to Short" />
+  <meta name="twitter:description"
+        content="Turn a video you own into narrated, captioned vertical clips. Private beta." />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "__SITE_ORIGIN__/#organization",
+        "name": "Prompt to Short",
+        "url": "__SITE_ORIGIN__/"
+      },
+      {
+        "@type": "WebSite",
+        "@id": "__SITE_ORIGIN__/#website",
+        "url": "__SITE_ORIGIN__/",
+        "name": "Prompt to Short",
+        "publisher": { "@id": "__SITE_ORIGIN__/#organization" }
+      }
+    ]
+  }
+  </script>
 </head>
 
 <body class="bg-background">

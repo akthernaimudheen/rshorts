@@ -26,7 +26,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Header, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.responses import (HTMLResponse, FileResponse, JSONResponse,
+                               Response)
 from starlette.background import BackgroundTask
 from pydantic import BaseModel
 from s3_uploader import upload_job_artifacts, list_all_clips, upload_actor_to_s3, list_actor_gallery, upload_video_to_gallery, list_video_gallery
@@ -6564,13 +6565,82 @@ _DASHBOARD_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 if os.path.isdir(_DASHBOARD_DIST):
     _DASHBOARD_INDEX = os.path.join(_DASHBOARD_DIST, "index.html")
 
-    @app.get("/privacy", response_class=FileResponse, include_in_schema=False)
-    async def _privacy_page():
-        return FileResponse(_DASHBOARD_INDEX)
+    def _public_indexing() -> bool:
+        """Whether search engines may index the public pages.
 
-    @app.get("/terms", response_class=FileResponse, include_in_schema=False)
+        Off by default, and that is a considered position rather than a
+        leftover. The only public page today is a sign-in screen; indexing it
+        would put a thin, contentless URL into the index under the product's
+        own name, which is materially harder to undo than to postpone. Turn
+        this on in the same change that ships a public page with something on
+        it.
+        """
+        return os.environ.get("PUBLIC_INDEXING", "false").strip().lower() in (
+            "1", "true", "yes", "on")
+
+    def _index_html() -> str:
+        """index.html with the site's own origin and robots policy filled in.
+
+        Substituted per request rather than baked into the build, because the
+        canonical URL follows PRODUCT_DOMAIN and a build artefact naming the
+        previous host would keep asserting it after a rename.
+        """
+        domain = (product_config.PRODUCT_DOMAIN or "").strip().strip("/")
+        origin = ("" if not domain or domain.startswith("[")
+                  else f"https://{domain}")
+        with open(_DASHBOARD_INDEX, encoding="utf-8") as handle:
+            html = handle.read()
+        policy = ("index, follow, max-image-preview:large"
+                  if _public_indexing() and origin else "noindex, nofollow")
+        return html.replace("__SITE_ORIGIN__", origin).replace(
+            "__ROBOTS_POLICY__", policy)
+
+    def _page() -> HTMLResponse:
+        return HTMLResponse(_index_html())
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def _home_page():
+        return _page()
+
+    @app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+    async def _privacy_page():
+        return _page()
+
+    @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
     async def _terms_page():
-        return FileResponse(_DASHBOARD_INDEX)
+        return _page()
+
+    # The public routes, and only those. Generated rather than kept as a file
+    # so it follows PRODUCT_DOMAIN: a sitemap still naming the previous host
+    # after a rename is worse than no sitemap, because it asserts a canonical
+    # location that is not ours any more.
+    #
+    # Nothing speculative is listed. A sitemap is a claim that these URLs exist
+    # and are worth indexing, so a route that 404s does not belong in one -
+    # which is why there is no /pricing, /blog or /features here yet.
+    _PUBLIC_ROUTES = (("/", "weekly", "1.0"),
+                      ("/privacy", "yearly", "0.3"),
+                      ("/terms", "yearly", "0.3"))
+
+    @app.get("/sitemap.xml", include_in_schema=False)
+    async def _sitemap():
+        domain = (product_config.PRODUCT_DOMAIN or "").strip().strip("/")
+        if not domain or domain.startswith("["):
+            # Unconfigured. Refusing is honest; a sitemap built on a
+            # placeholder hostname is a broken claim served with confidence.
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        base = f"https://{domain}"
+        today = datetime.now(timezone.utc).date().isoformat()
+        entries = "".join(
+            f"<url><loc>{base}{path}</loc><lastmod>{today}</lastmod>"
+            f"<changefreq>{freq}</changefreq><priority>{priority}</priority></url>"
+            for path, freq, priority in _PUBLIC_ROUTES)
+        return Response(
+            content=('<?xml version="1.0" encoding="UTF-8"?>'
+                     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                     f'{entries}</urlset>'),
+            media_type="application/xml",
+            headers={"Cache-Control": "public, max-age=3600"})
 
     app.mount("/", StaticFiles(directory=_DASHBOARD_DIST, html=True), name="dashboard")
 else:
