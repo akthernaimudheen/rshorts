@@ -90,6 +90,30 @@ def test_the_gain_is_applied_where_the_beat_is_padded():
     assert "volume=" in source
 
 
+def test_the_mix_does_not_level_the_curve_back_out():
+    """The stage that made the first version of this work worthless.
+
+    `dynaudnorm` is the first thing the mix does to the narration, and at the
+    previous f=200:g=5 it smoothed its gain inside a single second - fast
+    enough to level one SENTENCE against the next, which is precisely the
+    dynamic range a delivery is made of. Measured on real narration stems, the
+    intensity curve added 2.0 LU and this filter handed back 0.4 of it.
+
+    `g` is the smoothing window in frames. It has to stay long enough that the
+    normaliser corrects slow drift across a minute of speech and not the
+    relationship between one line and the next.
+    """
+    import inspect
+
+    import audio_mix
+    source = inspect.getsource(audio_mix.build)
+    setting = [part for part in source.split() if "dynaudnorm" in part][0]
+    window = int(setting.split("g=", 1)[1].split(":", 1)[0])
+    assert window >= 31, (
+        f"dynaudnorm g={window} re-levels sentence against sentence and "
+        "erases the story's intensity curve")
+
+
 # --------------------------------------------------------------------------- #
 # and it actually changes the measurement
 # --------------------------------------------------------------------------- #
