@@ -84,9 +84,16 @@ SCALES = ("object", "surface", "internal", "micro", "system", "network",
 class RoleProfile:
     """How one narrative role is performed.
 
-    `weight` is a share of the total running time, not a fixed timestamp:
-    beats stretch and shrink with how much the narrator actually has to say,
-    and a rigid clock would either clip speech or leave silence.
+    `weight` is this beat's share of the script's words - not a timestamp.
+    Beats stretch and shrink with how much the narrator has to say, and a
+    rigid clock would either clip speech or leave silence.
+
+    The weights vary hard ON PURPOSE. Every cold-topic render scored 2.7-3.3
+    out of ten on narration rhythm, because a brief asking for "ten to thirty
+    words a beat" gets seven beats of twenty-two: a range is read as a target
+    and the result drones. Naming a different number for each beat is what
+    produces a long explanatory passage followed by a four-word line that
+    lands, which is the shape the reference actually has.
     """
     weight: float = 1.0
     # Multiplier on the style's base speaking rate. Below 1.0 is slower.
@@ -186,6 +193,58 @@ class StyleProfile:
         speaking = max(1.0, self.target_seconds - self.pause_budget())
         return int(speaking * self.words_per_minute / 60.0)
 
+    def beat_word_targets(self, beats: int) -> list:
+        """A word count for EACH beat, summing to the script's total.
+
+        Two problems, one fix.
+
+        Rhythm: a range gets read as its midpoint, so "10 to 30 words a beat"
+        produced seven beats of twenty-two and a narration-rhythm score of 2.7
+        out of ten. A different number per beat is a target the model can hit
+        and be judged against.
+
+        Duration: the same range let a script land anywhere between 51 and 81
+        seconds against a 55-65 window, because nothing said what the SUM had
+        to be. Per-beat counts that add up are a far tighter constraint than a
+        total stated once, since a model that drifts on one beat has six more
+        chances to be reminded.
+
+        The counts are clamped to the style's own bounds, then the rounding
+        error is pushed onto the longest beat - which can absorb a word or two
+        without changing its character, where the four-word closing line
+        cannot.
+        """
+        beats = max(1, int(beats))
+        if not self.role_profiles:
+            return [max(1, self.target_words() // beats)] * beats
+
+        roles = plan_roles(self, beats)
+        weights = [max(0.05, self.role_profile(role).weight) for role in roles]
+        total_weight = sum(weights) or 1.0
+        low, high = self.words_per_beat
+        counts = [int(round(self.target_words() * weight / total_weight))
+                  for weight in weights]
+        counts = [max(low, min(high, count)) for count in counts]
+
+        # Spread the rounding and clamping error over the beats that have room
+        # for it, longest first. Pushing it all onto one beat put 58 words in
+        # a beat the style caps at 40 - the fix for a bound cannot be to break
+        # the same bound somewhere else.
+        drift = self.target_words() - sum(counts)
+        while drift:
+            step = 1 if drift > 0 else -1
+            movable = [i for i in range(len(counts))
+                       if (counts[i] < high if step > 0 else counts[i] > low)]
+            if not movable:
+                break
+            movable.sort(key=lambda i: counts[i], reverse=step > 0)
+            for index in movable:
+                if not drift:
+                    break
+                counts[index] += step
+                drift -= step
+        return counts
+
 
 # --------------------------------------------------------------------------- #
 # CINEMATIC_CURIOSITY
@@ -199,49 +258,49 @@ class StyleProfile:
 
 _CURIOSITY_ROLES = {
     HOOK: RoleProfile(
-        weight=0.9, pace=1.0, pause_after=0.42,
+        weight=0.6, pace=1.0, pause_after=0.42,
         narration_intensity=0.35, visual_intensity=0.30,
         music_intensity=0.15, caption_intensity=0.55,
         scale_position=0.0, sfx="soft_whoosh",
         intent="Open the gap. One ordinary thing and the consequence nobody "
                "expects from it. Do not explain anything yet."),
     MECHANISM: RoleProfile(
-        weight=1.15, pace=0.99, pause_after=0.36,
+        weight=1.2, pace=0.99, pause_after=0.36,
         narration_intensity=0.42, visual_intensity=0.42,
         music_intensity=0.30, caption_intensity=0.55,
         scale_position=0.22,
         intent="Name the thing doing the work, and one fact about it that "
                "makes the gap wider rather than closing it."),
     ESCALATION: RoleProfile(
-        weight=1.2, pace=0.98, pause_after=0.34,
+        weight=0.9, pace=0.98, pause_after=0.34,
         narration_intensity=0.55, visual_intensity=0.58,
         music_intensity=0.45, caption_intensity=0.62,
         scale_position=0.42, sfx="low_pulse",
         intent="Follow the mechanism one step further in. Something the "
                "viewer did not know was involved is now involved."),
     HIDDEN_LAYER: RoleProfile(
-        weight=1.05, pace=0.96, pause_after=0.52,
+        weight=1.15, pace=0.96, pause_after=0.52,
         narration_intensity=0.66, visual_intensity=0.70,
         music_intensity=0.58, caption_intensity=0.70,
         scale_position=0.60, sfx="riser",
         intent="The layer under the mechanism. Say what is actually "
                "happening, and make it stranger than the last beat."),
     REVEAL: RoleProfile(
-        weight=1.1, pace=0.93, pause_after=0.70,
+        weight=0.7, pace=0.93, pause_after=0.70,
         narration_intensity=0.92, visual_intensity=0.95,
         music_intensity=0.85, caption_intensity=0.95,
         scale_position=0.82, sfx="deep_impact",
         intent="The turn. State it plainly and slowly - this is the sentence "
                "the whole video was built to deliver."),
     CONSEQUENCE: RoleProfile(
-        weight=1.0, pace=0.96, pause_after=0.48,
+        weight=1.1, pace=0.96, pause_after=0.48,
         narration_intensity=0.75, visual_intensity=0.82,
         music_intensity=0.78, caption_intensity=0.78,
         scale_position=0.93,
         intent="What the reveal means, in the world the viewer lives in. "
                "Concrete, not abstract."),
     REFRAME: RoleProfile(
-        weight=0.95, pace=0.94, pause_after=0.30,
+        weight=0.5, pace=0.94, pause_after=0.30,
         narration_intensity=0.62, visual_intensity=0.72,
         music_intensity=0.45, caption_intensity=0.72,
         scale_position=1.0, sfx="shimmer",
@@ -260,7 +319,7 @@ CINEMATIC_CURIOSITY = StyleProfile(
     # reference reel's 148 - see StyleProfile.words_per_minute for why the two
     # differ and why planning has to use the measured one.
     words_per_minute=193,
-    words_per_beat=(10, 30),
+    words_per_beat=(11, 40),
     beats=7,
     role_profiles=_CURIOSITY_ROLES,
     reveal_at=0.68,

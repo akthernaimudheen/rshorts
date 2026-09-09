@@ -396,12 +396,72 @@ def test_the_pause_budget_is_counted_as_real_seconds():
     assert CURIOSITY.target_words() < naive
 
 
-def test_the_brief_states_a_total_word_count():
-    """Per-beat ranges get read at the low end; the sum is what decides the
-    length of the video."""
+def test_the_brief_names_a_word_count_for_every_beat():
+    """A range is read as its midpoint. "10 to 30 words a beat" produced seven
+    beats of twenty-two and a rhythm score of 2.7 out of ten."""
     prompt = story_engine.build_prompt("x", CURIOSITY, 7)
-    assert f"ABOUT {CURIOSITY.target_words()} WORDS" in prompt
-    assert "not negotiable" in prompt
+    targets = CURIOSITY.beat_word_targets(7)
+    for index, words in enumerate(targets, 1):
+        assert f"BEAT {index} — " in prompt
+        assert f"— {words} WORDS" in prompt
+    assert "DELIBERATELY differ" in prompt
+
+
+def test_the_per_beat_targets_sum_to_the_script_total():
+    """Duration ranged 51-81s against a 55-65 window because nothing said what
+    the SUM had to be. Seven counts that add up is a far tighter constraint
+    than one total stated once."""
+    for beats in range(5, 9):
+        assert sum(CURIOSITY.beat_word_targets(beats)) == \
+            CURIOSITY.target_words(), beats
+
+
+def test_the_targets_vary_enough_to_be_heard():
+    targets = CURIOSITY.beat_word_targets(7)
+    mean = sum(targets) / len(targets)
+    spread = (sum((n - mean) ** 2 for n in targets) / len(targets)) ** 0.5
+    # The same threshold `repair_notes` and the quality score use for "this
+    # will drone".
+    assert spread / mean > 0.18, targets
+
+
+def test_no_beat_target_breaks_the_style_bounds():
+    """The first version pushed all the rounding error onto the longest beat
+    and put 58 words in one the style caps at 40. The fix for a bound cannot
+    break the same bound elsewhere."""
+    low, high = CURIOSITY.words_per_beat
+    for beats in range(3, 10):
+        for count in CURIOSITY.beat_word_targets(beats):
+            assert low <= count <= high, (beats, count)
+
+
+def test_the_reveal_and_the_reframe_are_the_shortest_beats():
+    """A turn stated in twenty words read slowly hits harder than the same
+    turn in thirty-five, and a closing line has to be repeatable."""
+    roles = story_style.plan_roles(CURIOSITY, 7)
+    targets = dict(zip(roles, CURIOSITY.beat_word_targets(7)))
+    assert targets[story_style.REFRAME] == min(targets.values())
+    assert targets[story_style.REVEAL] < targets[story_style.MECHANISM]
+
+
+def test_a_flat_script_is_caught_and_the_worst_beat_named():
+    flat = _Script(title="t", hook="h", headline="a b c d e f",
+                   beats=[beat(" ".join(["w"] * 22)) for _ in range(7)])
+    notes = " ".join(story_engine.repair_notes(flat, CURIOSITY))
+    assert "asked for" in notes and "beat " in notes
+    assert "drone" in notes
+
+
+def test_a_script_on_target_has_nothing_to_repair():
+    targets = CURIOSITY.beat_word_targets(7)
+    good = _Script(title="t", hook="h", headline="a b c d e f",
+                   beats=[beat(" ".join(["w"] * n)) for n in targets])
+    assert story_engine.repair_notes(good, CURIOSITY) == []
+
+
+def test_the_classic_style_gets_an_even_split():
+    """No roles means no rhythm shaping; the old behaviour is unchanged."""
+    assert len(set(CLASSIC.beat_word_targets(5))) == 1
 
 
 def test_a_short_script_is_flagged_for_a_retry():

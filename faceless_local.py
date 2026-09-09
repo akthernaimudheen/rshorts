@@ -202,7 +202,7 @@ class _Script(BaseModel):
 
 
 def write_script(topic: str, beats: int, log=print, *, style=None,
-                 content_mode: str = "realistic") -> _Script:
+                 content_mode: str = "realistic", meter=None) -> _Script:
     """Topic to script. With a style, a story; without one, exactly as before.
 
     The style path builds its brief from the style profile - roles per beat,
@@ -212,7 +212,8 @@ def write_script(topic: str, beats: int, log=print, *, style=None,
     is no reason to move those.
     """
     if style is not None and getattr(style, "role_profiles", None):
-        return _write_styled(topic, beats, style, content_mode, log)
+        return _write_styled(topic, beats, style, content_mode, log,
+                             meter=meter)
     log(f"📝 Scripting '{topic}' ({beats} beats)...")
     prompt = f"""You write tight, punchy faceless short-form video scripts (TikTok / YT Shorts / Reels).
 
@@ -331,7 +332,7 @@ coloured card.
 
 
 def _write_styled(topic: str, beats: int, style, content_mode: str,
-                  log=print) -> _Script:
+                  log=print, meter=None) -> _Script:
     """A story in a named style, with one retry when the shape comes back weak.
 
     One retry, not a loop. The failures worth re-asking for are the structural
@@ -366,11 +367,26 @@ def _write_styled(topic: str, beats: int, style, content_mode: str,
         videos at all. Two hundred thousand tokens a day sounds ample until a
         few renders and their retries have gone through it.
         """
+        # The meter is the per-user token ceiling. It refuses BEFORE the call,
+        # because the alternative is discovering the shared daily allowance is
+        # gone by exhausting it - which is exactly how one account's renders
+        # took the whole free tier for a day.
+        if meter is not None:
+            meter.check(len(text), ceiling)
         try:
-            data, _cost = llm_backend.generate_json(
+            data, cost = llm_backend.generate_json(
                 text, _Script, max_output_tokens=ceiling)
+            if meter is not None:
+                meter.spent(int(cost.get("input_tokens") or 0)
+                            + int(cost.get("output_tokens") or 0),
+                            model=cost.get("model"))
             return data
         except Exception as exc:
+            # Counted even when it failed. A provider that answered and then
+            # failed to parse has still spent the tokens, and a budget that
+            # only counts successes undercounts exactly when things go wrong.
+            if meter is not None and not story_engine.is_rate_limited(exc):
+                meter.spent(None, model=None)
             if not story_engine.gemini_available():
                 raise
             # Two failures are worth switching provider for, and they are

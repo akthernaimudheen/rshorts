@@ -40,6 +40,7 @@ import job_budget
 import render_inputs
 import render_trace
 import story_quality
+import text_budget
 import story_style
 import story_timeline
 import storage
@@ -303,9 +304,26 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     content_mode = str(params.get("contentMode") or "realistic")
 
     stage("selecting")            # script generation
-    script = faceless_local.write_script(topic, beats, log=_relay(stage),
-                                         style=style,
-                                         content_mode=content_mode)
+    # The text provider's free tier is a shared daily pool, and it had no
+    # per-user accounting at all - so one account's renders took the whole
+    # day's allowance and every other user's script generation failed until
+    # the window rolled. The narration provider has had this ceiling since it
+    # was built; this gives the text side the same one.
+    meter = None
+    if db is not None and getattr(job, "user_id", None):
+        from sqlalchemy.orm import sessionmaker
+        meter = text_budget.Meter(
+            sessionmaker(bind=db.get_bind(), expire_on_commit=False),
+            job.user_id, getattr(job, "id", None), log=_relay(stage))
+    try:
+        script = faceless_local.write_script(topic, beats, log=_relay(stage),
+                                             style=style,
+                                             content_mode=content_mode,
+                                             meter=meter)
+    except text_budget.TextBudgetExceeded as exc:
+        # A limit, not a fault. The creator is told what happened and when it
+        # clears, and no credits are settled for a job that never started.
+        raise FacelessError(exc.message()) from None
     # Scored before a single credit of narration or a single vision call is
     # spent. The number does not gate the render - a merely flat story is
     # still a video, and refusing to make one helps nobody - but it is

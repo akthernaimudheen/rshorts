@@ -51,11 +51,22 @@ def _archetype_menu(style: story_style.StyleProfile) -> str:
 
 
 def _beat_briefs(style: story_style.StyleProfile, beats: int) -> str:
+    """Each beat's job AND its word count.
+
+    The count is the fix for two measured failures. Rhythm scored 2.7-3.3 out
+    of ten on every cold topic because a range - "10 to 30 words a beat" - is
+    read as its midpoint and produced seven beats of twenty-two. And duration
+    ranged from 51 to 81 seconds against a 55-65 window because nothing said
+    what the total had to be. A number per beat fixes both: it is a target
+    that can be hit, it varies by design, and seven of them add up.
+    """
     roles = story_style.plan_roles(style, beats)
+    targets = style.beat_word_targets(beats)
     lines = []
-    for index, role in enumerate(roles, 1):
+    for index, (role, words) in enumerate(zip(roles, targets), 1):
         profile = style.role_profile(role)
-        lines.append(f"  BEAT {index} — {role.upper().replace('_', ' ')}\n"
+        label = role.upper().replace("_", " ") if role else f"BEAT {index}"
+        lines.append(f"  BEAT {index} — {label} — {words} WORDS\n"
                      f"      {profile.intent}")
     return "\n".join(lines)
 
@@ -91,14 +102,20 @@ TOPIC: {topic}
 
 {content_rules(content_mode)}
 
-LENGTH — check this before you answer.
+LENGTH — check this before you answer, and again after.
 
-The {beats} narration fields must total ABOUT {total} WORDS, roughly
-{per_beat} per beat. That is a {style.target_seconds:.0f}-second video and it
-is not negotiable: a script half this length produces a half-length video, and
-the first attempt at this brief came back at a third of the target. Count the
-words. Short punchy beats are right for RHYTHM, not for total length - vary
-them between {low} and {high} words, but the sum has to land near {total}.
+Each beat below names its own WORD COUNT. Hit each one within two or three
+words. They add up to {total}, which is a {style.target_seconds:.0f}-second
+video, and the counts are not suggestions: earlier drafts of this brief gave a
+range instead and came back at a third of the target length.
+
+The counts DELIBERATELY differ from each other. That is the rhythm. A long
+explanatory beat followed by a short one that lands is the whole shape; seven
+beats of the same length is a drone whatever the words are. Do not even them
+out.
+
+Inside a beat, vary the sentences too. A {high}-word beat is two or three
+sentences of different lengths, not one long one.
 
 THE SHAPE — this is the whole job.
 
@@ -138,8 +155,7 @@ it works", not "thanks for watching".
 FOR A SPEAKING VOICE (a synthetic narrator; it cannot act or stress a word
 mid-sentence)
 
-- {low}-{high} words a beat, varied hard. A four-word sentence after a long
-  one lands; three medium ones in a row drone.
+- Hit each beat's stated word count. Vary sentence length inside it.
 - Important word at the END of its clause - the end carries emphasis for free.
 - Contractions. No "moreover", "furthermore", "thus" - wrong out loud.
 - Numbers as words: "twenty", not "20". No brackets or semicolons.
@@ -310,12 +326,29 @@ def repair_notes(script, style: story_style.StyleProfile) -> list:
     if dead:
         notes.append(f"the hook opens with '{dead}'")
 
-    words = sum(len(b.narration.split()) for b in beats)
+    lengths = [len(b.narration.split()) for b in beats]
+    words = sum(lengths)
+
+    # Measured against the per-beat targets rather than a loose duration
+    # window. The window let scripts land anywhere from 51 to 81 seconds
+    # against a 55-65 second style, because a total stated once is easy to
+    # drift away from and hard to attribute when it happens.
+    if style.role_profiles:
+        targets = style.beat_word_targets(len(beats))
+        drift = sum(abs(a - b) for a, b in zip(lengths, targets))
+        if drift > max(8, 0.22 * sum(targets)):
+            worst = max(range(len(lengths)),
+                        key=lambda i: abs(lengths[i] - targets[i]))
+            notes.append(
+                f"the beats are {words} words against {sum(targets)} asked "
+                f"for; beat {worst + 1} is {lengths[worst]} where "
+                f"{targets[worst]} was wanted")
+
     spoken = words / max(60, style.words_per_minute) * 60
-    if spoken < style.minimum_seconds * 0.75:
+    if spoken < style.minimum_seconds * 0.85:
         notes.append(f"only ~{spoken:.0f}s of narration for a "
                      f"{style.target_seconds:.0f}s style")
-    if spoken > style.maximum_seconds * 1.25:
+    if spoken > style.maximum_seconds * 1.15:
         notes.append(f"~{spoken:.0f}s of narration overruns a "
                      f"{style.target_seconds:.0f}s style")
 
@@ -324,7 +357,6 @@ def repair_notes(script, style: story_style.StyleProfile) -> list:
     # count version needed a three-beat script to have three IDENTICAL
     # lengths before it said anything, which is nearly never, so it silently
     # passed the exact scripts it was written to catch.
-    lengths = [len(b.narration.split()) for b in beats]
     if len(lengths) > 1:
         mean = sum(lengths) / len(lengths)
         spread = (sum((n - mean) ** 2 for n in lengths) / len(lengths)) ** 0.5
