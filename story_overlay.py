@@ -184,12 +184,23 @@ def apply(source: str, out_path: str, *, style, headline: str = "",
     return out_path
 
 
-def caption_margin(style) -> int:
-    """How far up from the bottom captions must start to clear the band.
+# The ASS renderer works in a virtual 288-high space, not in pixels. Getting
+# this wrong is invisible until you look at a frame: a margin of 270 - correct
+# in pixels - is clamped to 200 here, which is 69% of the way up the frame,
+# and the captions land on top of the headline.
+ASS_PLAY_RES_Y = 288
 
-    The caption renderer needs this and the headline renderer needs the band;
-    both come from `band_geometry` so they cannot disagree.
+
+def caption_margin(style) -> int:
+    """How far up from the bottom captions must sit, in ASS units.
+
+    Derived from the same `band_geometry` the headline uses, so the two cannot
+    disagree about where the safe area is - then converted, because the
+    caption renderer does not think in pixels.
     """
     if not banded(style):
         return 0
-    return band_geometry(style)["bottom"] + 40
+    fraction = band_geometry(style)["bottom"] / H
+    # The band, plus a clear gap so a descender never touches the retention
+    # line below it.
+    return int(ASS_PLAY_RES_Y * (fraction + 0.05))

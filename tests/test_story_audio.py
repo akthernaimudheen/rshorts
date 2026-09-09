@@ -212,6 +212,21 @@ def test_the_mix_does_not_clip(voice, tmp_path):
     assert not audio_mix.clipping(report.get("loudness") or {})
 
 
+def test_the_mix_keeps_real_headroom_not_just_avoids_clipping(voice, tmp_path):
+    """A measured render came back at exactly 0.0 dBTP - technically not over,
+    and exactly where a lossy encoder turns transients into distortion on the
+    phone speakers this is watched on. Single-pass loudnorm only estimates its
+    gain, so the ceiling is enforced after it rather than trusted."""
+    bed = music_catalog.synthesise(str(tmp_path / "bed.wav"), 12.0,
+                                   reveal_at=8.0)
+    cues = sfx.build([{"at": 6.0, "cue": "deep_impact", "intensity": 1.0}],
+                     str(tmp_path / "sfx"))
+    report = audio_mix.build(voice, str(tmp_path / "mix.wav"), music=bed,
+                             sfx_events=cues, total=12.0)
+    peak = (report.get("loudness") or {}).get("truePeakDb")
+    assert peak is not None and peak <= -0.5, peak
+
+
 def test_narration_alone_still_gets_normalised(voice, tmp_path):
     report = audio_mix.build(voice, str(tmp_path / "mix.wav"), total=12.0)
     assert report["ok"] is True and report["music"] is False
@@ -260,9 +275,31 @@ def test_the_band_leaves_room_above_and_below():
     assert geometry["top"] + geometry["video_height"] + geometry["bottom"] == 1920
 
 
-def test_captions_are_lifted_clear_of_the_bottom_band():
-    assert story_overlay.caption_margin(CURIOSITY) > \
-        story_overlay.band_geometry(CURIOSITY)["bottom"]
+def test_the_caption_margin_is_in_ass_units_not_pixels():
+    """The renderer works in a virtual 288-high space and clamps the margin to
+    200. A pixel value - 270, correct for a 1920 frame - was clamped to 200,
+    which is 69% of the way up, and the captions landed on the headline. Only
+    visible by looking at a frame."""
+    margin = story_overlay.caption_margin(CURIOSITY)
+    assert 0 < margin <= 200, margin
+    # Above the bottom band, expressed as a fraction of the frame.
+    fraction = story_overlay.band_geometry(CURIOSITY)["bottom"] / story_overlay.H
+    assert margin > story_overlay.ASS_PLAY_RES_Y * fraction
+    # And nowhere near the middle of the picture.
+    assert margin < story_overlay.ASS_PLAY_RES_Y * 0.35
+
+
+def test_captions_never_grow_past_a_readable_size():
+    """Font size is a percentage of frame height here too. 28 filled three
+    lines and covered the shot."""
+    import story_captions
+    from faceless_local import FACELESS_CAPTION_STYLE
+    timeline = _timeline()
+    plan = story_captions.plan(FACELESS_CAPTION_STYLE,
+                               _Script(title="t", hook="h", beats=[]),
+                               timeline, CURIOSITY)
+    assert plan["font_size"] <= 22
+    assert plan["font_size"] > FACELESS_CAPTION_STYLE["font_size"]
 
 
 def test_the_classic_layout_is_untouched():

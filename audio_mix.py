@@ -183,11 +183,20 @@ def build(voice_path: str, out_path: str, *, music: dict | None = None,
                        f"amix=inputs={len(mix_labels)}:normalize=0:"
                        f"dropout_transition=0[premix]")
 
-    # Normalise last, then limit. loudnorm before the limiter so the limiter
-    # is catching transients rather than doing the levelling.
+    # Normalise, then limit, then trim. loudnorm before the limiter so the
+    # limiter catches transients rather than doing the levelling.
+    #
+    # The final `volume` is not redundant. Single-pass loudnorm only estimates
+    # its gain, and a measured mix came back at exactly 0.0 dBTP - sitting on
+    # the clipping ceiling, which is where a lossy encoder turns transients
+    # into distortion on the phone speakers most of this is watched on. A
+    # fixed pull-down after limiting guarantees the headroom the target asks
+    # for instead of hoping the estimate was right.
+    headroom = 10 ** (TARGET_PEAK_DB / 20.0)
     filters.append(f"[premix]loudnorm=I={TARGET_LUFS}:TP={TARGET_PEAK_DB}:"
-                   f"LRA=11,alimiter=limit={10 ** (TARGET_PEAK_DB / 20.0):.4f}"
-                   f"[out]")
+                   f"LRA=11,"
+                   f"alimiter=limit={headroom:.4f},"
+                   f"volume={headroom:.4f}[out]")
 
     command = (["ffmpeg", "-y", "-loglevel", "error"] + inputs +
                ["-filter_complex", ";".join(filters), "-map", "[out]",

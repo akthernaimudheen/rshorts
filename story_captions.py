@@ -85,10 +85,13 @@ def plan(base: dict, script, timeline=None, style=None) -> dict:
     # reveal feel quicker without speeding the narrator up.
     settings["max_duration"] = round(
         max(1.1, base.get("max_duration", 2.4) * (1.35 - 0.45 * peak)), 2)
-    # Larger overall for a style whose captions are part of the design rather
-    # than an accessibility layer, scaled by how strong its strongest beat is.
-    settings["font_size"] = int(base.get("font_size", 18) *
-                                (1.25 + 0.35 * peak))
+    # Larger, but bounded. The renderer works in a virtual 288-high space, so
+    # a size is a PERCENTAGE of frame height, not points: 28 there is nearly
+    # ten per cent of the frame and produced three lines of text covering the
+    # picture. 22 is about seven and a half per cent, which reads at thumbnail
+    # size without becoming the video.
+    settings["font_size"] = min(22, int(base.get("font_size", 18) *
+                                        (1.1 + 0.2 * peak)))
     settings["border_width"] = max(base.get("border_width", 1), 2)
     settings["uppercase"] = peak >= 0.85
     # A dimmed base with a bright active word is what makes the highlight
