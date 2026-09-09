@@ -243,7 +243,11 @@ def test_google_login_never_takes_over_an_existing_password_account(
     result = client.get(
         f"/api/auth/google/callback?state={params['state'][0]}&code=x",
         follow_redirects=False)
-    assert result.status_code == 409
+    # Refused, and the refusal is a redirect the browser can render rather
+    # than a JSON body it shows as a blank page. The property that matters is
+    # the line below it: no identity was linked to the operator account.
+    assert result.status_code == 303
+    assert result.headers["location"] == "/?signin=email_exists"
     with env["Maker"]() as s:
         assert s.query(beta.GoogleIdentity).count() == 0
 
@@ -276,7 +280,10 @@ def test_an_unverified_google_email_is_refused(beta_env, monkeypatch):
     result = client.get(
         f"/api/auth/google/callback?state={params['state'][0]}&code=x",
         follow_redirects=False)
-    assert result.status_code == 400
+    # The identity check failed inside verify_identity, so the browser is sent
+    # back with the generic "could not be verified" code - never the reason.
+    assert result.status_code == 303
+    assert result.headers["location"] == "/?signin=unverified"
     with env["Maker"]() as s:
         assert s.query(beta.GoogleIdentity).count() == 0
 

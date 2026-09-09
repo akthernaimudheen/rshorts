@@ -25,6 +25,43 @@ router = APIRouter()
 log = logging.getLogger("google_login")
 COOKIE = "google_state"
 
+# What the callback may tell the browser. Static codes, never a provider
+# response and never an exception - the interface turns each one into a
+# sentence.
+#
+# The callback is a TOP-LEVEL NAVIGATION, not a fetch. Raising a JSON error
+# here left the browser sitting on a blank page: the app had gone, the JSON was
+# not rendered, and a sign-in that had merely timed out looked like a dead site
+# with nothing to click. Every exit from this route is now a redirect back into
+# the app carrying one of these.
+SIGNIN_CODES = {
+    "expired": "That sign-in took too long. Please try again.",
+    "unverified": "Google sign-in could not be verified. Please try again.",
+    "email_exists": "This email already has an account. Sign in with your "
+                    "password instead.",
+    "closed": "The beta is not taking new accounts right now.",
+    "unavailable": "This account is not available.",
+    "retry": "Something interrupted that sign-in. Please try again.",
+}
+
+
+def _bounce(code: str):
+    """Back to the app, with a reason it can show.
+
+    The reason is a code we chose, not anything the provider said: a sign-in
+    error must not narrate the server's internals to an anonymous caller. The
+    detail an operator needs goes to the log instead.
+    """
+    response = RedirectResponse(
+        f"/?signin={code if code in SIGNIN_CODES else 'retry'}",
+        status_code=303)
+    # The half-finished attempt's cookie goes with it, so the next try starts
+    # clean rather than replaying a state that is already spent.
+    response.delete_cookie(COOKIE, path="/api/auth/google")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
 
 def settings():
     if not beta.enabled() or os.environ.get("GOOGLE_OAUTH_ENABLED", "false").lower() != "true":
@@ -83,7 +120,7 @@ def callback(request: Request, state: str = "", code: str = "", db=Depends(get_d
     client, secret, redirect = settings()
     check_rate_limit("login", client_ip(request))
     if not state or len(state) > 200 or not hmac.compare_digest(state, request.cookies.get(COOKIE, "")):
-        raise SafeError(400, "Sign-in expired. Please try again.")
+        return _bounce("expired")
     key = accounts.hash_secret(state)
     consumed = db.execute(update(beta.OAuthAttempt).where(
         beta.OAuthAttempt.state_hash == key, beta.OAuthAttempt.used.is_(False),
@@ -91,7 +128,12 @@ def callback(request: Request, state: str = "", code: str = "", db=Depends(get_d
     attempt = db.get(beta.OAuthAttempt, key)
     db.commit()
     if not consumed or not code or len(code) > 4096:
-        raise SafeError(400, "Sign-in expired. Please try again.")
+        # Expired, already spent, or missing a code. All three are the same
+        # thing to the person waiting: start again. The attempt row says which
+        # for an operator reading the table.
+        log.info("google sign-in not consumable: consumed=%s code=%s",
+                 bool(consumed), bool(code))
+        return _bounce("expired")
     try:
         result = httpx.post("https://oauth2.googleapis.com/token", data={
             "client_id": client, "client_secret": secret, "code": code,
@@ -109,7 +151,7 @@ def callback(request: Request, state: str = "", code: str = "", db=Depends(get_d
         # the log.
         log.warning("google sign-in verification failed: %s: %s",
                     type(exc).__name__, redact(str(exc))[:300])
-        raise SafeError(400, "Google sign-in could not be verified. Please try again.") from None
+        return _bounce("unverified")
     identity = db.get(beta.GoogleIdentity, claims["sub"])
     if identity:
         user = db.get(User, identity.user_id)
@@ -117,9 +159,9 @@ def callback(request: Request, state: str = "", code: str = "", db=Depends(get_d
         email = accounts.normalise_email(claims["email"])
         # No email-based auto-linking, especially for an existing owner/admin.
         if db.scalar(select(User.id).where(User.email_normalised == email)):
-            raise SafeError(409, "This email already has an account. Sign in with your existing password.")
+            return _bounce("email_exists")
         if not beta.controls(db).registration_open:
-            raise SafeError(409, "First beta intake closed.")
+            return _bounce("closed")
         user = User(email=email, email_normalised=email,
             password_hash=accounts.hash_password(accounts.new_secret(48)),
             status=UserStatus.active, email_verified_at=utcnow())
@@ -127,14 +169,14 @@ def callback(request: Request, state: str = "", code: str = "", db=Depends(get_d
         db.flush()
         db.add(beta.GoogleIdentity(subject=claims["sub"], user_id=user.id))
     if user is None or user.status != UserStatus.active:
-        raise SafeError(403, "This account is not available.")
+        return _bounce("unavailable")
     _, token, _ = accounts.start_session(db, user_id=user.id,
         user_agent=request.headers.get("user-agent"), ip=client_ip(request))
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise SafeError(409, "Please retry sign-in.") from None
+        return _bounce("retry")
     response = RedirectResponse("/", status_code=303)
     set_session_cookie(response, token)
     response.delete_cookie(COOKIE, path="/api/auth/google")

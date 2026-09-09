@@ -76,15 +76,42 @@ def test_the_logged_reason_is_redacted():
     assert "redact(" in source
 
 
+def test_the_callback_never_answers_a_navigating_browser_with_json():
+    """The single defect this route had.
+
+    A browser NAVIGATES to the callback - it is not a fetch and there is no
+    caller to catch anything. Raising SafeError sent back a JSON body, which
+    the browser rendered as a blank page: the app was gone, there was nothing
+    to click, and a sign-in that had merely timed out was indistinguishable
+    from a dead site. Every exit has to be a redirect.
+    """
+    source = inspect.getsource(google_login.callback)
+    assert "SafeError" not in source, (
+        "a raised error here reaches the browser as JSON on a blank page; "
+        "redirect with a signin code instead")
+
+
 def test_the_user_facing_message_stays_vague():
     """Diagnosability for the operator must not become disclosure to an
-    anonymous caller."""
+    anonymous caller.
+
+    The callback redirects rather than raising, because it is a top-level
+    navigation and a JSON body renders in the browser as a blank page. What
+    reaches the browser is a CODE from a fixed table - a stronger form of the
+    same property, because there is no path by which a provider string could be
+    interpolated into one.
+    """
     source = inspect.getsource(google_login.callback)
-    assert "could not be verified" in source
-    # The exception detail goes to the log call, never into SafeError.
+    assert '_bounce("unverified")' in source
+    assert "could not be verified" in google_login.SIGNIN_CODES["unverified"]
     for line in source.splitlines():
-        if "SafeError(400" in line and "could not be verified" in line:
-            assert "exc" not in line, "exception detail must not reach the user"
+        if "_bounce(" not in line:
+            continue
+        # Every code the callback can send must be one we wrote down...
+        code = line.split('_bounce("', 1)[1].split('"', 1)[0]
+        assert code in google_login.SIGNIN_CODES, code
+        # ...and the exception detail goes to the log, never to the browser.
+        assert "exc" not in line, "exception detail must not reach the user"
 
 
 # --------------------------------------------------------------------------- #

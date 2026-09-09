@@ -166,6 +166,28 @@ function AuthPanel({ config, onSignedIn }) {
   const [busy, setBusy] = useState(false);
   const brand = config?.brand;
 
+  // Why the last Google sign-in did not finish.
+  //
+  // The callback is a top-level navigation, so its failures cannot be caught
+  // by a fetch: the browser simply goes there. It used to answer with JSON,
+  // which rendered as a blank page - a sign-in that had only timed out looked
+  // like a dead site. The server now bounces back here with a code and this
+  // turns the code into a sentence. Codes only; nothing the provider said.
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get('signin');
+    if (!code) return;
+    setError({
+      expired: 'That sign-in took too long. Please try again.',
+      unverified: 'Google sign-in could not be verified. Please try again.',
+      email_exists: 'This email already has an account. Sign in with your password instead.',
+      closed: 'The beta is not taking new accounts right now.',
+      unavailable: 'This account is not available.',
+    }[code] || 'Something interrupted that sign-in. Please try again.');
+    // Cleared from the address bar so a refresh does not repeat a message
+    // about something that happened once.
+    window.history.replaceState({}, '', window.location.pathname);
+  }, []);
+
   const submit = async (event) => {
     event.preventDefault();
     setError(null);

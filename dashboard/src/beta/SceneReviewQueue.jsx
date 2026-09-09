@@ -84,13 +84,30 @@ export default function SceneReviewQueue() {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
 
+  // Whether this account may review at all, as opposed to whether anything is
+  // waiting. Two different facts, and they used to render together as an empty
+  // queue under the word "Not permitted." - which reads as a broken page
+  // rather than as "you are signed in as the wrong account".
+  const [permitted, setPermitted] = useState(true);
+
   const load = useCallback(async () => {
     setError(null);
     try {
       const out = await api.heldClips();
       setClips(out.clips || []);
+      setPermitted(true);
     } catch (err) {
-      setError(err.message);
+      // The server refuses an admin surface with a deliberately bare message,
+      // because it must not confirm to a stranger that the surface exists.
+      // Inside the operator screen the reader is not a stranger and needs to
+      // know it is their account, not the queue.
+      if (err.status === 403) {
+        setPermitted(false);
+        setError('This account is not an operator. Scene review needs the '
+          + 'operator role — a creator cannot release their own held videos.');
+      } else {
+        setError(err.message);
+      }
     }
   }, []);
 
@@ -135,7 +152,12 @@ export default function SceneReviewQueue() {
       {error && <p className="scene-queue__error" role="alert">{error}</p>}
       {notice && <p className="scene-queue__notice" role="status">{notice}</p>}
 
-      {clips.length === 0 && <p className="scene-queue__empty">Nothing is waiting.</p>}
+      {/* Only when we actually looked. An account that was refused has not
+          been told the queue is empty - it has been told nothing at all, and
+          claiming "nothing is waiting" there is a statement we cannot make. */}
+      {permitted && clips.length === 0 && (
+        <p className="scene-queue__empty">Nothing is waiting.</p>
+      )}
 
       <ul className="scene-queue__list">
         {clips.map((row) => (

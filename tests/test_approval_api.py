@@ -49,7 +49,13 @@ def test_google_state_and_verified_identity(env, monkeypatch):
     with env['Maker']() as s:
         s.add(beta.BetaControl(id=1, registration_open=True, generation_enabled=False)); s.commit()
     c = env['client']
-    assert c.get('/api/auth/google/callback?state=wrong&code=test').status_code == 400
+    # A browser NAVIGATES to the callback, so a failure has to come back as a
+    # redirect into the app carrying a reason. A JSON body renders as a blank
+    # page, which is what a rejected sign-in used to look like.
+    wrong = c.get('/api/auth/google/callback?state=wrong&code=test',
+                  follow_redirects=False)
+    assert wrong.status_code == 303
+    assert wrong.headers['location'] == '/?signin=expired'
     result = c.get('/api/auth/google/start', follow_redirects=False)
     assert result.status_code == 303
     from urllib.parse import urlsplit, parse_qs
@@ -65,4 +71,8 @@ def test_google_state_and_verified_identity(env, monkeypatch):
     result = c.get(callback, follow_redirects=False)
     assert result.status_code == 303
     assert c.get('/api/auth/me').json()['user']['betaStatus'] == 'application_required'
-    assert c.get(callback, follow_redirects=False).status_code == 400
+    # Replaying a spent state signs nobody in a second time. Still refused,
+    # now as a redirect rather than as a JSON body.
+    replay = c.get(callback, follow_redirects=False)
+    assert replay.status_code == 303
+    assert replay.headers['location'] == '/?signin=expired'
