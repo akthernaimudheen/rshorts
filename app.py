@@ -6578,12 +6578,22 @@ if os.path.isdir(_DASHBOARD_DIST):
         return os.environ.get("PUBLIC_INDEXING", "false").strip().lower() in (
             "1", "true", "yes", "on")
 
-    def _index_html() -> str:
+    # Per-route <title> sections; the product name comes from product_config so
+    # a rename stays a rename rather than a code change. "/" keeps the title
+    # already in the built file, which the identity test pins.
+    _PAGE_TITLES = {
+        "/privacy": "Privacy Policy",
+        "/terms": "Terms of Service",
+    }
+
+    def _index_html(path: str = "/") -> str:
         """index.html with the site's own origin and robots policy filled in.
 
         Substituted per request rather than baked into the build, because the
         canonical URL follows PRODUCT_DOMAIN and a build artefact naming the
-        previous host would keep asserting it after a rename.
+        previous host would keep asserting it after a rename. The path is
+        substituted too, so /privacy and /terms carry their own canonical and
+        og:url instead of every route claiming to be the homepage.
         """
         domain = (product_config.PRODUCT_DOMAIN or "").strip().strip("/")
         origin = ("" if not domain or domain.startswith("[")
@@ -6592,23 +6602,30 @@ if os.path.isdir(_DASHBOARD_DIST):
             html = handle.read()
         policy = ("index, follow, max-image-preview:large"
                   if _public_indexing() and origin else "noindex, nofollow")
-        return html.replace("__SITE_ORIGIN__", origin).replace(
-            "__ROBOTS_POLICY__", policy)
+        html = (html.replace("__SITE_ORIGIN__", origin)
+                    .replace("__ROBOTS_POLICY__", policy)
+                    .replace("__PAGE_PATH__", path))
+        section = _PAGE_TITLES.get(path)
+        if section:
+            title = f"{section} · {product_config.PRODUCT_NAME}"
+            html = re.sub(r"<title>.*?</title>",
+                          lambda _: f"<title>{title}</title>", html, count=1)
+        return html
 
-    def _page() -> HTMLResponse:
-        return HTMLResponse(_index_html())
+    def _page(path: str = "/") -> HTMLResponse:
+        return HTMLResponse(_index_html(path))
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def _home_page():
-        return _page()
+        return _page("/")
 
     @app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
     async def _privacy_page():
-        return _page()
+        return _page("/privacy")
 
     @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
     async def _terms_page():
-        return _page()
+        return _page("/terms")
 
     # The public routes, and only those. Generated rather than kept as a file
     # so it follows PRODUCT_DOMAIN: a sitemap still naming the previous host
