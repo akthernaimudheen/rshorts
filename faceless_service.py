@@ -592,6 +592,22 @@ def _relay(stage):
     """
     def _log(message):
         text = job_errors.redact(str(message)) or ""
+        clean = text.lower()
+        if "timing captions" in clean:
+            try:
+                stage("captioning 1/3")
+            except Exception:
+                pass
+        elif "bed:" in clean or "mix:" in clean:
+            try:
+                stage("captioning 2/3")
+            except Exception:
+                pass
+        elif "burning subtitles" in clean:
+            try:
+                stage("captioning 3/3")
+            except Exception:
+                pass
         structured = text.startswith((render_trace.SHOT_MARKER,
                                       render_trace.JOB_MARKER))
         log.info("faceless: %s", text if structured else text[:200])
