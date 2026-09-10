@@ -160,7 +160,8 @@ def callback(request: Request, state: str = "", code: str = "", db=Depends(get_d
         # No email-based auto-linking, especially for an existing owner/admin.
         if db.scalar(select(User.id).where(User.email_normalised == email)):
             return _bounce("email_exists")
-        if not beta.controls(db).registration_open:
+        launch_open = beta.enabled() and beta.open_beta()
+        if not beta.controls(db).registration_open and not launch_open:
             return _bounce("closed")
         user = User(email=email, email_normalised=email,
             password_hash=accounts.hash_password(accounts.new_secret(48)),
@@ -170,6 +171,10 @@ def callback(request: Request, state: str = "", code: str = "", db=Depends(get_d
         db.add(beta.GoogleIdentity(subject=claims["sub"], user_id=user.id))
     if user is None or user.status != UserStatus.active:
         return _bounce("unavailable")
+    if beta.enabled() and beta.open_beta():
+        # Launch posture: signing in IS joining. Approved on arrival, with the
+        # same welcome credits a manual approval grants.
+        beta.ensure_member(db, user)
     _, token, _ = accounts.start_session(db, user_id=user.id,
         user_agent=request.headers.get("user-agent"), ip=client_ip(request))
     try:

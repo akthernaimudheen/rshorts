@@ -280,6 +280,38 @@ def grant_credits(session, *, user_id: str, credits: int, reason: str,
 
 
 # --------------------------------------------------------------------------- #
+# daily free credits (launch free tier)
+# --------------------------------------------------------------------------- #
+
+# 0 disables the free tier entirely; the launch default is set in .env.
+DAILY_CREDITS = int(os.environ.get("LAUNCH_DAILY_CREDITS", "0"))
+
+
+def ensure_daily_credits(session, user_id: str) -> None:
+    """Top an account up to today's free allowance, once per UTC day.
+
+    The free tier is "up to LAUNCH_DAILY_CREDITS credits every day", not
+    "+LAUNCH_DAILY_CREDITS every day": an account already holding at least the
+    allowance gets nothing, so free credits cannot be banked into an unlimited
+    balance. The external_ref makes the same day's grant idempotent even if
+    two requests race — grant_credits enforces the unique ref.
+    """
+    if DAILY_CREDITS <= 0:
+        return
+    ref = f"daily:{user_id}:{utcnow().strftime('%Y%m%d')}"
+    already = session.execute(select(CreditGrant.id).where(
+        CreditGrant.external_ref == ref)).scalar_one_or_none()
+    if already is not None:
+        return
+    current = balance(session, user_id)
+    if current >= DAILY_CREDITS:
+        return
+    grant_credits(session, user_id=user_id, credits=DAILY_CREDITS - current,
+                  reason="Daily free credits", external_ref=ref)
+    session.flush()
+
+
+# --------------------------------------------------------------------------- #
 # reserve / commit / release
 # --------------------------------------------------------------------------- #
 
@@ -309,6 +341,10 @@ def reserve(session, *, user_id: str, job_id: str | None, credits: int
     _lock_user(session, user_id)
     from approval_beta import require_generation
     require_generation(session, user_id)
+    # The launch free tier: every approved account holds up to today's
+    # allowance before the balance check, so a fresh signup can always work.
+    if DAILY_CREDITS > 0:
+        ensure_daily_credits(session, user_id)
     if job_id and session.execute(select(Job.id).where(
             Job.id == job_id, Job.user_id == user_id)).scalar_one_or_none() is None:
         raise ValueError("project not found")

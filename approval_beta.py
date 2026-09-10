@@ -50,6 +50,47 @@ def enabled():
     return os.environ.get("APPROVAL_BETA_ENABLED", "false").lower() == "true"
 
 
+def open_beta():
+    """Launch posture: anyone who signs in is in.
+
+    On, the application form and the 40-person cap are bypassed — a new Google
+    sign-in is auto-approved with the same 30 welcome credits an admin approval
+    would have granted, and the daily free-credit allowance (see
+    entitlements.ensure_daily_credits) is what actually limits a free account.
+    Off, nothing about the approval beta changes.
+    """
+    return os.environ.get("LAUNCH_OPEN_BETA", "false").lower() in (
+        "1", "true", "yes", "on")
+
+
+def ensure_member(db, user) -> None:
+    """Idempotently make an existing active user an approved beta member.
+
+    Used by the Google sign-in callback when the launch flag is on. A pending
+    application is approved; a REJECTED or SUSPENDED one is left exactly as the
+    operator left it — open intake is not an amnesty. Grants the same welcome
+    credits as a manual approval, through the same idempotency ref, so an
+    account can never collect the welcome twice.
+    """
+    if user is None or user.status != UserStatus.active:
+        return
+    row = application(db, user.id)
+    if row is not None and row.status in ("rejected", "suspended"):
+        return
+    if row is None:
+        row = BetaApplication(user_id=user.id, name=user.email.split("@")[0],
+                              intended_use="Open beta", status="approved")
+        db.add(row)
+    elif row.status != "approved":
+        row.status = "approved"
+    entitlements.grant_credits(db, user_id=user.id, credits=30,
+                               reason="Beta welcome",
+                               external_ref=f"beta-welcome:{user.id}")
+    accounts.audit(db, action="beta.open_member", actor_user_id=user.id,
+                   subject_user_id=user.id)
+    db.flush()
+
+
 def controls(db, lock=False):
     if lock:
         db.execute(update(BetaControl).where(BetaControl.id == 1).values(id=1))
@@ -72,8 +113,17 @@ def require_generation(db, user_id, job_id=None):
     if not enabled():
         return
     user = db.get(User, user_id, populate_existing=True)
-    if user is None or user.status != UserStatus.active or status(db, user) != "approved":
+    if user is None or user.status != UserStatus.active:
         raise SafeError(403, "An approved beta account is required.", code="approval_required")
+    if status(db, user) != "approved":
+        if not open_beta():
+            raise SafeError(403, "An approved beta account is required.", code="approval_required")
+        ensure_member(db, user)
+        db.commit()
+        # A rejected or suspended application is not resurrected by the open
+        # flag: ensure_member leaves it alone, so the gate stays shut.
+        if status(db, user) != "approved":
+            raise SafeError(403, "An approved beta account is required.", code="approval_required")
     if not controls(db).generation_enabled:
         raise SafeError(503, "Generation is paused.", code="generation_paused")
     import jobqueue

@@ -25,6 +25,7 @@ import math
 import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -500,6 +501,20 @@ class NarrationRefused(RuntimeError):
         self.code = code
 
 
+def _stage_workers(env_name: str, default: int) -> int:
+    """How many concurrent provider calls a render stage may make.
+
+    Reads `env_name` from the environment, clamped to 1..8. The default is the
+    launch posture; 1 is the old sequential behaviour, kept so rolling the
+    concurrency back is a one-line .env change rather than a code change.
+    """
+    try:
+        value = int(os.environ.get(env_name, "").strip() or default)
+    except ValueError:
+        return default
+    return max(1, min(value, 8))
+
+
 def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
                 *, minimum_durations: list[float] | None = None,
                 delivery: str = "standard", narration_context=None,
@@ -537,17 +552,33 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
             total_chars = sum(len(b.narration) for b in beats)
             if total_chars > narration_provider._integer("DEEPGRAM_MAX_CHARS_JOB", 8000, 16000):
                 raise narration_provider.NarrationUnavailable("job_character_limit")
-            for i, beat in enumerate(beats):
+            def _speak(index: int):
                 # The style's pace for this line, when there is one. A reveal
                 # read at the same speed as the hook is a reveal nobody hears
                 # arrive.
                 pace = None
-                if beat_plan is not None and i < len(beat_plan):
-                    pace = getattr(beat_plan[i], "pace", None)
-                details.append(narration_provider.generate(
-                    beat.narration, os.path.join(out_dir, f"vo_{i:02d}.wav"),
+                if beat_plan is not None and index < len(beat_plan):
+                    pace = getattr(beat_plan[index], "pace", None)
+                return narration_provider.generate(
+                    beats[index].narration,
+                    os.path.join(out_dir, f"vo_{index:02d}.wav"),
                     narration_context, delivery=delivery,
-                    voice=provider_voice, pace=pace))
+                    voice=provider_voice, pace=pace)
+
+            workers = _stage_workers("FACELESS_TTS_CONCURRENCY", 4)
+            if workers > 1 and len(beats) > 1:
+                # Beats are independent provider requests: one WAV and one
+                # cache entry each, no shared state. Synthesising them
+                # concurrently turns the stage from beats x latency into
+                # roughly ceil(beats / workers) x latency, which on a
+                # seven-beat short is most of the render's waiting time.
+                # Any beat failing raises here exactly as the sequential loop
+                # did, so the pinned-provider contract is unchanged.
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    details = list(pool.map(_speak, range(len(beats))))
+            else:
+                for i in range(len(beats)):
+                    details.append(_speak(i))
             deepgram_audio = bool(beats)
         except Exception as exc:
             details = []
@@ -990,6 +1021,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
     total_shots = (sum(len(shot_plan(dur)) for dur in durations) if shots
                    else len(beats))
     say_progress = on_progress or (lambda done, total: None)
+    pending = []
     for i, (beat, dur) in enumerate(zip(beats, durations)):
         if shots:
             # Each shot is shorter than the beat, which also widens the pool:
@@ -1003,12 +1035,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                 # clip trimmed twice. The full ladder still follows as
                 # fallback.
                 ordered = queries[shot_index:] + queries[:shot_index]
-                entry = _one_shot(beat, span, ordered, used, out_dir,
-                                  i, shot_index, len(plan), log, context,
-                                  rewrites=rewrites, budget=budget,
-                                  traces=traces)
-                shot_list.append(entry)
-                say_progress(len(shot_list), total_shots)
+                pending.append((i, beat, span, ordered, shot_index, len(plan)))
             continue
         must_show = _requirement(beat)
 
@@ -1057,6 +1084,40 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
         })
         log(f"   🎨 beat {i+1}: gradient card (all media searches failed)")
         say_progress(len(paths), total_shots)
+    if pending:
+        # Shots are independent provider round-trips (search, download,
+        # vision), so they run concurrently: the stage stops being
+        # shots x latency. The shared `used` exclusion set only ever sees
+        # membership tests and single adds here — both atomic in CPython — and
+        # a race costs one alternate query from the existing ladder, never a
+        # reused clip.
+        def _work(index: int):
+            beat_i, beat, span, ordered, shot_index, shot_n = pending[index]
+            entry = _one_shot(beat, span, ordered, used, out_dir,
+                              beat_i, shot_index, shot_n, log, context,
+                              rewrites=rewrites, budget=budget, traces=traces)
+            return index, entry
+
+        workers = min(_stage_workers("FACELESS_FETCH_CONCURRENCY", 3),
+                      max(1, len(pending)))
+        entries: list = [None] * len(pending)
+        finished = {"count": 0}
+        if workers > 1 and len(pending) > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_work, index)
+                           for index in range(len(pending))]
+                for future in as_completed(futures):
+                    index, entry = future.result()
+                    entries[index] = entry
+                    finished["count"] += 1
+                    say_progress(finished["count"], total_shots)
+        else:
+            for index in range(len(pending)):
+                _, entry = _work(index)
+                entries[index] = entry
+                finished["count"] += 1
+                say_progress(finished["count"], total_shots)
+        shot_list.extend(entries)
     if shots:
         # One summary line per job. Twenty cold-topic renders can then be
         # answered by grepping twenty logs instead of watching twenty videos.

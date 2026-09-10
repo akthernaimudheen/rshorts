@@ -485,8 +485,18 @@ def logout(request: Request, user=Depends(require_user),
 
 @router.get("/api/auth/me")
 def me(user=Depends(require_user), db=Depends(get_db)):
-    return {"user": {**_user_json(user), "betaStatus": approval_beta.status(db, user) if approval_beta.enabled() else None},
-            "entitlements": entitlements.summary(db, user.id)}
+    beta_status = approval_beta.status(db, user) if approval_beta.enabled() else None
+    if (approval_beta.enabled() and approval_beta.open_beta()
+            and beta_status not in (None, "approved")):
+        # Open beta: a pending applicant reading this is approved on arrival.
+        # ensure_member leaves rejected/suspended applications alone, and the
+        # refreshed status is what the dashboard gates the studio on.
+        approval_beta.ensure_member(db, user)
+        db.commit()
+        beta_status = approval_beta.status(db, user)
+    return {"user": {**_user_json(user), "betaStatus": beta_status},
+            "entitlements": entitlements.summary(db, user.id),
+            "launch": product_config.launch_flags()}
 
 
 @router.post("/api/auth/verify-email")

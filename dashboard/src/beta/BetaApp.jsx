@@ -932,14 +932,15 @@ function ToolSuite({ onOpen, onUnavailable, capabilities }) {
   );
 }
 
-function WorkspaceSidebar({ config, user, view, changeView, signOut, onClose }) {
+function WorkspaceSidebar({ config, user, view, changeView, signOut, onClose, facelessOnly }) {
   const items = [
     { view: 'studio', label: 'Create clips', icon: Scissors },
     { view: 'faceless', label: 'Faceless video', icon: Captions },
     { view: 'ranking', label: 'Ranking video', icon: LayoutGrid },
     { view: 'exports', label: 'My exports', icon: Library },
     { view: 'tools', label: 'All tools', icon: WandSparkles },
-  ];
+  ].filter((item) => !facelessOnly
+    || ['faceless', 'exports'].includes(item.view));
   return <>
     <div className="studio-sidebar__head">
       <ProductMark name={config?.brand?.productName} compact />
@@ -963,11 +964,44 @@ function WorkspaceSidebar({ config, user, view, changeView, signOut, onClose }) 
   </>;
 }
 
-function StudioShell({ config, user, onSignedOut }) {
+function LaunchPlanCard({ launch, config }) {
+  if (!launch) return null;
+  const brand = config?.brand || {};
+  const support = brand.supportEmail && !brand.supportEmail.startsWith('[')
+    ? brand.supportEmail : null;
+  const price = launch.priceMonthly ?? 9;
+  return (
+    <section className="launch-plan" aria-label="Plan and pricing">
+      <div className="launch-plan__card">
+        <div className="launch-plan__tier">
+          <span className="launch-plan__kicker">Free</span>
+          <p><strong>{launch.dailyCredits ?? 0} credits refreshed daily</strong> — roughly one narrated short a day, on us. Your balance tops up automatically.</p>
+        </div>
+        <div className="launch-plan__tier launch-plan__tier--paid">
+          <span className="launch-plan__kicker">Launch offer</span>
+          <p className="launch-plan__price"><strong>${price}</strong>/month</p>
+          <p>Unlimited faceless shorts while we launch. The price is locked for early creators — comparable tools charge $19–29/mo.</p>
+          {support && (
+            <a className="launch-plan__cta"
+               href={`mailto:${support}?subject=${encodeURIComponent(`Launch plan — $${price}/mo`)}`}>
+              Claim the launch price <ArrowRight size={14} />
+            </a>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function StudioShell({ config, user, onSignedOut, launch }) {
   const [entitlements, setEntitlements] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [clips, setClips] = useState([]);
-  const [view, setView] = useState('studio');
+  // Launch posture: when only the faceless tool is open, the studio opens on
+  // it, and the clip/ranking views resolve to it no matter what an old tab
+  // or a stale link asks for.
+  const facelessOnly = Boolean(launch?.facelessOnly);
+  const [view, setView] = useState(facelessOnly ? 'faceless' : 'studio');
   const [sourceIntent, setSourceIntent] = useState('file');
   const [menuOpen, setMenuOpen] = useState(false);
   const [error, setError] = useState(null);
@@ -1084,6 +1118,7 @@ function StudioShell({ config, user, onSignedOut }) {
   const activeJobs = entitlements?.activeJobCount ?? jobs.filter((job) => !TERMINAL.has(job.status)).length;
   const viewTitles = { studio: 'Create clips', tools: 'All tools', faceless: 'Faceless video', ranking: 'Ranking video', exports: 'My exports' };
   const filteredJobs = jobs.filter((job) => projectFilter === 'all' || (projectFilter === 'active' ? !TERMINAL.has(job.status) : job.status === 'succeeded'));
+  const activeView = facelessOnly && ['studio', 'tools', 'ranking'].includes(view) ? 'faceless' : view;
 
   const changeView = (nextView, nextSourceIntent) => {
     if (nextSourceIntent) setSourceIntent(nextSourceIntent);
@@ -1096,7 +1131,7 @@ function StudioShell({ config, user, onSignedOut }) {
     <div className="studio-shell">
       <a className="skip-link" href="#studio-main">Skip to workspace</a>
       <aside className="studio-sidebar">
-        <WorkspaceSidebar {...{ config, user, view, changeView, signOut }} />
+        <WorkspaceSidebar {...{ config, user, view: activeView, changeView, signOut, facelessOnly }} />
       </aside>
 
       <main className="studio-main" id="studio-main">
@@ -1107,14 +1142,14 @@ function StudioShell({ config, user, onSignedOut }) {
               <Dialog.Overlay className="mobile-scrim" />
               <Dialog.Content className="mobile-sidebar" aria-describedby={undefined}>
                 <Dialog.Title className="sr-only">Workspace navigation</Dialog.Title>
-                <WorkspaceSidebar {...{ config, user, view, changeView, signOut }} onClose={() => setMenuOpen(false)} />
+                <WorkspaceSidebar {...{ config, user, view: activeView, changeView, signOut, facelessOnly }} onClose={() => setMenuOpen(false)} />
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>
           <div className="topbar-state">
             <span>Workspace</span>
             <span className="topbar-state__rule" />
-            <span>{viewTitles[view]}</span>
+            <span>{viewTitles[activeView]}</span>
           </div>
           <div className="topbar-account">
             <span>{entitlements?.creditsRemaining ?? '—'} credits</span>
@@ -1130,18 +1165,18 @@ function StudioShell({ config, user, onSignedOut }) {
         <div className="studio-content">
           <div className="studio-intro">
             <div>
-              <h1>{view === 'studio' ? 'Make more from your videos' : viewTitles[view]}</h1>
+              <h1>{activeView === 'studio' ? 'Make more from your videos' : viewTitles[activeView]}</h1>
               <p>
-                {view === 'studio'
+                {activeView === 'studio'
                   ? 'Create captioned clips from a recording or a YouTube link.'
-                  : view === 'tools'
+                  : activeView === 'tools'
                     ? 'Choose a format for your next video.'
-                    : view === 'faceless' ? 'Start with a topic. Create a narrated short with matching scenes.'
-                    : view === 'ranking' ? 'Combine your sources into a captioned countdown.'
+                    : activeView === 'faceless' ? 'Start with a topic. Create a narrated short with matching scenes.'
+                    : activeView === 'ranking' ? 'Combine your sources into a captioned countdown.'
                     : 'Preview and download your finished videos before they expire.'}
               </p>
             </div>
-            {view === 'studio' && <Button className="secondary-button" onClick={() => changeView('tools')}>Explore tools <ArrowRight size={16} /></Button>}
+            {activeView === 'studio' && <Button className="secondary-button" onClick={() => changeView('tools')}>Explore tools <ArrowRight size={16} /></Button>}
           </div>
 
           <div className="message-stack" aria-live="polite">
@@ -1150,12 +1185,12 @@ function StudioShell({ config, user, onSignedOut }) {
             <Notice onDismiss={() => setNotice(null)}>{notice}</Notice>
           </div>
 
-          {view === 'studio' ? (
+          {activeView === 'studio' ? (
             <>
               {jobs.filter(job => job.review).map(job => <RankingReview key={job.id} job={job} onDone={refresh} />)}
               <div className="quick-tools" aria-label="Other ways to create">
                 <button type="button" onClick={() => changeView('faceless')}><span className="quick-tools__icon"><Captions size={20} /></span><span><strong>Faceless video</strong><small>Turn a topic into a narrated short</small></span><ArrowRight size={16} /></button>
-                <button type="button" onClick={() => changeView('ranking')}><span className="quick-tools__icon"><LayoutGrid size={20} /></span><span><strong>Ranking video</strong><small>Build a countdown from your sources</small></span><ArrowRight size={16} /></button>
+                {!facelessOnly && <button type="button" onClick={() => changeView('ranking')}><span className="quick-tools__icon"><LayoutGrid size={20} /></span><span><strong>Ranking video</strong><small>Build a countdown from your sources</small></span><ArrowRight size={16} /></button>}
               </div>
               <div className="studio-grid">
                 <UploadPanel config={config} entitlements={entitlements} busy={busy} onCreate={create} sourceIntent={sourceIntent} />
@@ -1180,20 +1215,23 @@ function StudioShell({ config, user, onSignedOut }) {
                 </TabsContent></Tabs>
               </section>
             </>
-          ) : view === 'tools' ? (
+          ) : activeView === 'tools' ? (
             <ToolSuite
               capabilities={capabilities}
               onOpen={(mode) => ['faceless', 'ranking'].includes(mode) ? changeView(mode) : changeView('studio', mode)}
               onUnavailable={(name) => setNotice(`${name} is not available in this beta yet.`)}
             />
-          ) : view === 'faceless' ? (
+          ) : activeView === 'faceless' ? (
             /* The faceless tool writes a story first and renders second, so it
                has its own stepped studio. Ranking keeps the single form below:
                its input is a list of sources, and there is nothing to read
                back before committing. */
-            <StoryStudio key={view} capability={capabilities[view]} entitlements={entitlements}
-              activeJobs={activeJobs} busy={busy} onCreate={createTool} onBack={() => changeView('tools')} />
-          ) : view === 'ranking' ? (
+            <>
+              {facelessOnly && <LaunchPlanCard launch={launch} />}
+              <StoryStudio key={activeView} capability={capabilities[activeView]} entitlements={entitlements}
+                activeJobs={activeJobs} busy={busy} onCreate={createTool} onBack={facelessOnly ? undefined : () => changeView('tools')} />
+            </>
+          ) : activeView === 'ranking' ? (
             <CreationPanel key={view} kind={view} capability={capabilities[view]} entitlements={entitlements}
               activeJobs={activeJobs} busy={busy} onCreate={createTool} onBack={() => changeView('tools')} />
           ) : (
@@ -1213,9 +1251,11 @@ function StudioShell({ config, user, onSignedOut }) {
                   <Film size={26} />
                   <h3>No exports yet.</h3>
                   <p>Finished clips will collect here.</p>
-                  <button type="button" className="text-button" onClick={() => changeView('studio')}>
-                    Create clips <ArrowRight size={15} />
-                  </button>
+                  {!facelessOnly && (
+                    <button type="button" className="text-button" onClick={() => changeView('studio')}>
+                      Create clips <ArrowRight size={15} />
+                    </button>
+                  )}
                 </div>
               )}
             </section>
@@ -1317,6 +1357,7 @@ export default function BetaApp() {
   const [adminOpen, setAdminOpen] = useState(false);
   const [config, setConfig] = useState(null);
   const [user, setUser] = useState(null);
+  const [launch, setLaunch] = useState(null);
   const [ready, setReady] = useState(false);
 
   const loadSession = useCallback(async () => {
@@ -1325,9 +1366,11 @@ export default function BetaApp() {
       const { csrfToken } = await api.csrf();
       setCsrfToken(csrfToken);
       setUser(me.user);
+      setLaunch(me.launch || null);
     } catch {
       setCsrfToken(null);
       setUser(null);
+      setLaunch(null);
     } finally {
       setReady(true);
     }
@@ -1382,6 +1425,6 @@ export default function BetaApp() {
   }
 
   return user
-    ? <><StudioShell config={config} user={user} onSignedOut={() => setUser(null)} />{config?.approvalBetaEnabled && user.role === 'admin' && <button className="approval-entry" onClick={() => setAdminOpen(true)}>Administration</button>}</>
+    ? <><StudioShell config={config} user={user} launch={launch} onSignedOut={() => setUser(null)} />{config?.approvalBetaEnabled && user.role === 'admin' && <button className="approval-entry" onClick={() => setAdminOpen(true)}>Administration</button>}</>
     : <AuthPanel config={config} onSignedIn={loadSession} />;
 }

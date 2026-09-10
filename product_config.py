@@ -154,6 +154,45 @@ BETA_ALLOWED_ROUTES = frozenset({
     "DELETE /api/jobs/{job_id}",
 })
 
+# --------------------------------------------------------------------------- #
+# launch posture: one tool, faceless, until the others earn their place back
+# --------------------------------------------------------------------------- #
+
+_LAUNCH_FACELESS_ONLY = os.environ.get(
+    "LAUNCH_FACELESS_ONLY", "false").lower() in ("1", "true", "yes", "on")
+
+# SUBMISSION routes of the two tools outside the launch focus — vertical clips
+# from your own video, and the ranking countdown. Held exports, clip preview,
+# download and admin review stay reachable: a faceless render can still be
+# held, reviewed and released. Reversal is one .env line.
+_FACELESS_ONLY_LOCKED = frozenset({
+    "POST /api/uploads",
+    "POST /api/sources/youtube",
+    "DELETE /api/uploads/{upload_id}",
+    "POST /api/process",
+    "POST /api/ranking/generate",
+    "GET /api/ranking/capability",
+})
+
+if _LAUNCH_FACELESS_ONLY:
+    BETA_ALLOWED_ROUTES = frozenset(
+        route for route in BETA_ALLOWED_ROUTES
+        if route not in _FACELESS_ONLY_LOCKED)
+
+
+def launch_flags() -> dict:
+    """What /api/auth/me tells the dashboard about the launch posture, so the
+    UI and the server can never disagree about which tools exist or what the
+    free tier and the launch price are."""
+    return {
+        "facelessOnly": _LAUNCH_FACELESS_ONLY,
+        "openBeta": os.environ.get(
+            "LAUNCH_OPEN_BETA", "false").lower() in ("1", "true", "yes", "on"),
+        "dailyCredits": int(os.environ.get("LAUNCH_DAILY_CREDITS", "0") or 0),
+        "priceMonthly": int(os.environ.get("LAUNCH_PRICE_MONTHLY", "9")),
+    }
+
+
 # Documented reasons, surfaced in the handoff and in docs/BETA_SCOPE.md.
 # Features whose CODE is ready but whose DEPENDENCIES are not cleared for
 # commercial use. Kept separate from BETA_DISABLED_FEATURES (scope decisions)

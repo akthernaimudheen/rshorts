@@ -25,6 +25,7 @@ ran out would throw away everything that had been paid for.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -83,6 +84,12 @@ class JobBudget:
     # Named so a report can say WHICH ceiling stopped the job rather than
     # leaving an operator to infer it from timings.
     stopped_by: str | None = None
+    # Shots may spend concurrently (see fetch_broll), so counter updates are
+    # serialised. The check-then-spend pattern across threads can still
+    # overshoot a ceiling by at most the number of in-flight shots, which the
+    # ceilings absorb by design.
+    _counters_lock: threading.Lock = field(default_factory=threading.Lock,
+                                           repr=False, compare=False)
 
     @classmethod
     def from_env(cls) -> "JobBudget":
