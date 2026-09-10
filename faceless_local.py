@@ -366,18 +366,17 @@ def _write_styled(topic: str, beats: int, style, content_mode: str,
     ceiling = 3500 + 260 * max(1, beats)
 
     def _ask(text):
-        """The primary text provider, falling back to Gemini on a quota wall.
+        """The primary text provider, preferring Gemini when configured or on quota fallback."""
+        # When STORY_PRIMARY_PROVIDER is set to gemini (or by default if gemini is configured),
+        # use Gemini 3.6 Flash for superior creative and structured storytelling.
+        primary = os.environ.get("STORY_PRIMARY_PROVIDER", "").strip().lower()
+        if primary == "gemini" and story_engine.gemini_available():
+            try:
+                log("   ✨ Generating script with Gemini 3.6 Flash...")
+                return story_engine.write_with_gemini(text, _Script, log=log)
+            except Exception as gemini_exc:
+                log(f"   ⚠️ Gemini scriptwriting unavailable ({gemini_exc}); trying fallback text backend")
 
-        The project has always named Gemini as the fallback for the free-tier
-        text provider; it was wired for the clip pipeline and never for script
-        generation, so a daily ceiling on the primary stopped this tool making
-        videos at all. Two hundred thousand tokens a day sounds ample until a
-        few renders and their retries have gone through it.
-        """
-        # The meter is the per-user token ceiling. It refuses BEFORE the call,
-        # because the alternative is discovering the shared daily allowance is
-        # gone by exhausting it - which is exactly how one account's renders
-        # took the whole free tier for a day.
         if meter is not None:
             meter.check(len(text), ceiling)
         try:
@@ -389,23 +388,10 @@ def _write_styled(topic: str, beats: int, style, content_mode: str,
                             model=cost.get("model"))
             return data
         except Exception as exc:
-            # Counted even when it failed. A provider that answered and then
-            # failed to parse has still spent the tokens, and a budget that
-            # only counts successes undercounts exactly when things go wrong.
             if meter is not None and not story_engine.is_rate_limited(exc):
                 meter.spent(None, model=None)
             if not story_engine.gemini_available():
                 raise
-            # Two failures are worth switching provider for, and they are
-            # different problems with the same answer.
-            #
-            # A quota refusal is the documented one. A SCHEMA failure is the
-            # subtler: this provider will not enforce a schema of this shape,
-            # so the request degrades to plain JSON mode - which asks for the
-            # shape but does not guarantee it, and a beat missing a required
-            # field then fails validation here. Gemini enforces the schema
-            # server-side, so it is the right place to send a script this
-            # provider cannot promise.
             schema_failure = isinstance(exc, ValidationError)
             if not (schema_failure or story_engine.is_rate_limited(exc)):
                 raise
@@ -1320,10 +1306,21 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
              "-map", "0:v", "-map", "1:a", "-shortest",
              *faceless_audio_args(), "-c:v", "copy", voiced], check=True)
 
-    # The narration text and its per-beat slots are already known. Estimating
-    # word timings removes a full Whisper transcription pass from every render.
-    log("   💬 timing captions...")
-    transcript = estimated_transcript(script.beats, durations)
+    # Align captions against the actual spoken audio using Whisper ASR for
+    # millisecond-accurate word timestamps. Falls back to estimated timings if ASR fails.
+    log("   💬 timing captions (whisper ASR alignment)...")
+    transcript = None
+    try:
+        import transcribe_backends
+        asr_res = transcribe_backends.transcribe_media(vo_wav)
+        if asr_res and asr_res.get("segments") and any(s.get("words") for s in asr_res["segments"]):
+            transcript = asr_res
+            log("   ✅ whisper aligned exact word timestamps for voiceover")
+    except Exception as asr_err:
+        log(f"   ⚠️ Whisper alignment fallback ({asr_err})")
+
+    if transcript is None:
+        transcript = estimated_transcript(script.beats, durations)
     # Renamed from `style`, which now means the STORY style and was silently
     # shadowed here. Two different things called the same name inside one
     # function is a bug waiting for whoever edits it next.

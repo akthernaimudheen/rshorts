@@ -994,8 +994,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     """
     used = exclude or set()
     clean_queries = []
+    _unhelpful_terms = re.compile(r'\b(animation|diagram|cross-section|field lines|re-birth|rebirth|infographic|rendering|illustration)\b', re.I)
     for query in queries:
-        query = " ".join(str(query or "").split())[:100]
+        query = _unhelpful_terms.sub('', str(query or ''))
+        query = " ".join(query.split())[:100]
         if query and query.lower() not in {q.lower() for q in clean_queries}:
             clean_queries.append(query)
         if len(clean_queries) == 3:

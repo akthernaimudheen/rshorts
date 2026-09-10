@@ -71,6 +71,41 @@ def _beat_briefs(style: story_style.StyleProfile, beats: int) -> str:
     return "\n".join(lines)
 
 
+# Patterns that indicate a hypothetical thought experiment rather than a
+# factual explainer. Matched case-insensitively against the topic string.
+_HYPOTHETICAL_PATTERNS = (
+    "what if", "what happens if", "what would happen",
+    "could you survive", "imagine you", "if you were",
+    "if humans", "if earth", "if the sun", "if everyone",
+    "travel back in time", "travel to the past", "time travel",
+    "nobody aged", "stopped aging", "never died", "lived forever",
+    "spent one week in", "spent a day in", "dropped into",
+    "shaped like a", "was flat", "was a donut",
+)
+
+
+def detect_content_mode(topic: str, explicit_mode: str = "") -> str:
+    """Pick the content mode from the topic when the creator did not choose.
+
+    A prompt starting with 'What if you spent one week in Ancient Greece'
+    is a thought experiment, not a factual claim, and sending it through
+    the factual straitjacket ('every claim must be true, never invent')
+    produces a dry lecture on why the premise is impossible rather than the
+    visceral scenario the viewer came for.
+
+    If the creator explicitly chose a mode (other than 'auto', 'realistic', or ''),
+    that wins. Otherwise the topic is tested against known hypothetical patterns.
+    """
+    mode = str(explicit_mode or "").strip().lower()
+    if mode not in ("", "realistic", "auto"):
+        return mode
+    lowered = topic.lower().strip()
+    for pattern in _HYPOTHETICAL_PATTERNS:
+        if pattern in lowered:
+            return "hypothetical_curiosity"
+    return "realistic"
+
+
 def content_rules(mode: str) -> str:
     mode = str(mode or "realistic").strip().lower()
     if mode == "fictional":
@@ -82,6 +117,17 @@ def content_rules(mode: str) -> str:
                 "than fact, in the narration itself: 'might', 'if this holds', "
                 "'the current guess is'. Do not state a hypothesis as a "
                 "finding.")
+    if mode == "hypothetical_curiosity":
+        return ("This topic is a HYPOTHETICAL THOUGHT EXPERIMENT / CATASTROPHIC SCENARIO.\n"
+                "- Structure the narrative as a high-stakes countdown or cascading domino stages of disaster "
+                "(e.g., 'Four: The sky would go black...', 'Number three: Everything freezes... Brrr.', "
+                "'Number two: Photosynthesis stops...', 'Number one: Earth becomes a rogue planet...').\n"
+                "- Commit to the premise completely with extreme, visceral physical consequences.\n"
+                "- Spoken conversational delivery: short punchy sentences (<12 words each). "
+                "Include natural spoken punctuation and emotional reactions ('Brrr.', 'Suddenly, nighttime is permanent.', 'A lonely, frozen tomb.').\n"
+                "- Include concrete physical numbers and timeframes: 'within eight minutes and twenty seconds', "
+                "'minus one hundred degrees Celsius', 'within days'.\n"
+                "- NEVER write run-on sentences with semicolons. NEVER give boring textbook disclaimers like 'this is impossible'.")
     return ("This topic is FACTUAL. Every claim has to be true. If the real "
             "mechanism is less dramatic than you would like, say the real one "
             "- a story that needs an invented fact is the wrong story, and "
@@ -138,6 +184,9 @@ def build_prompt(topic: str, style: story_style.StyleProfile, beats: int,
     head_low, head_high = style.headline_words
     total = style.target_words()
     per_beat = max(low, round(total / max(1, beats)))
+    # Smart mode detection: hypothetical topics get the curiosity mode
+    # automatically instead of the factual straitjacket.
+    content_mode = detect_content_mode(topic, content_mode)
     revision = direction_note(direction)
     revision = f"\n{revision}\n" if revision else ""
     return f"""You write short-form documentary stories people watch to the end.
@@ -200,10 +249,12 @@ it works", not "thanks for watching".
 FOR A SPEAKING VOICE (a synthetic narrator; it cannot act or stress a word
 mid-sentence)
 
+- Short, punchy sentences. Maximum 12-14 words per sentence. Never write a run-on sentence.
+- NO semicolons. Break compound thoughts into separate sentences.
+- Use natural spoken pacing, contractions ('you\'d', 'wouldn\'t', 'it\'s'), and punchy conversational interjections.
 - Hit each beat's stated word count. Vary sentence length inside it.
 - Important word at the END of its clause - the end carries emphasis for free.
-- Contractions. No "moreover", "furthermore", "thus" - wrong out loud.
-- Numbers as words: "twenty", not "20". No brackets or semicolons.
+- Numbers as words: "twenty", not "20"; "eight minutes twenty seconds", "minus one hundred degrees".
 - One rhetorical question in the script, beat one only.
 
 `emphasis`: up to 3 words FROM THIS BEAT, copied exactly - the name, the
@@ -217,41 +268,31 @@ rungs that exist for THIS subject. Bread has no cosmic scale.
     a bridge    bolt / deck / span / structure / valley / weather system
 Per beat, `visual_scale` is its rung. Move outwards as the story deepens.
 
-`visual_mode`: literal (point a camera at it), conceptual (invisible process
-shown as scientific visualisation) or metaphorical (image standing in for the
-idea). Use conceptual when the subject cannot be filmed - then say so in the
-query: "3D neural network animation", "molecular visualisation", "microscopic
-footage". Libraries hold these, and they beat a literal shot of the wrong
-thing.
+`visual_mode`: literal (point a camera at it) or cinematic B-roll footage.
 
-VISUAL SEARCHES — where most scripts fail. Stock libraries index physical
-subjects. They have "rain window night"; they have nothing for "uncertainty",
-and such a query returns a blank card.
+VISUAL SEARCHES — where most scripts fail. Stock video libraries (Pexels, Pixabay) index REAL PHYSICAL CINEMATIC FOOTAGE.
+They do NOT have 3D science animations, abstract diagrams, or metaphorical artwork.
 
-- SUBJECT + ACTION or SUBJECT + SETTING, 2-5 words. Never the narration
-  sentence. Good: "hands kneading dough", "empty subway platform".
-  Useless: "innovation", "feeling stuck".
-- No mood adjectives - "lonely" is not filmable, "man alone on bench" is.
-- No text, logos, charts, brands. Prefer motion: timelapse, aerial, macro.
-- Do not reuse a subject across beats.
-- `visual_alternatives` is a BROADENING ladder, not synonyms: the precise
-  shot, then the same idea differently, then a broad subject that certainly
-  exists (the safety net).
+- Queries must be PHYSICAL, TANGIBLE, and DIRECTLY FILMABLE (2-4 words).
+- If describing darkness or cosmic events -> 'solar eclipse dark sky', 'city night blackout', 'planet earth in space', 'starry night sky deep space'.
+- If describing extreme cold -> 'snow blizzard wind storm', 'frozen lake ice winter', 'frost ice crystals timelapse'.
+- If describing ecosystem collapse -> 'dying wilting plant timelapse', 'withered dead crops field', 'dead trees winter forest'.
+- If describing rogue planetary motion -> 'planet earth space dark', 'orbiting planet deep space', 'stars galaxy timelapse'.
+- STRICTLY FORBIDDEN in visual queries: 'animation', 'diagram', 'cross-section', 'bloom', 'field lines', 're-birth', 'rebirth', 'infographic', 'rendering', 'drawing', 'illustration'. Stock libraries fail completely on these words and return completely irrelevant footage (like office meetings or an artist with a spatula)!
+- Always provide 2-3 distinct, filmable `visual_alternatives` that stock libraries definitely have.
+- SUBJECT + ACTION or SUBJECT + SETTING, 2-5 words. Never the narration sentence.
 - `story_context`: one sentence naming the world the whole video lives in.
-- `must_show_setting`: the world THIS beat must be in, checked separately from
-  the action. "Crowded hallway" returns a busy airport, which is a crowded
-  hallway and belongs in no hospital story.
-- `forbidden_substitutions`: up to 3 plausible wrong answers your query could
-  innocently return. Name those places.
-- `must_show_subject`/`must_show_action`: what must be TRUE of the footage,
-  not what to search. Leave the action empty when any footage of the place
-  would do - a requirement that does not matter rejects usable clips.
+- `must_show_setting`: the world THIS beat must be in.
+- `forbidden_substitutions`: up to 3 plausible wrong answers your query could innocently return.
 
 ON SCREEN
 
-`headline`: {head_low}-{head_high} words held all video, stating the curiosity
-promise. NOT the spoken hook repeated - the hook opens the story, the headline
-frames it. No punctuation beyond a comma or ellipsis.
+`headline`: {head_low}-{head_high} UPPERCASE words. Bold, punchy, high-intrigue.
+Think YouTube Shorts thumbnail text: "DONUT EARTH", "SURVIVING TIME TRAVEL",
+"ONE WEEK IN ANCIENT GREECE", "STOP AGING FOREVER". NOT the spoken hook
+repeated. NOT an academic summary. The headline is a BADGE the viewer reads
+in the first half-second — it must be instantly scannable and create curiosity
+on its own. No punctuation.
 
 `retention_line`: a short bottom line ONLY if this story has something worth
 waiting for. Empty otherwise; on every video it stops meaning anything.
@@ -292,15 +333,9 @@ def write_with_gemini(prompt: str, schema, log=None):
 
     import scene_vision
 
-    # A PINNED model, not the "latest" alias. `GEMINI_MODEL` is set to
-    # gemini-flash-latest here and returned 503 "experiencing high demand" on
-    # the first call - the same lesson `scene_vision` already learned and
-    # pinned for: the alias routes to whatever is newest and therefore
-    # busiest. Its pinned choice is the default, and an operator can still
-    # override deliberately.
     model = (os.environ.get("STORY_GEMINI_MODEL", "").strip()
              or scene_vision.DEFAULT_MODEL)
-    say(f"   ↩️ primary text provider unavailable; writing with {model}")
+    say(f"   ✨ writing script with {model}")
     client = genai.Client(api_key=key)
 
     attempts = 3
