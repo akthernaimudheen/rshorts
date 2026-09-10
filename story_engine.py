@@ -279,6 +279,7 @@ They do NOT have 3D science animations, abstract diagrams, or metaphorical artwo
 - If describing ecosystem collapse -> 'dying wilting plant timelapse', 'withered dead crops field', 'dead trees winter forest'.
 - If describing rogue planetary motion -> 'planet earth space dark', 'orbiting planet deep space', 'stars galaxy timelapse'.
 - STRICTLY FORBIDDEN in visual queries: 'animation', 'diagram', 'cross-section', 'bloom', 'field lines', 're-birth', 'rebirth', 'infographic', 'rendering', 'drawing', 'illustration'. Stock libraries fail completely on these words and return completely irrelevant footage (like office meetings or an artist with a spatula)!
+- `visual_shots`: 2-4 distinct, chronological physical camera scenes tracking the sentences of this beat in narrative order (e.g. darkness falling -> frost freezing city window timelapse -> winter frozen forest cracking ice).
 - Always provide 2-3 distinct, filmable `visual_alternatives` that stock libraries definitely have.
 - SUBJECT + ACTION or SUBJECT + SETTING, 2-5 words. Never the narration sentence.
 - `story_context`: one sentence naming the world the whole video lives in.

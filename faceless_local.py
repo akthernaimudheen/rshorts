@@ -120,6 +120,9 @@ class _Beat(BaseModel):
         description="Exactly two fallbacks, each BROADER than the last. The "
                     "second must be a common subject a stock library is "
                     "certain to have (e.g. 'ocean waves', 'city street').")
+    visual_shots: list[str] = Field(
+        default_factory=list,
+        description="2-4 sequential physical camera scenes tracking chronological sentences within this beat (e.g. ['dark city blackout', 'frost ice window timelapse', 'frozen trees winter forest']).")
     # What has to be TRUE of the footage, as opposed to what to type into a
     # stock library. A query finds candidates; this decides whether one of
     # them actually illustrates the line.
@@ -160,8 +163,17 @@ class _Beat(BaseModel):
         default_factory=list,
         description="Up to 3 words from this narration, copied exactly.")
 
-    def visual_queries(self) -> list[str]:
-        queries = [self.visual_query, *self.visual_alternatives]
+    def visual_queries(self, shot_index: int | None = None) -> list[str]:
+        if shot_index is not None and self.visual_shots:
+            chosen = self.visual_shots[shot_index % len(self.visual_shots)]
+            other_shots = [s for s in self.visual_shots if s != chosen]
+            queries = [chosen] + other_shots + [self.visual_query, *self.visual_alternatives]
+        elif shot_index is not None:
+            base = [self.visual_query, *self.visual_alternatives]
+            idx = shot_index % len(base) if base else 0
+            queries = base[idx:] + base[:idx]
+        else:
+            queries = [self.visual_query, *self.visual_alternatives]
         out = []
         for query in queries:
             query = " ".join(str(query or "").split())[:100]
@@ -715,7 +727,8 @@ TARGET_SHOT_SECONDS = 3.4
 MAX_SHOTS_PER_BEAT = 3
 
 
-def shot_plan(seconds: float) -> list:
+def shot_plan(seconds: float, target_seconds: float = TARGET_SHOT_SECONDS,
+              max_shots: int = MAX_SHOTS_PER_BEAT) -> list:
     """Split one beat's duration into shot lengths.
 
     Returns a single-entry plan for anything too short to cut, so a terse beat
@@ -726,8 +739,8 @@ def shot_plan(seconds: float) -> list:
     # Rounded, not floored: flooring made a 6.5s beat one shot, because
     # 6.5/3.4 is 1.9. Two shots of 3.25s is much closer to the target
     # than one of 6.5s.
-    count = round(seconds / TARGET_SHOT_SECONDS)
-    count = max(1, min(count, MAX_SHOTS_PER_BEAT))
+    count = round(seconds / target_seconds)
+    count = max(1, min(count, max_shots))
     while count > 1 and seconds / count < MIN_SHOT_SECONDS:
         count -= 1
     if count == 1:
@@ -889,7 +902,8 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
     found = stock_media.fetch(queries, span, STOCK_CACHE, log=log,
                               exclude=used,
                               inspect=_inspect if per_shot else None,
-                              inspect_budget=per_shot - reserve)
+                              inspect_budget=per_shot - reserve,
+                              shot_index=shot_index)
 
     if reserve and _unresolved(found) and (budget is None or budget.can_rewrite()):
         attempt = query_rewrite.rewrite(
@@ -906,7 +920,8 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
             trace.rewrite_candidates = left
             second = stock_media.fetch(
                 attempt.queries, span, STOCK_CACHE, log=log, exclude=used,
-                inspect=_inspect if left else None, inspect_budget=left)
+                inspect=_inspect if left else None, inspect_budget=left,
+                shot_index=shot_index)
             chosen = _better_of(found, second, attempt)
             trace.rewrite_accepted = bool(
                 chosen is not None and chosen is not found
@@ -1013,15 +1028,23 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             # Each shot is shorter than the beat, which also widens the pool:
             # acceptable() rejects a clip shorter than what it must cover, so
             # asking for 3s instead of 8s qualifies far more footage.
-            plan = shot_plan(dur)
-            queries = beat.visual_queries()
-            for shot_index, span in enumerate(plan):
-                # Later shots lead with a different query from the ladder, so
-                # the second angle is a different subject rather than the same
-                # clip trimmed twice. The full ladder still follows as
-                # fallback.
-                ordered = queries[shot_index:] + queries[:shot_index]
-                pending.append((i, beat, span, ordered, shot_index, len(plan)))
+            if getattr(beat, "visual_shots", None) and len(beat.visual_shots) > 1:
+                target_sec = 2.8
+                max_s = min(5, max(len(beat.visual_shots), 3))
+                plan = shot_plan(dur, target_seconds=target_sec, max_shots=max_s)
+                for shot_index, span in enumerate(plan):
+                    ordered = beat.visual_queries(shot_index=shot_index)
+                    pending.append((i, beat, span, ordered, shot_index, len(plan)))
+            else:
+                plan = shot_plan(dur)
+                queries = beat.visual_queries()
+                for shot_index, span in enumerate(plan):
+                    # Later shots lead with a different query from the ladder, so
+                    # the second angle is a different subject rather than the same
+                    # clip trimmed twice. The full ladder still follows as
+                    # fallback.
+                    ordered = queries[shot_index:] + queries[:shot_index]
+                    pending.append((i, beat, span, ordered, shot_index, len(plan)))
             continue
         must_show = _requirement(beat)
 
@@ -1033,7 +1056,8 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
         budget = scene_vision.max_candidates() if scene_vision.enabled() else 0
         found = stock_media.fetch(
             beat.visual_queries(), dur, STOCK_CACHE, log=log, exclude=used,
-            inspect=_inspect if budget else None, inspect_budget=budget)
+            inspect=_inspect if budget else None, inspect_budget=budget,
+            shot_index=i)
         if found:
             path, credit, source = found
             credit = {**credit, "beat": i + 1}

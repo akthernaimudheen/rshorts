@@ -957,7 +957,7 @@ def _unlooked(inspect, inspected_count: int):
 
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
           log=print, *, exclude: set[str] | None = None, inspect=None,
-          inspect_budget: int = 0):
+          inspect_budget: int = 0, shot_index: int = 0):
     """Find one asset for a beat, most precise query first.
 
     ORDER MATTERS, and it used to be wrong. The loops were provider-major:
@@ -1037,8 +1037,17 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     def _finish(path, provenance, source, index):
         return path, {**provenance, "match": match_tier(index)}, source
 
+    ordered_live = list(live)
+    p_names = [p[0] for p in ordered_live]
+    if "pexels" in p_names and "pixabay" in p_names and shot_index % 2 == 1:
+        pix = [p for p in ordered_live if p[0] == "pixabay"]
+        pex = [p for p in ordered_live if p[0] == "pexels"]
+        others = [p for p in ordered_live if p[0] not in ("pexels", "pixabay")]
+        ordered_live = pix + pex + others
+
     for index, query in enumerate(clean_queries):
-        for provider, adapter in live:
+        # 1. First check cache for all providers in ordered_live
+        for provider, adapter in ordered_live:
             if provider in limited:
                 continue
             hit = cached_for_query(cache_dir, provider, query, required_seconds)
@@ -1068,7 +1077,7 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                                                "cache", index)
                             log(f"   rejected cached '{query}': "
                                 f"{scene_vision.explain(verdict)}")
-                            rejected.append((hit[0], hit[1], index, verdict))
+                            rejected.append((hit[0], hit[1], index, verdict, None))
                             continue
                     # Reached when the budget is spent, when inspection is
                     # switched off, or when the verifier itself could not
@@ -1082,125 +1091,21 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                                                  _unlooked(inspect, inspected_count)),
                                    "cache", index)
                 images.append((None, query, hit, index))
+
+        # 2. Gather candidates across all live providers for this query
+        query_candidates = []
+        for provider, adapter in ordered_live:
+            if provider in limited:
                 continue
             try:
                 candidates = [a for a in _search_cached(provider, adapter, query, cache_dir)
                               if acceptable(a, required_seconds)
                               and f"{a.provider}:{a.asset_id}" not in used]
-                candidates.sort(
-                    key=lambda a: relevance_score(a, query, required_seconds),
-                    reverse=True)
-                for asset in candidates:
-                    if asset.media_type == "image":
-                        images.append((asset, query, None, index))
-                        continue
-                    # Fetch the preview when inspection is going to happen
-                    # and the provider offers one: most candidates are
-                    # rejected, and paying full price for a clip before
-                    # looking at it is where the time went.
-                    want_preview = bool(
-                        inspect is not None and asset.preview_url
-                        and asset.preview_url != asset.download_url
-                        and inspected_count < inspect_budget)
-                    try:
-                        path, provenance = download_cached(
-                            asset, query, cache_dir,
-                            variant="preview" if want_preview else "full")
-                    except (OSError, ValueError, urllib.error.URLError) as exc:
-                        log(f"   {provider} asset skipped: {type(exc).__name__}")
-                        continue
-
-                    if best_ranked is None:
-                        best_ranked = (path, provenance, index, asset)
-
-                    if inspect is None:
-                        # Inspection switched off entirely. The clip is not
-                        # worse for it, but it is unconfirmed, and an install
-                        # running without a vision key should be able to see
-                        # that rather than infer it.
-                        return _finish(path,
-                                       _with_verdict(provenance,
-                                                     scene_vision.NOT_INSPECTED),
-                                       "network", index)
-                    if inspected_count >= inspect_budget:
-                        # Budget spent and nothing has passed. Taking whatever
-                        # candidate happens to be next is how verification made
-                        # videos WORSE: it rejected the well-ranked clips, ran
-                        # out of budget, and accepted a lower-ranked unverified
-                        # one - losing the production quality without gaining
-                        # the relevance. Fall back to what ranking chose.
-                        #
-                        # Recorded as uninspected, never as verified. Nobody
-                        # looked at this clip, and a scene shipped on a spent
-                        # budget has exactly as little evidence behind it as
-                        # one that was never checked at all.
-                        path, provenance, index, chosen = best_ranked
-                        path, provenance = _ship_full(
-                            chosen, path, provenance, query, cache_dir, log)
-                        log(f"   inspection budget spent after "
-                            f"{len(rejected)} rejection(s); keeping the best "
-                            f"ranked clip for '{query}' unchecked")
-                        return _finish(
-                            path,
-                            # How many the verifier explicitly turned away
-                            # rides along. "Nobody looked" and "six were
-                            # looked at and all were wrong, so we shipped an
-                            # unlooked-at seventh" are both unverified, but
-                            # only one of them says the query itself is bad.
-                            {**_with_verdict(provenance, scene_vision.uninspected(
-                                scene_vision.BUDGET_EXHAUSTED,
-                                f"{inspect_budget} candidates were inspected "
-                                f"before this one")),
-                             "forcedFallback": True,
-                             "rejectedBefore": len(rejected)},
-                            "network", index)
-
-                    inspected_count += 1
-                    verdict = inspect(path, provenance)
-                    if verdict is None:
-                        verdict = scene_vision.uninspected(
-                            scene_vision.PROVIDER_FAILURE)
-                    if verdict.usable() and provenance.get("variant") == "preview":
-                        # Judged on the small rendition. Fetch the real one and
-                        # confirm the verdict still applies to it before
-                        # accepting: the interval is in seconds and crop safety
-                        # was decided on the preview's framing, so a rendition
-                        # with a different length or shape invalidates both.
-                        try:
-                            full_path, full_prov = download_cached(
-                                asset, query, cache_dir, variant="full")
-                        except (OSError, ValueError, urllib.error.URLError) as exc:
-                            log(f"   {provider}: preview passed but the full "
-                                f"file failed ({type(exc).__name__}); keeping "
-                                f"the preview")
-                            return _finish(path, _with_verdict(provenance, verdict),
-                                           "network", index)
-                        same_length, same_shape = _renditions_agree(path, full_path)
-                        if not same_length or not same_shape:
-                            mismatch = ("length" if not same_length else "shape")
-                            log(f"   {provider}: preview and full rendition "
-                                f"disagree on {mismatch}; re-checking the full file")
-                            verdict = inspect(full_path, full_prov) or \
-                                scene_vision.uninspected(
-                                    scene_vision.PROVIDER_FAILURE)
-                            inspected_count += 1
-                        path, provenance = full_path, full_prov
-                        if not verdict.usable():
-                            log(f"   rejected on the full rendition: "
-                                f"{scene_vision.explain(verdict)}")
-                            rejected.append((path, provenance, index, verdict, asset))
-                            continue
-                    if not verdict.inspected:
-                        # No key, unreadable frames, a provider error. Fall
-                        # back to ranking rather than discarding a clip nobody
-                        # actually looked at - but say that is what happened.
-                        return _finish(path, _with_verdict(provenance, verdict),
-                                       "network", index)
-                    if verdict.usable():
-                        return _finish(path, _with_verdict(provenance, verdict),
-                                       "network", index)
-                    log(f"   rejected '{query}': {scene_vision.explain(verdict)}")
-                    rejected.append((path, provenance, index, verdict, asset))
+                for a in candidates:
+                    if a.media_type == "image":
+                        images.append((a, query, None, index))
+                    else:
+                        query_candidates.append(a)
             except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError,
                     urllib.error.HTTPError) as exc:
                 # Includes timeout, shape drift, quota and 429 responses.
@@ -1212,6 +1117,121 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     _save_json(os.path.join(cache_dir, f"cooldown-{provider}.json"),
                                {"until": time.time() + seconds})
                     limited.add(provider)
+
+        # 3. Sort pooled candidates by relevance_score
+        query_candidates.sort(
+            key=lambda a: relevance_score(a, query, required_seconds),
+            reverse=True)
+
+        # 4. Evaluate candidates for this query
+        for asset in query_candidates:
+            provider = asset.provider
+            # Fetch the preview when inspection is going to happen
+            # and the provider offers one: most candidates are
+            # rejected, and paying full price for a clip before
+            # looking at it is where the time went.
+            want_preview = bool(
+                inspect is not None and asset.preview_url
+                and asset.preview_url != asset.download_url
+                and inspected_count < inspect_budget)
+            try:
+                path, provenance = download_cached(
+                    asset, query, cache_dir,
+                    variant="preview" if want_preview else "full")
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                log(f"   {provider} asset skipped: {type(exc).__name__}")
+                continue
+
+            if best_ranked is None:
+                best_ranked = (path, provenance, index, asset)
+
+            if inspect is None:
+                # Inspection switched off entirely. The clip is not
+                # worse for it, but it is unconfirmed, and an install
+                # running without a vision key should be able to see
+                # that rather than infer it.
+                return _finish(path,
+                               _with_verdict(provenance,
+                                             scene_vision.NOT_INSPECTED),
+                               "network", index)
+            if inspected_count >= inspect_budget:
+                # Budget spent and nothing has passed. Taking whatever
+                # candidate happens to be next is how verification made
+                # videos WORSE: it rejected the well-ranked clips, ran
+                # out of budget, and accepted a lower-ranked unverified
+                # one - losing the production quality without gaining
+                # the relevance. Fall back to what ranking chose.
+                #
+                # Recorded as uninspected, never as verified. Nobody
+                # looked at this clip, and a scene shipped on a spent
+                # budget has exactly as little evidence behind it as
+                # one that was never checked at all.
+                path, provenance, index, chosen = best_ranked
+                path, provenance = _ship_full(
+                    chosen, path, provenance, query, cache_dir, log)
+                log(f"   inspection budget spent after "
+                    f"{len(rejected)} rejection(s); keeping the best "
+                    f"ranked clip for '{query}' unchecked")
+                return _finish(
+                    path,
+                    # How many the verifier explicitly turned away
+                    # rides along. "Nobody looked" and "six were
+                    # looked at and all were wrong, so we shipped an
+                    # unlooked-at seventh" are both unverified, but
+                    # only one of them says the query itself is bad.
+                    {**_with_verdict(provenance, scene_vision.uninspected(
+                        scene_vision.BUDGET_EXHAUSTED,
+                        f"{inspect_budget} candidates were inspected "
+                        f"before this one")),
+                     "forcedFallback": True,
+                     "rejectedBefore": len(rejected)},
+                    "network", index)
+
+            inspected_count += 1
+            verdict = inspect(path, provenance)
+            if verdict is None:
+                verdict = scene_vision.uninspected(
+                    scene_vision.PROVIDER_FAILURE)
+            if verdict.usable() and provenance.get("variant") == "preview":
+                # Judged on the small rendition. Fetch the real one and
+                # confirm the verdict still applies to it before
+                # accepting: the interval is in seconds and crop safety
+                # was decided on the preview's framing, so a rendition
+                # with a different length or shape invalidates both.
+                try:
+                    full_path, full_prov = download_cached(
+                        asset, query, cache_dir, variant="full")
+                except (OSError, ValueError, urllib.error.URLError) as exc:
+                    log(f"   {provider}: preview passed but the full "
+                        f"file failed ({type(exc).__name__}); keeping "
+                        f"the preview")
+                    return _finish(path, _with_verdict(provenance, verdict),
+                                   "network", index)
+                same_length, same_shape = _renditions_agree(path, full_path)
+                if not same_length or not same_shape:
+                    mismatch = ("length" if not same_length else "shape")
+                    log(f"   {provider}: preview and full rendition "
+                        f"disagree on {mismatch}; re-checking the full file")
+                    verdict = inspect(full_path, full_prov) or                         scene_vision.uninspected(
+                            scene_vision.PROVIDER_FAILURE)
+                    inspected_count += 1
+                path, provenance = full_path, full_prov
+                if not verdict.usable():
+                    log(f"   rejected on the full rendition: "
+                        f"{scene_vision.explain(verdict)}")
+                    rejected.append((path, provenance, index, verdict, asset))
+                    continue
+            if not verdict.inspected:
+                # No key, unreadable frames, a provider error. Fall
+                # back to ranking rather than discarding a clip nobody
+                # actually looked at - but say that is what happened.
+                return _finish(path, _with_verdict(provenance, verdict),
+                               "network", index)
+            if verdict.usable():
+                return _finish(path, _with_verdict(provenance, verdict),
+                               "network", index)
+            log(f"   rejected '{query}': {scene_vision.explain(verdict)}")
+            rejected.append((path, provenance, index, verdict, asset))
 
     # Stills only once no provider had video for any rung. Ordered by the rung
     # they came from, so the most precise still wins.
@@ -1258,8 +1278,9 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     if rejected:
         rejected.sort(key=lambda item: (item[2], -item[3].confidence))
         path, provenance, index, verdict, chosen = rejected[0]
-        path, provenance = _ship_full(chosen, path, provenance,
-                                      clean_queries[0], cache_dir, log)
+        if chosen is not None:
+            path, provenance = _ship_full(chosen, path, provenance,
+                                          clean_queries[0], cache_dir, log)
         log("   no candidate showed the required action; using the closest "
             "and marking the scene for review")
         return _finish(path, _with_verdict(provenance, verdict),
