@@ -220,6 +220,10 @@ def create(db, *, user_id: str, topic: str, beats: int, style,
            content_mode: str = "realistic", meter=None, log=None):
     """Write a story and keep it. No credits, no narration, no retrieval."""
     from db import StoryDraft
+    try:
+        db.close()
+    except Exception:
+        pass
     script = _write(topic, beats, style, content_mode, "", meter, log)
     draft = StoryDraft(user_id=str(user_id), topic=topic, style=style.name,
                        content_mode=content_mode, beats=int(beats),
@@ -237,8 +241,18 @@ def regenerate(db, draft, *, style, direction: str = "", meter=None, log=None):
     they had made were to a draft they have just asked to be rewritten, so
     `stale_beats` resets with it.
     """
-    script = _write(draft.topic, draft.beats, style, draft.content_mode,
+    topic = draft.topic
+    beats = draft.beats
+    content_mode = draft.content_mode
+    draft_id = draft.id
+    try:
+        db.close()
+    except Exception:
+        pass
+    script = _write(topic, beats, style, content_mode,
                     direction, meter, log)
+    from db import StoryDraft
+    draft = db.query(StoryDraft).filter_by(id=draft_id).one()
     draft.script = script.model_dump()
     draft.revision = int(draft.revision or 1) + 1
     draft.stale_beats = []

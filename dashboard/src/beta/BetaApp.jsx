@@ -10,6 +10,7 @@ import {
   Film,
   Gauge,
   HardDrive,
+  Globe,
   LayoutGrid,
   Library,
   Loader2 as LoaderCircle,
@@ -38,6 +39,7 @@ import SceneReviewNotice from './SceneReviewNotice';
    reach it - and a creator releasing their own held export is exactly what the
    gate exists to prevent. */
 import { AdminScreen, ApplicationScreen, RecoveryScreen } from './ApprovalScreens';
+import LandingPage from '../landing/LandingPage';
 import { Button, Tabs, TabsList, TabsTrigger, TabsContent } from './UIControls';
 import * as Dialog from '@radix-ui/react-dialog';
 
@@ -959,6 +961,7 @@ function WorkspaceSidebar({ config, user, view, changeView, signOut, onClose, fa
     <div className="sidebar-note"><ShieldCheck size={18} /><strong>Keep your work private</strong><p>Only you can preview and download your exports.</p></div>
     <div className="studio-sidebar__foot">
       <div className="user-chip"><span>{user.email.slice(0, 1).toUpperCase()}</span><div><strong>{user.email}</strong><small>{user.role === 'admin' ? 'Workspace owner' : 'Beta member'}</small></div></div>
+      <a href="#landing" className="sidebar-landing-link" style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 12px", fontSize: "13px", color: "var(--ink2)", textDecoration: "none", borderRadius: "6px", marginBottom: "4px" }}><Globe size={16} /> <span>Product Overview</span></a>
       <button type="button" className="signout-button" onClick={signOut}><LogOut size={16} /> Sign out</button>
     </div>
   </>;
@@ -1027,7 +1030,7 @@ function StudioShell({ config, user, onSignedOut, launch }) {
       if (nextClips) setClips(nextClips.clips || []);
       setCapabilities({ faceless, ranking });
       const failed = results.slice(0, 3).find(result => result.status === 'rejected');
-      if (failed) setError(failed.reason.message);
+      if (failed && !entitlements) setError(failed.reason?.message || 'Failed to load account details.');
     } catch (err) {
       if (err.status === 401) onSignedOut();
       else setError(err.message);
@@ -1415,16 +1418,46 @@ export default function BetaApp() {
     };
   }, [pendingReview, loadSession]);
 
+  const [currentHash, setCurrentHash] = useState(window.location.hash);
+  useEffect(() => {
+    const onHashChange = () => setCurrentHash(window.location.hash);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
   if (!ready) return <LoadingScreen />;
   if (window.location.pathname === '/privacy') return <LegalPage config={config} page="privacy" />;
   if (window.location.pathname === '/terms') return <LegalPage config={config} page="terms" />;
-  if (window.location.hash.startsWith('#recovery?')) return <RecoveryScreen />;
+  if (currentHash.startsWith('#recovery?')) return <RecoveryScreen />;
   if (user && config?.approvalBetaEnabled) {
     if (user.betaStatus !== 'approved') return <ApplicationScreen onRefresh={loadSession} onSignOut={async () => { await api.logout(); setUser(null); }} />;
     if (user.role === 'admin' && adminOpen) return <AdminScreen onClose={() => setAdminOpen(false)} />;
   }
 
-  return user
-    ? <><StudioShell config={config} user={user} launch={launch} onSignedOut={() => setUser(null)} />{config?.approvalBetaEnabled && user.role === 'admin' && <button className="approval-entry" onClick={() => setAdminOpen(true)}>Administration</button>}</>
-    : <AuthPanel config={config} onSignedIn={loadSession} />;
+  if (user && currentHash !== '#landing') {
+    return (
+      <>
+        <StudioShell config={config} user={user} launch={launch} onSignedOut={() => setUser(null)} />
+        {config?.approvalBetaEnabled && user.role === 'admin' && (
+          <button className="approval-entry" onClick={() => setAdminOpen(true)}>Administration</button>
+        )}
+      </>
+    );
+  }
+
+  if (!user && (currentHash === '#login' || currentHash === '#auth')) {
+    return <AuthPanel config={config} onSignedIn={loadSession} />;
+  }
+
+  return (
+    <LandingPage
+      user={user}
+      config={config}
+      onSignedIn={loadSession}
+      onOpenStudio={() => {
+        window.location.hash = '';
+        setCurrentHash('');
+      }}
+    />
+  );
 }
