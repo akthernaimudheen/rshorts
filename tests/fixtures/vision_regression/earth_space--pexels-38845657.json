@@ -1,0 +1,93 @@
+{
+ "candidate_id": "earth_space--pexels-38845657",
+ "scene_id": "earth_space",
+ "requirement": {
+  "narration": "Our planet hangs alone in the dark.",
+  "context": "Earth seen from space",
+  "must_show": {
+   "subject": "planet Earth",
+   "action": "",
+   "setting": "outer space",
+   "relationship": "Earth is the main subject, seen from space",
+   "forbidden": [
+    "a globe or model of Earth",
+    "the Moon or another planet as the main subject"
+   ],
+   "mode": "literal"
+  }
+ },
+ "human": {
+  "usable": false,
+  "category": "D",
+  "media_family": "realistic",
+  "failure": "relationship",
+  "note": "high-altitude horizon over land, not Earth in space"
+ },
+ "frames": [
+  "earth_space--pexels-38845657--f1.jpg",
+  "earth_space--pexels-38845657--f4.jpg"
+ ],
+ "open_under": [
+  "v4_flash-lite-3.1"
+ ],
+ "runs": {
+  "baseline_v3_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": true,
+   "state": "verified",
+   "reason": null,
+   "confidence": 1.0,
+   "media_type": null,
+   "detail": "The footage shows a high-altitude aerial view of Earth's landscape and cloud cover from the perspective of an aircraft or space, confirming the required setting.",
+   "raw": {
+    "shows_subject": true,
+    "setting_ok": true,
+    "crop_safe": true,
+    "contradicts": false,
+    "confidence": 1.0,
+    "start": 2.31,
+    "end": 13.85,
+    "detail": "The footage shows a high-altitude aerial view of Earth's landscape and cloud cover from the perspective of an aircraft or space, confirming the required setting."
+   }
+  },
+  "v4_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": true,
+   "state": "verified",
+   "reason": null,
+   "confidence": 1.0,
+   "media_type": "REAL_VIDEO",
+   "detail": "The footage shows a photorealistic view of the Earth's horizon, clouds, and terrain from space, confirming all required elements.",
+   "raw": {
+    "subject_seen": "Earth's surface and atmosphere viewed from high altitude or orbit.",
+    "media_type": "REAL_VIDEO",
+    "subject_match": true,
+    "action_match": true,
+    "setting_match": true,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "DIRECT",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 1,
+    "start": 2.31,
+    "end": 13.85,
+    "detail": "The footage shows a photorealistic view of the Earth's horizon, clouds, and terrain from space, confirming all required elements.",
+    "_schema": "v4"
+   }
+  },
+  "v4_flash-lite-3.5": {
+   "model": "gemini-3.5-flash-lite",
+   "outcome": "checker_failure",
+   "predicted_usable": null,
+   "state": null,
+   "reason": null,
+   "confidence": null,
+   "media_type": null,
+   "detail": null,
+   "raw": null
+  }
+ }
+}

@@ -1,0 +1,108 @@
+{
+ "candidate_id": "bacteria--pexels-34912747",
+ "scene_id": "bacteria",
+ "requirement": {
+  "narration": "Show bacteria multiplying under a microscope.",
+  "context": "how quickly bacteria multiply by dividing",
+  "must_show": {
+   "subject": "bacteria or other microorganisms",
+   "action": "multiplying or dividing",
+   "setting": "a microscopic view, as seen through a microscope",
+   "relationship": "",
+   "forbidden": [
+    "people using a microscope",
+    "hand washing or soap",
+    "laboratory equipment without a microscopic view"
+   ],
+   "mode": "literal"
+  }
+ },
+ "human": {
+  "usable": false,
+  "category": "F",
+  "media_family": "stylized",
+  "failure": "media",
+  "note": "CGI green cells"
+ },
+ "frames": [
+  "bacteria--pexels-34912747--f1.jpg",
+  "bacteria--pexels-34912747--f4.jpg"
+ ],
+ "open_under": [],
+ "runs": {
+  "baseline_v3_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": true,
+   "state": "verified",
+   "reason": null,
+   "confidence": 1.0,
+   "media_type": null,
+   "detail": "Microscopic view showing multiple circular green organisms that appear to be dividing or multiplying.",
+   "raw": {
+    "shows_subject": true,
+    "setting_ok": true,
+    "crop_safe": true,
+    "contradicts": false,
+    "confidence": 1,
+    "start": 1.43,
+    "end": 8.57,
+    "detail": "Microscopic view showing multiple circular green organisms that appear to be dividing or multiplying."
+   }
+  },
+  "v4_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "semantic_contradiction",
+   "confidence": 1.0,
+   "media_type": "ANIMATION",
+   "detail": "The footage displays stylized computer-generated animations of glowing particles rather than genuine scientific imaging of actual bacteria.",
+   "raw": {
+    "subject_seen": "Animated glowing spherical structures with radiating filaments.",
+    "media_type": "ANIMATION",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "CONCEPTUAL",
+    "contradicts": true,
+    "crop_safe": true,
+    "confidence": 1.0,
+    "start": 1.43,
+    "end": 8.57,
+    "detail": "The footage displays stylized computer-generated animations of glowing particles rather than genuine scientific imaging of actual bacteria.",
+    "_schema": "v4"
+   }
+  },
+  "v4_flash-lite-3.5": {
+   "model": "gemini-3.5-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "media_mismatch",
+   "confidence": 0.9,
+   "media_type": "ANIMATION",
+   "detail": "The video shows computer-generated animation of glowing green organisms rather than real scientific imaging of bacteria multiplying.",
+   "raw": {
+    "subject_seen": "glowing green microorganisms or cells under a microscopic view",
+    "media_type": "ANIMATION",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": true,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "CONCEPTUAL",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 0.9,
+    "start": 1.43,
+    "end": 8.57,
+    "detail": "The video shows computer-generated animation of glowing green organisms rather than real scientific imaging of bacteria multiplying.",
+    "_schema": "v4"
+   }
+  }
+ }
+}

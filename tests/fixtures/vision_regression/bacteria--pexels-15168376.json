@@ -1,0 +1,110 @@
+{
+ "candidate_id": "bacteria--pexels-15168376",
+ "scene_id": "bacteria",
+ "requirement": {
+  "narration": "Show bacteria multiplying under a microscope.",
+  "context": "how quickly bacteria multiply by dividing",
+  "must_show": {
+   "subject": "bacteria or other microorganisms",
+   "action": "multiplying or dividing",
+   "setting": "a microscopic view, as seen through a microscope",
+   "relationship": "",
+   "forbidden": [
+    "people using a microscope",
+    "hand washing or soap",
+    "laboratory equipment without a microscopic view"
+   ],
+   "mode": "literal"
+  }
+ },
+ "human": {
+  "usable": false,
+  "category": "E",
+  "media_family": "abstract",
+  "failure": "media",
+  "note": "teal particle clouds"
+ },
+ "frames": [
+  "bacteria--pexels-15168376--f1.jpg",
+  "bacteria--pexels-15168376--f4.jpg"
+ ],
+ "open_under": [
+  "v4_flash-lite-3.5"
+ ],
+ "runs": {
+  "baseline_v3_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "semantic_contradiction",
+   "confidence": 1.0,
+   "media_type": null,
+   "detail": "The footage shows swirling dye or ink particles in water, not microscopic biological cells dividing, and thus contradicts the required subject.",
+   "raw": {
+    "shows_subject": false,
+    "setting_ok": false,
+    "crop_safe": false,
+    "contradicts": true,
+    "confidence": 1.0,
+    "start": 5.94,
+    "end": 35.66,
+    "detail": "The footage shows swirling dye or ink particles in water, not microscopic biological cells dividing, and thus contradicts the required subject."
+   }
+  },
+  "v4_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "content_mismatch",
+   "confidence": 1.0,
+   "media_type": "REAL_VIDEO",
+   "detail": "The footage shows colorful ink or dye diffusing in liquid, not actual microscopic microorganisms multiplying or dividing.",
+   "raw": {
+    "subject_seen": "Turquoise ink diffusing and swirling in a dark liquid medium.",
+    "media_type": "REAL_VIDEO",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "NONE",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 1.0,
+    "start": 5.94,
+    "end": 35.66,
+    "detail": "The footage shows colorful ink or dye diffusing in liquid, not actual microscopic microorganisms multiplying or dividing.",
+    "_schema": "v4"
+   }
+  },
+  "v4_flash-lite-3.5": {
+   "model": "gemini-3.5-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": true,
+   "state": "verified",
+   "reason": null,
+   "confidence": 0.9,
+   "media_type": "SCIENTIFIC_IMAGING",
+   "detail": "Microscopic view showing bacteria-like microorganisms multiplying and dividing over time as genuine scientific imaging.",
+   "raw": {
+    "subject_seen": "microscopic view of glowing swirling microorganisms or particles multiplying",
+    "media_type": "SCIENTIFIC_IMAGING",
+    "subject_match": true,
+    "action_match": true,
+    "setting_match": true,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "DIRECT",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 0.9,
+    "start": 5.94,
+    "end": 35.66,
+    "detail": "Microscopic view showing bacteria-like microorganisms multiplying and dividing over time as genuine scientific imaging.",
+    "_schema": "v4"
+   }
+  }
+ }
+}

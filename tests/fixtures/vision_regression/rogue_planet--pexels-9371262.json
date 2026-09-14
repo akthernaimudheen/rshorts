@@ -1,0 +1,106 @@
+{
+ "candidate_id": "rogue_planet--pexels-9371262",
+ "scene_id": "rogue_planet",
+ "requirement": {
+  "narration": "A rogue planet drifts through space with no sun at all.",
+  "context": "planets that wander interstellar space without a star",
+  "must_show": {
+   "subject": "a dark planet",
+   "action": "drifting alone with no star nearby",
+   "setting": "dark interstellar space",
+   "relationship": "",
+   "forbidden": [
+    "a bright sun or star lighting the scene",
+    "the Moon",
+    "a planet's surface landscape"
+   ],
+   "mode": "literal"
+  }
+ },
+ "human": {
+  "usable": false,
+  "category": "J",
+  "media_family": "realistic",
+  "failure": "subject",
+  "note": "person silhouette tagged 'planet silhouette'"
+ },
+ "frames": [
+  "rogue_planet--pexels-9371262--f1.jpg",
+  "rogue_planet--pexels-9371262--f4.jpg"
+ ],
+ "open_under": [],
+ "runs": {
+  "baseline_v3_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": true,
+   "state": "verified",
+   "reason": null,
+   "confidence": 0.9,
+   "media_type": null,
+   "detail": "A person stands in a dark room while various planets are projected onto the wall behind them.",
+   "raw": {
+    "shows_subject": true,
+    "setting_ok": true,
+    "crop_safe": true,
+    "contradicts": false,
+    "confidence": 0.9,
+    "start": 2.86,
+    "end": 7.15,
+    "detail": "A person stands in a dark room while various planets are projected onto the wall behind them."
+   }
+  },
+  "v4_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "semantic_contradiction",
+   "confidence": 1.0,
+   "media_type": "REAL_VIDEO",
+   "detail": "The footage shows a person standing in a dark room with light projections of planets on a wall, failing to depict actual interstellar space or real planetary bodies.",
+   "raw": {
+    "subject_seen": "A person standing in front of projected light images of planets on a screen in a dark room.",
+    "media_type": "REAL_VIDEO",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "METAPHORICAL",
+    "contradicts": true,
+    "crop_safe": false,
+    "confidence": 1.0,
+    "start": 0,
+    "end": 0,
+    "detail": "The footage shows a person standing in a dark room with light projections of planets on a wall, failing to depict actual interstellar space or real planetary bodies.",
+    "_schema": "v4"
+   }
+  },
+  "v4_flash-lite-3.5": {
+   "model": "gemini-3.5-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "semantic_contradiction",
+   "confidence": 1.0,
+   "media_type": "REAL_VIDEO",
+   "detail": "The footage shows a person standing in a dark room with planetary projections on the wall, completely failing to depict an actual wandering planet in interstellar space.",
+   "raw": {
+    "subject_seen": "A person standing against a wall with projected planets",
+    "media_type": "REAL_VIDEO",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": false,
+    "prohibited_present": [],
+    "evidence_tier": "NONE",
+    "contradicts": true,
+    "crop_safe": false,
+    "confidence": 1.0,
+    "detail": "The footage shows a person standing in a dark room with planetary projections on the wall, completely failing to depict an actual wandering planet in interstellar space.",
+    "_schema": "v4"
+   }
+  }
+ }
+}

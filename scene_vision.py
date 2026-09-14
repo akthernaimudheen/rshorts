@@ -54,8 +54,14 @@ from dataclasses import dataclass, asdict, field, replace
 log = logging.getLogger("scene_vision")
 
 # Bumped whenever the prompt or the verdict shape changes, because a cached
-# verdict from an older prompt answers a different question.
-PROMPT_VERSION = "3"
+# verdict from an older prompt answers a different question. Version 4 also
+# retires every verdict cached under 3, which is how two known false positives
+# (abstract particles and a 2D cartoon accepted as microscopy of bacteria)
+# would otherwise keep being served.
+PROMPT_VERSION = "4"
+# Marks an answer produced under the version-4 schema, so the strict judge only
+# ever runs on answers that were asked the version-4 questions.
+SCHEMA_V4 = "v4"
 
 # Pinned to a lite model rather than the "latest" alias. Classifying what is in
 # a frame does not need a frontier model; the alias routes to whatever is
@@ -80,8 +86,60 @@ LOW_CONFIDENCE = "low_confidence"          # the model is guessing
 PROVIDER_FAILURE = "provider_failure"      # no key, no frames, call failed
 BUDGET_EXHAUSTED = "budget_exhausted"      # inspection allowance spent
 SEMANTIC_CONTRADICTION = "semantic_contradiction"  # contradicts required physical/semantic state
+MEDIA_MISMATCH = "media_mismatch"          # right topic, wrong medium (cartoon for footage)
+PROHIBITED_SUBSTITUTE = "prohibited_substitute"  # one of the scene's excluded stand-ins
+ACTION_MISMATCH = "action_mismatch"        # subject there, required action/state is not
+RELATIONSHIP_MISMATCH = "relationship_mismatch"
+EVIDENCE_TOO_WEAK = "evidence_too_weak"    # only contextual/metaphorical where direct is required
 REASONS = (CONTENT_MISMATCH, SETTING_MISMATCH, UNSAFE_CROP, LOW_CONFIDENCE,
-           PROVIDER_FAILURE, BUDGET_EXHAUSTED, SEMANTIC_CONTRADICTION)
+           PROVIDER_FAILURE, BUDGET_EXHAUSTED, SEMANTIC_CONTRADICTION,
+           MEDIA_MISMATCH, PROHIBITED_SUBSTITUTE, ACTION_MISMATCH,
+           RELATIONSHIP_MISMATCH, EVIDENCE_TOO_WEAK)
+
+# --------------------------------------------------------------------------- #
+# what the frames are made of
+# --------------------------------------------------------------------------- #
+#
+# The checker used to be asked only whether the subject was "visible". A 2D
+# cartoon of petri dishes and a field of abstract purple particles both passed
+# that for "bacteria multiplying under a microscope" - each does contain
+# something bacteria-shaped. The medium is now a separate answer, and whether a
+# medium is acceptable is decided by the scene, not by the model.
+
+MEDIA_TYPES = ("REAL_VIDEO", "REAL_PHOTOGRAPHIC", "SCIENTIFIC_IMAGING",
+               "DOCUMENTARY_FOOTAGE", "ANIMATION", "CARTOON", "ILLUSTRATION",
+               "ABSTRACT", "MOTION_GRAPHICS", "SCREENSHOT_UI", "PROCEDURAL",
+               "UNKNOWN")
+_MEDIA_FAMILY = {
+    "REAL_VIDEO": "realistic", "REAL_PHOTOGRAPHIC": "realistic",
+    "SCIENTIFIC_IMAGING": "realistic", "DOCUMENTARY_FOOTAGE": "realistic",
+    "ANIMATION": "stylized", "CARTOON": "stylized", "ILLUSTRATION": "stylized",
+    "PROCEDURAL": "stylized",
+    "ABSTRACT": "abstract", "MOTION_GRAPHICS": "abstract",
+    "SCREENSHOT_UI": "ui",
+}
+EVIDENCE_TIERS = ("DIRECT", "CONTEXTUAL", "CONCEPTUAL", "METAPHORICAL", "NONE")
+
+# What a scene's medium requirement admits.
+MEDIA_REAL = "real"                # footage or genuine imaging of the thing
+MEDIA_EXPLANATORY = "explanatory"  # also visualisations, animation, diagrams
+MEDIA_ANY = "any"                  # anything that carries the meaning
+_ALLOWED_FAMILIES = {
+    MEDIA_REAL: {"realistic"},
+    MEDIA_EXPLANATORY: {"realistic", "stylized"},
+    MEDIA_ANY: {"realistic", "stylized", "abstract"},
+}
+_ALLOWED_TIERS = {
+    "": {"DIRECT"},
+    "literal": {"DIRECT"},
+    "conceptual": {"DIRECT", "CONTEXTUAL", "CONCEPTUAL"},
+    "metaphorical": {"DIRECT", "CONTEXTUAL", "CONCEPTUAL", "METAPHORICAL"},
+}
+
+
+def media_family(media_type) -> str:
+    """realistic / stylized / abstract / ui, or unknown."""
+    return _MEDIA_FAMILY.get(str(media_type or "").strip().upper(), "unknown")
 
 
 # --------------------------------------------------------------------------- #
@@ -170,6 +228,27 @@ class MustShow:
     # loosened - a conceptual shot still has to communicate THIS line - it is
     # being asked the right question.
     mode: str = ""
+    # Which visual media can stand for this line: "real", "explanatory" or
+    # "any". Empty means derived from `mode`: a literal line needs real
+    # footage or genuine imaging, a conceptual one may use a visualisation or
+    # animation, a metaphorical one anything that carries the meaning. Explicit
+    # so a future scene can ask for animation on purpose without loosening
+    # every literal scene.
+    media: str = ""
+
+    def media_requirement(self) -> str:
+        explicit = str(self.media or "").strip().lower()
+        if explicit in _ALLOWED_FAMILIES:
+            return explicit
+        mode = str(self.mode or "").strip().lower()
+        if mode == "conceptual":
+            return MEDIA_EXPLANATORY
+        if mode == "metaphorical":
+            return MEDIA_ANY
+        return MEDIA_REAL
+
+    def allowed_tiers(self) -> set:
+        return _ALLOWED_TIERS.get(str(self.mode or "").strip().lower(), {"DIRECT"})
 
     def is_empty(self) -> bool:
         return not any(part.strip() for part in
@@ -201,6 +280,16 @@ class MustShow:
                 "This shot stands in for the idea rather than depicting it. "
                 "Accept an image that clearly carries the meaning; reject one "
                 "that is only decorative or that suggests something else.")
+        media = self.media_requirement()
+        if media == MEDIA_REAL:
+            lines.append("Visual medium required: real camera footage or genuine "
+                         "scientific imaging of the thing itself (photorealistic space "
+                         "imagery counts). Animation, cartoons, illustrations, "
+                         "abstract or decorative graphics do not count.")
+        elif media == MEDIA_EXPLANATORY:
+            lines.append("Visual medium: real footage, or an explanatory "
+                         "visualisation or animation of this process. Abstract or "
+                         "decorative graphics do not count.")
         return "\n".join(lines)
 
     def identity(self) -> str:
@@ -213,7 +302,8 @@ class MustShow:
         return "|".join([self.subject, self.action, self.relationship,
                          self.setting,
                          ",".join(sorted(self.forbidden)),
-                         str(self.mode or "")]).lower()
+                         str(self.mode or ""),
+                         self.media_requirement()]).lower()
 
 
 @dataclass(frozen=True)
@@ -229,6 +319,13 @@ class Verdict:
     contradicts: bool = False       # footage contradicts physical/semantic requirement
     start: float = 0.0
     end: float = 0.0
+    # Version-4 evidence. Empty/default on verdicts from older answers.
+    media_type: str = ""            # one of MEDIA_TYPES
+    evidence_tier: str = ""         # one of EVIDENCE_TIERS
+    subject_seen: str = ""          # what the model says is actually visible
+    action_ok: bool = True
+    relationship_ok: bool = True
+    prohibited: tuple = ()          # excluded stand-ins found in the frames
     # Served from the content-addressed verdict cache rather than the model.
     # A caller counting provider spend has to tell the two apart: a warm cache
     # inspects just as many candidates for none of the cost, and conflating
@@ -344,63 +441,82 @@ def extract_frames(path: str, times: list, width: int = 512) -> list:
 # the question
 # --------------------------------------------------------------------------- #
 
-PROMPT = """You are checking whether a stock clip can illustrate one line of a
-short video. You are shown frames sampled from the clip, in order, each
-labelled with its time in seconds.
+PROMPT = """You are judging whether this visual can actually represent the
+requested scene in a factual short video - not whether it is merely related to
+the words in the requirement. You see frames sampled from one clip, in order,
+each labelled with its time in seconds.
 
-THE LINE REQUIRES:
+THE SCENE REQUIRES:
 {requirement}
 
-STORY CONTEXT - the clip has to belong in this, not merely match the words:
+STORY CONTEXT - the clip has to belong in this:
 {context}
 
-Answer only about what you can SEE. Judging by a caption or a filename is the
-mistake this check exists to prevent. Each field below is a SEPARATE
-judgement: do not let a strong yes on one carry another.
+Judge only what is visible. Titles, filenames and search words are not
+evidence. Describe first, then answer each field as a separate judgement.
 
-shows_subject   true only if the required subject and action are genuinely
-                visible. A related setting is not enough - a hospital corridor
-                does not show a doctor examining a patient.
-setting_ok      true only if the footage is in the required setting AND is not
-                one of the excluded substitutions. This is where plausible
-                wrong answers get caught: a busy airport concourse is a
-                genuine "crowded hallway" and belongs in no hospital story; a
-                dental surgery genuinely shows "analysing patient data" and is
-                not emergency care. If a setting is required and you cannot
-                confirm it from the frames, answer false.
-crop_safe       the video will be centre-cropped to a tall 9:16 frame. False
-                if an important subject sits near the left or right edge and
-                would be cut off.
-confidence      0 to 1 for what you actually saw. Be strict. Below 0.5 when
-                you are inferring rather than seeing. Do not report high
-                confidence merely because the frames are sharp.
-start, end      the seconds between which the required thing is visible, taken
-                from the frame labels. Give the widest range that stays true,
-                and leave the action room to complete.
-contradicts     true if the footage physically or semantically contradicts
-                the requirement or story context (e.g. showing liquid/beverage/drink
-                when solid/ice/freezing is required; showing terrestrial city
-                buildings/architecture when zero gravity/cosmic void/space is
-                required; showing sunny daylight when dark/night is required;
-                showing warm tropical/summer when subzero/freezing is required).
-                If contradicts is true, you MUST also set shows_subject to false.
-detail          one short sentence naming what you actually saw, including the
-                setting. If you answered false to anything, say which and why.
+subject_seen        what is actually in the frames, in a few words.
+media_type          the visual medium:
+  REAL_VIDEO          camera footage, or imagery indistinguishable from it
+                      (photorealistic Earth or space imagery counts)
+  REAL_PHOTOGRAPHIC   a real photograph
+  SCIENTIFIC_IMAGING  genuine microscope, telescope, satellite or medical imaging
+  DOCUMENTARY_FOOTAGE archival or documentary camera footage
+  ANIMATION           visibly computer-animated or 3D-rendered (idealised
+                      shapes, glowing CGI objects)
+  CARTOON             flat 2D cartoon or animated drawing
+  ILLUSTRATION        a drawing, diagram or infographic, or a photo of one
+  ABSTRACT            decorative particles, bokeh, textures or patterns that
+                      depict nothing specific
+  MOTION_GRAPHICS     text, titles, logos or designed graphic elements
+  SCREENSHOT_UI       software or website screens
+  PROCEDURAL          generated gradients or shapes
+  UNKNOWN             you cannot tell
+subject_match       the required subject ITSELF is visible - not something that
+                    resembles it, a model or drawing of it, or people and
+                    equipment associated with it.
+action_match        the required action or state is visibly happening. True if
+                    none is required.
+setting_match       the footage is in the required setting. False if you cannot
+                    confirm it. True if none is required.
+relationship_match  the required relationship is visible. True if none is required.
+prohibited_present  every "must NOT be" item that appears in the frames, copied
+                    from the list; empty if none.
+evidence_tier       DIRECT (shows the thing itself), CONTEXTUAL (its surroundings
+                    or effects), CONCEPTUAL (an explanatory visualisation),
+                    METAPHORICAL (a stand-in for the idea), NONE.
+contradicts         true if the footage contradicts the requirement or story
+                    (liquid for frozen, daylight for darkness, land for deep sea,
+                    a lit scene for no light).
+crop_safe           false if the important subject would be cut off by a centre
+                    crop to a tall 9:16 frame.
+confidence          0 to 1 for what you actually see; below 0.5 when inferring.
+start, end          seconds between which the requirement is visible, from the
+                    frame labels.
+detail              one sentence: what you saw, where, in what medium, and which
+                    check failed if any.
 """
 
 
 def _schema():
+    from typing import Literal
+
     from pydantic import BaseModel, Field
 
+    # Field order is deliberate: the model states what it sees and what medium
+    # it is before it is asked whether that matches.
     class SceneAnswer(BaseModel):
-        shows_subject: bool = Field(description="Subject and action visible?")
-        setting_ok: bool = Field(
-            default=True,
-            description="Right setting, and not an excluded substitute?")
-        crop_safe: bool = Field(default=True)
-        contradicts: bool = Field(
-            default=False,
-            description="True if footage contradicts physical/semantic requirement")
+        subject_seen: str = Field(description="What is actually visible.")
+        media_type: Literal[MEDIA_TYPES] = Field(description="Visual medium.")
+        subject_match: bool = Field(description="The required subject itself is visible.")
+        action_match: bool = Field(description="Required action/state visible (true if none).")
+        setting_match: bool = Field(description="Required setting confirmed (true if none).")
+        relationship_match: bool = Field(description="Required relationship visible (true if none).")
+        prohibited_present: list[str] = Field(default_factory=list,
+                                              description="Excluded items visible.")
+        evidence_tier: Literal[EVIDENCE_TIERS] = Field(description="Strength of evidence.")
+        contradicts: bool = Field(description="Contradicts the requirement or story.")
+        crop_safe: bool = Field(description="Survives a centre 9:16 crop.")
         confidence: float = Field(description="0 to 1, strict.")
         start: float = Field(default=0.0)
         end: float = Field(default=0.0)
@@ -428,7 +544,22 @@ def _ask(frames: list, requirement: str, context: str, api_key: str) -> dict:
             response_mime_type="application/json",
             response_schema=_schema(),
         ))
-    return json.loads(response.text) or {}
+    answer = json.loads(response.text) or {}
+    answer["_schema"] = SCHEMA_V4
+    return answer
+
+
+def inspect_frames(frames: list, must_show: MustShow, context: str, api_key: str,
+                   return_raw: bool = False):
+    """One uncached inspection of already-extracted frames.
+
+    The exact call and judge `verify` uses, exposed so the evaluation set can
+    measure production behaviour rather than a copy of it. Raises on provider
+    errors; `verify` is the entry point that turns those into UNINSPECTED.
+    """
+    raw = _ask(frames, must_show.describe(), context, api_key)
+    verdict = _judge(raw, frames, must_show)
+    return (verdict, raw) if return_raw else verdict
 
 
 # --------------------------------------------------------------------------- #
@@ -539,7 +670,7 @@ def verify(path: str, must_show: MustShow, cache_dir: str,
     if raw is None:
         return uninspected(PROVIDER_FAILURE, "no answer from the provider")
 
-    verdict = _judge(raw, frames)
+    verdict = _judge(raw, frames, must_show)
     _store(cache_dir, key, verdict)
     return verdict
 
@@ -559,7 +690,33 @@ def _is_transient(exc: Exception) -> bool:
                             "high demand", "overloaded"))
 
 
-def _judge(raw: dict, frames: list) -> Verdict:
+def _significant_words(text: str) -> set:
+    import re
+    stop = {"with", "from", "that", "this", "into", "onto", "over", "under",
+            "near", "their", "there", "without", "being", "other"}
+    return {w for w in re.findall(r"[a-z]+", str(text or "").lower())
+            if len(w) > 3 and w not in stop}
+
+
+def _matched_prohibited(listed, forbidden) -> tuple:
+    """Excluded items the model reported, kept only if they are the scene's own.
+
+    The model may paraphrase ("a scuba diver" for "scuba divers on a shallow
+    reef"), so a reported item counts when it shares a significant word with
+    a forbidden entry. Anything it lists that the scene never excluded is
+    ignored: only the server's requirement can make something prohibited.
+    """
+    found = []
+    for item in listed or []:
+        words = _significant_words(item)
+        for entry in forbidden or ():
+            if words & _significant_words(entry):
+                found.append(str(entry))
+                break
+    return tuple(dict.fromkeys(found))
+
+
+def _judge(raw: dict, frames: list, must_show: MustShow | None = None) -> Verdict:
     """Turn one model answer into a state and, on failure, the failed check.
 
     Model output is untrusted input, so everything is clamped into the frames
@@ -567,7 +724,12 @@ def _judge(raw: dict, frames: list) -> Verdict:
     than one fails, and runs from most fundamental to most incidental: it is
     more useful to be told the action is absent than that the crop is unsafe
     on footage that was wrong anyway.
+
+    Answers produced under the version-4 schema are judged by `_judge_v4`,
+    whose rules the server enforces whatever confidence the model reports.
     """
+    if must_show is not None and isinstance(raw, dict) and raw.get("_schema") == SCHEMA_V4:
+        return _judge_v4(raw, frames, must_show)
     first, last = frames[0][0], frames[-1][0]
 
     def number(name, fallback):
@@ -606,7 +768,86 @@ def _judge(raw: dict, frames: list) -> Verdict:
     return Verdict(state=VERIFIED, reason=None, **common)
 
 
+def _judge_v4(raw: dict, frames: list, must_show: MustShow) -> Verdict:
+    """Deterministic rules over a structured answer.
+
+    Each rule is a hard stop: a confidence of 1.0 cannot carry a clip past a
+    wrong medium, an excluded stand-in, or a missing subject, action or
+    setting. Missing answers count against the clip - a field the model did
+    not fill in is not evidence that the check passed.
+    """
+    first, last = frames[0][0], frames[-1][0]
+
+    def number(name, fallback):
+        try:
+            return float(raw.get(name, fallback))
+        except (TypeError, ValueError):
+            return fallback
+
+    def flag(name):
+        return raw.get(name) is True
+
+    start = min(max(number("start", first), 0.0), last)
+    end = min(max(number("end", last), start), last)
+    if end <= start:
+        start, end = first, last
+
+    media_type = str(raw.get("media_type") or "UNKNOWN").strip().upper()
+    if media_type not in MEDIA_TYPES:
+        media_type = "UNKNOWN"
+    tier = str(raw.get("evidence_tier") or "NONE").strip().upper()
+    if tier not in EVIDENCE_TIERS:
+        tier = "NONE"
+    subject_ok = flag("subject_match")
+    action_ok = flag("action_match") or not must_show.action.strip()
+    setting_ok = flag("setting_match") or not must_show.setting.strip()
+    relationship_ok = flag("relationship_match") or not must_show.relationship.strip()
+    prohibited = _matched_prohibited(raw.get("prohibited_present"), must_show.forbidden)
+    contradicts = flag("contradicts")
+    crop_safe = raw.get("crop_safe") is not False
+    confidence = min(max(number("confidence", 0.0), 0.0), 1.0)
+    detail = str(raw.get("detail") or "")[:300]
+
+    common = dict(detail=detail, confidence=confidence,
+                  shows_subject=subject_ok and action_ok, setting_ok=setting_ok,
+                  crop_safe=crop_safe, start=round(start, 3), end=round(end, 3),
+                  contradicts=contradicts, media_type=media_type,
+                  evidence_tier=tier, subject_seen=str(raw.get("subject_seen") or "")[:160],
+                  action_ok=action_ok, relationship_ok=relationship_ok,
+                  prohibited=prohibited)
+
+    def rejected(reason):
+        return Verdict(state=REJECTED, reason=reason, **common)
+
+    if contradicts:
+        return rejected(SEMANTIC_CONTRADICTION)
+    if prohibited:
+        return rejected(PROHIBITED_SUBSTITUTE)
+    if media_family(media_type) not in _ALLOWED_FAMILIES[must_show.media_requirement()]:
+        return rejected(MEDIA_MISMATCH)
+    if not subject_ok:
+        return rejected(CONTENT_MISMATCH)
+    if not action_ok:
+        return rejected(ACTION_MISMATCH)
+    if not setting_ok:
+        return rejected(SETTING_MISMATCH)
+    if not relationship_ok:
+        return rejected(RELATIONSHIP_MISMATCH)
+    if tier not in must_show.allowed_tiers():
+        return rejected(EVIDENCE_TOO_WEAK)
+    if not crop_safe:
+        return rejected(UNSAFE_CROP)
+    if confidence < min_confidence():
+        return rejected(LOW_CONFIDENCE)
+    return Verdict(state=VERIFIED, reason=None, **common)
+
+
 _LABELS = {
+    MEDIA_MISMATCH: "wrong visual medium for this scene (e.g. cartoon or abstract graphics for real footage)",
+    PROHIBITED_SUBSTITUTE: "shows one of the scene's excluded substitutes",
+    ACTION_MISMATCH: "the required action or state is not visible",
+    RELATIONSHIP_MISMATCH: "the required relationship is not visible",
+    EVIDENCE_TOO_WEAK: "only indirect evidence where the scene needs the thing itself",
     SEMANTIC_CONTRADICTION: "footage contradicts the physical/semantic requirement",
     CONTENT_MISMATCH: "does not show the required subject or action",
     SETTING_MISMATCH: "wrong setting for this story",

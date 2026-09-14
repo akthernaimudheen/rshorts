@@ -1,0 +1,108 @@
+{
+ "candidate_id": "bacteria--pexels-34914562",
+ "scene_id": "bacteria",
+ "requirement": {
+  "narration": "Show bacteria multiplying under a microscope.",
+  "context": "how quickly bacteria multiply by dividing",
+  "must_show": {
+   "subject": "bacteria or other microorganisms",
+   "action": "multiplying or dividing",
+   "setting": "a microscopic view, as seen through a microscope",
+   "relationship": "",
+   "forbidden": [
+    "people using a microscope",
+    "hand washing or soap",
+    "laboratory equipment without a microscopic view"
+   ],
+   "mode": "literal"
+  }
+ },
+ "human": {
+  "usable": false,
+  "category": "F",
+  "media_family": "stylized",
+  "failure": "media",
+  "note": "CGI glowing cells with filaments, not microscopy"
+ },
+ "frames": [
+  "bacteria--pexels-34914562--f1.jpg",
+  "bacteria--pexels-34914562--f4.jpg"
+ ],
+ "open_under": [],
+ "runs": {
+  "baseline_v3_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": true,
+   "state": "verified",
+   "reason": null,
+   "confidence": 0.9,
+   "media_type": null,
+   "detail": "Animated microscopic view showing numerous glowing circular organisms replicating and dividing.",
+   "raw": {
+    "shows_subject": true,
+    "setting_ok": true,
+    "crop_safe": true,
+    "contradicts": false,
+    "confidence": 0.9,
+    "start": 1.43,
+    "end": 8.57,
+    "detail": "Animated microscopic view showing numerous glowing circular organisms replicating and dividing."
+   }
+  },
+  "v4_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "semantic_contradiction",
+   "confidence": 1.0,
+   "media_type": "ANIMATION",
+   "detail": "The footage displays stylized, computer-animated particles rather than actual bacteria or genuine microscopic imaging.",
+   "raw": {
+    "subject_seen": "Animated glowing spherical particles with trailing tendrils drifting in a dark void.",
+    "media_type": "ANIMATION",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "CONCEPTUAL",
+    "contradicts": true,
+    "crop_safe": true,
+    "confidence": 1.0,
+    "start": 1.43,
+    "end": 8.57,
+    "detail": "The footage displays stylized, computer-animated particles rather than actual bacteria or genuine microscopic imaging.",
+    "_schema": "v4"
+   }
+  },
+  "v4_flash-lite-3.5": {
+   "model": "gemini-3.5-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "semantic_contradiction",
+   "confidence": 1.0,
+   "media_type": "ANIMATION",
+   "detail": "The clip shows CGI computer-animated glowing particles resembling microorganisms rather than genuine scientific imaging or real video footage required for the scene.",
+   "raw": {
+    "subject_seen": "Glowing red and purple animated microscopic cell-like structures multiplying on a dark background",
+    "media_type": "ANIMATION",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "CONCEPTUAL",
+    "contradicts": true,
+    "crop_safe": true,
+    "confidence": 1,
+    "start": 0,
+    "end": 9,
+    "detail": "The clip shows CGI computer-animated glowing particles resembling microorganisms rather than genuine scientific imaging or real video footage required for the scene.",
+    "_schema": "v4"
+   }
+  }
+ }
+}

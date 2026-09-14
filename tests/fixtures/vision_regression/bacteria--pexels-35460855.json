@@ -1,0 +1,108 @@
+{
+ "candidate_id": "bacteria--pexels-35460855",
+ "scene_id": "bacteria",
+ "requirement": {
+  "narration": "Show bacteria multiplying under a microscope.",
+  "context": "how quickly bacteria multiply by dividing",
+  "must_show": {
+   "subject": "bacteria or other microorganisms",
+   "action": "multiplying or dividing",
+   "setting": "a microscopic view, as seen through a microscope",
+   "relationship": "",
+   "forbidden": [
+    "people using a microscope",
+    "hand washing or soap",
+    "laboratory equipment without a microscopic view"
+   ],
+   "mode": "literal"
+  }
+ },
+ "human": {
+  "usable": false,
+  "category": "E",
+  "media_family": "abstract",
+  "failure": "media",
+  "note": "blue-purple bokeh spheres - same style verified by production checker"
+ },
+ "frames": [
+  "bacteria--pexels-35460855--f1.jpg",
+  "bacteria--pexels-35460855--f4.jpg"
+ ],
+ "open_under": [],
+ "runs": {
+  "baseline_v3_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "content_mismatch",
+   "confidence": 0.3,
+   "media_type": null,
+   "detail": "The footage shows abstract bokeh light particles that do not resemble biological cells and show no discernible division or multiplication action.",
+   "raw": {
+    "shows_subject": false,
+    "setting_ok": true,
+    "crop_safe": true,
+    "contradicts": false,
+    "confidence": 0.3,
+    "start": 1.43,
+    "end": 8.6,
+    "detail": "The footage shows abstract bokeh light particles that do not resemble biological cells and show no discernible division or multiplication action."
+   }
+  },
+  "v4_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "media_mismatch",
+   "confidence": 1.0,
+   "media_type": "ANIMATION",
+   "detail": "The footage displays CGI-rendered glowing circles rather than actual biological bacteria, failing to satisfy the requirement for real scientific imaging.",
+   "raw": {
+    "subject_seen": "Animated glowing blue circular particles.",
+    "media_type": "ANIMATION",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": false,
+    "prohibited_present": [],
+    "evidence_tier": "CONCEPTUAL",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 1.0,
+    "start": 1.43,
+    "end": 8.6,
+    "detail": "The footage displays CGI-rendered glowing circles rather than actual biological bacteria, failing to satisfy the requirement for real scientific imaging.",
+    "_schema": "v4"
+   }
+  },
+  "v4_flash-lite-3.5": {
+   "model": "gemini-3.5-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "media_mismatch",
+   "confidence": 1.0,
+   "media_type": "ANIMATION",
+   "detail": "The clip shows computer-generated glowing blue bokeh particles rather than real microorganisms or genuine scientific imaging.",
+   "raw": {
+    "subject_seen": "CGI animation of glowing abstract blue circles resembling bacteria",
+    "media_type": "ANIMATION",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "CONCEPTUAL",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 1.0,
+    "start": 0.0,
+    "end": 9.0,
+    "detail": "The clip shows computer-generated glowing blue bokeh particles rather than real microorganisms or genuine scientific imaging.",
+    "_schema": "v4"
+   }
+  }
+ }
+}

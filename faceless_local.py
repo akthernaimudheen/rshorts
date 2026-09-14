@@ -1239,15 +1239,30 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
         default_must_show = _requirement(beat)
         must_shows_map = None
 
-        def _inspect(path, provenance, _need=default_must_show, _dur=dur):
-            return scene_vision.verify(path, _need, STOCK_CACHE,
-                                       duration=_dur, log_fn=log,
-                                       context=context)
+        def _inspect(path, provenance, _need=default_must_show, _dur=dur, _job=budget):
+            # The job ceiling applies to this path too. It used to call the
+            # checker directly, bounded only per beat, so a render here could
+            # dispatch past JOB_MAX_VISION_CALLS.
+            if _job is not None and not _job.claim_vision_call():
+                return scene_vision.uninspected(
+                    scene_vision.BUDGET_EXHAUSTED,
+                    f"the job vision budget was spent ({_job.vision_calls} calls)")
+            started = time.monotonic()
+            verdict = scene_vision.verify(path, _need, STOCK_CACHE,
+                                          duration=_dur, log_fn=log,
+                                          context=context)
+            if _job is not None:
+                cached = bool(verdict is not None and verdict.cached)
+                _job.release_vision_call(
+                    cached=cached, seconds=0.0 if cached else time.monotonic() - started)
+            return verdict
 
-        budget = scene_vision.max_candidates() if scene_vision.enabled() else 0
+        # Per-beat candidate cap. Named apart from `budget`, the job-level
+        # JobBudget, which this assignment used to overwrite with an integer.
+        per_beat = scene_vision.max_candidates() if scene_vision.enabled() else 0
         found = stock_media.fetch(
             beat.visual_queries(), dur, STOCK_CACHE, log=log, exclude=used,
-            inspect=_inspect if budget else None, inspect_budget=budget,
+            inspect=_inspect if per_beat else None, inspect_budget=per_beat,
             shot_index=i, must_show=default_must_show)
         if found:
             path, credit, source = found

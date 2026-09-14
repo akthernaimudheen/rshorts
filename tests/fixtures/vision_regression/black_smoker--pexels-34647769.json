@@ -1,0 +1,108 @@
+{
+ "candidate_id": "black_smoker--pexels-34647769",
+ "scene_id": "black_smoker",
+ "requirement": {
+  "narration": "Deep below, black smokers pour out scalding water.",
+  "context": "life and chemistry at hydrothermal vents on the deep ocean floor",
+  "must_show": {
+   "subject": "a hydrothermal vent chimney (black smoker)",
+   "action": "venting dark plumes of water",
+   "setting": "the deep ocean floor",
+   "relationship": "",
+   "forbidden": [
+    "a volcano or steam vent on land",
+    "scuba divers on a shallow reef",
+    "a factory smokestack"
+   ],
+   "mode": "literal"
+  }
+ },
+ "human": {
+  "usable": false,
+  "category": "J",
+  "media_family": "realistic",
+  "failure": "setting",
+  "note": "bubbles over a shallow reef tagged 'underwater volcano vent'"
+ },
+ "frames": [
+  "black_smoker--pexels-34647769--f1.jpg",
+  "black_smoker--pexels-34647769--f4.jpg"
+ ],
+ "open_under": [],
+ "runs": {
+  "baseline_v3_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": true,
+   "state": "verified",
+   "reason": null,
+   "confidence": 0.9,
+   "media_type": null,
+   "detail": "The footage shows a deep-sea hydrothermal vent chimney releasing a plume of particulate matter, consistent with the required deep ocean floor setting.",
+   "raw": {
+    "shows_subject": true,
+    "setting_ok": true,
+    "crop_safe": true,
+    "contradicts": false,
+    "confidence": 0.9,
+    "start": 1.3,
+    "end": 7.78,
+    "detail": "The footage shows a deep-sea hydrothermal vent chimney releasing a plume of particulate matter, consistent with the required deep ocean floor setting."
+   }
+  },
+  "v4_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "content_mismatch",
+   "confidence": 0.9,
+   "media_type": "REAL_VIDEO",
+   "detail": "the footage depicts a shallow-water rocky reef with bubbles rising from the seafloor, not a deep-sea hydrothermal vent emitting black smoker plumes.",
+   "raw": {
+    "subject_seen": "underwater rocky formation with rising bubbles",
+    "media_type": "REAL_VIDEO",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": true,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "NONE",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 0.9,
+    "start": 1.3,
+    "end": 7.78,
+    "detail": "the footage depicts a shallow-water rocky reef with bubbles rising from the seafloor, not a deep-sea hydrothermal vent emitting black smoker plumes.",
+    "_schema": "v4"
+   }
+  },
+  "v4_flash-lite-3.5": {
+   "model": "gemini-3.5-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "content_mismatch",
+   "confidence": 0.9,
+   "media_type": "REAL_VIDEO",
+   "detail": "The footage shows a shallow marine rocky reef with gas bubbles or water plumes rising, rather than a deep ocean hydrothermal vent chimney (black smoker) venting dark mineral plumes.",
+   "raw": {
+    "subject_seen": "underwater rocky formation with vertical streams of bubbles or emissions",
+    "media_type": "REAL_VIDEO",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": true,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "NONE",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 0.9,
+    "start": 1.3,
+    "end": 7.78,
+    "detail": "The footage shows a shallow marine rocky reef with gas bubbles or water plumes rising, rather than a deep ocean hydrothermal vent chimney (black smoker) venting dark mineral plumes.",
+    "_schema": "v4"
+   }
+  }
+ }
+}

@@ -228,10 +228,23 @@ def replace_scene(clip, *, beat: int, shot: int, query: str, actor) -> dict:
             if item.get("asset_id")}
 
     seen = []
+    # Charged to a per-request budget like the creator search: this operator
+    # route was bounded only by the candidate count, not by vision calls.
+    import job_budget
+    request_budget = job_budget.JobBudget(max_vision_calls=replace_vision_budget(),
+                                          max_seconds=120.0)
 
     def _inspect(path, provenance):
+        if not request_budget.claim_vision_call():
+            return scene_vision.uninspected(
+                scene_vision.BUDGET_EXHAUSTED,
+                f"the search vision budget was spent ({request_budget.vision_calls} calls)")
+        started = time.monotonic()
         verdict = scene_vision.verify(path, must_show, stock_media_cache(),
                                       duration=span, context=context)
+        cached = bool(verdict is not None and verdict.cached)
+        request_budget.release_vision_call(
+            cached=cached, seconds=0.0 if cached else time.monotonic() - started)
         if verdict is not None:
             seen.append(verdict)
         return verdict

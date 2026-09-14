@@ -1,0 +1,106 @@
+{
+ "candidate_id": "bacteria--pexels-5839081",
+ "scene_id": "bacteria",
+ "requirement": {
+  "narration": "Show bacteria multiplying under a microscope.",
+  "context": "how quickly bacteria multiply by dividing",
+  "must_show": {
+   "subject": "bacteria or other microorganisms",
+   "action": "multiplying or dividing",
+   "setting": "a microscopic view, as seen through a microscope",
+   "relationship": "",
+   "forbidden": [
+    "people using a microscope",
+    "hand washing or soap",
+    "laboratory equipment without a microscopic view"
+   ],
+   "mode": "literal"
+  }
+ },
+ "human": {
+  "usable": false,
+  "category": "G",
+  "media_family": "stylized",
+  "failure": "media",
+  "note": "flat cartoon petri dishes - same style verified by production checker"
+ },
+ "frames": [
+  "bacteria--pexels-5839081--f1.jpg",
+  "bacteria--pexels-5839081--f4.jpg"
+ ],
+ "open_under": [],
+ "runs": {
+  "baseline_v3_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "content_mismatch",
+   "confidence": 0.3,
+   "media_type": null,
+   "detail": "The footage shows static diagrams of microorganisms rather than a microscopic view of actual bacteria multiplying or dividing.",
+   "raw": {
+    "shows_subject": false,
+    "setting_ok": true,
+    "crop_safe": true,
+    "contradicts": false,
+    "confidence": 0.3,
+    "start": 1.33,
+    "end": 7.95,
+    "detail": "The footage shows static diagrams of microorganisms rather than a microscopic view of actual bacteria multiplying or dividing."
+   }
+  },
+  "v4_flash-lite-3.1": {
+   "model": "gemini-3.1-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "media_mismatch",
+   "confidence": 1.0,
+   "media_type": "ANIMATION",
+   "detail": "The footage features stylized, 2D animations of bacteria rather than genuine scientific imaging or real-world footage, failing the medium requirement.",
+   "raw": {
+    "subject_seen": "Animated illustrations of bacteria inside circles.",
+    "media_type": "ANIMATION",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": false,
+    "prohibited_present": [],
+    "evidence_tier": "CONCEPTUAL",
+    "contradicts": false,
+    "crop_safe": false,
+    "confidence": 1,
+    "start": 1.33,
+    "end": 7.95,
+    "detail": "The footage features stylized, 2D animations of bacteria rather than genuine scientific imaging or real-world footage, failing the medium requirement.",
+    "_schema": "v4"
+   }
+  },
+  "v4_flash-lite-3.5": {
+   "model": "gemini-3.5-flash-lite",
+   "outcome": "judged",
+   "predicted_usable": false,
+   "state": "rejected",
+   "reason": "media_mismatch",
+   "confidence": 1.0,
+   "media_type": "ILLUSTRATION",
+   "detail": "The frames show a 2D illustration of microorganisms, failing the requirement for real camera footage or genuine scientific imaging.",
+   "raw": {
+    "subject_seen": "illustrated microorganisms inside circles on yellow background",
+    "media_type": "ILLUSTRATION",
+    "subject_match": false,
+    "action_match": false,
+    "setting_match": false,
+    "relationship_match": true,
+    "prohibited_present": [],
+    "evidence_tier": "CONCEPTUAL",
+    "contradicts": false,
+    "crop_safe": true,
+    "confidence": 1.0,
+    "detail": "The frames show a 2D illustration of microorganisms, failing the requirement for real camera footage or genuine scientific imaging.",
+    "_schema": "v4"
+   }
+  }
+ }
+}
