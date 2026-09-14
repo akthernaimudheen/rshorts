@@ -40,6 +40,161 @@ _REJECT_LICENSE_MARKERS = (
 )
 _WATERMARK_MARKERS = ("watermark", "watermarked", "sample image", "preview only")
 
+# Candidate States
+STATE_UNSEEN = "unseen"
+STATE_CANDIDATE = "candidate"
+STATE_FILTERED = "filtered"
+STATE_VISION_PENDING = "vision_pending"
+STATE_VISION_REJECTED = "vision_rejected"
+STATE_VISION_VERIFIED = "vision_verified"
+STATE_SELECTED = "selected"
+STATE_FALLBACK_UNVERIFIED = "fallback_unverified"
+STATE_NO_MATCH = "no_match"
+
+CANDIDATE_STATES = (
+    STATE_UNSEEN, STATE_CANDIDATE, STATE_FILTERED,
+    STATE_VISION_PENDING, STATE_VISION_REJECTED,
+    STATE_VISION_VERIFIED, STATE_SELECTED, STATE_FALLBACK_UNVERIFIED,
+    STATE_NO_MATCH
+)
+
+STYLE_REJECT_TERMS = re.compile(
+    r'\b(cartoon|animation|animated|illustration|drawing|vector|infographic|motion graphic|3d render|cgi|render|blender|anime|sketch)\b',
+    re.I
+)
+
+
+def is_animation_or_cartoon(asset: Asset) -> bool:
+    """Check if asset is an animation, cartoon, vector, or 3D render from provider metadata."""
+    haystack = f"{asset.title} {asset.source_url} {asset.author}".lower()
+    return bool(STYLE_REJECT_TERMS.search(haystack))
+
+def detect_semantic_contradiction(asset: Asset, query: str, must_show=None, narration: str = "") -> tuple[bool, str]:
+    """Detect if an asset's metadata directly contradicts the query, narration, or MustShow requirements.
+
+    Returns:
+        (is_contradiction, reason_description)
+    """
+    haystack = " ".join(filter(None, (asset.title, asset.source_url, getattr(asset, "tags", "") or ""))).lower()
+    asset_words = set(re.findall(r"[a-z0-9]+", haystack))
+
+    req_parts = [query.lower(), narration.lower()]
+    forbidden = []
+    if must_show is not None:
+        req_parts.extend([
+            getattr(must_show, "subject", "").lower(),
+            getattr(must_show, "action", "").lower(),
+            getattr(must_show, "setting", "").lower(),
+        ])
+        forbidden = list(getattr(must_show, "forbidden", []) or [])
+    req_text = " ".join(req_parts)
+    req_words = set(re.findall(r"[a-z0-9]+", req_text))
+
+    # 1. Check explicit forbidden terms from MustShow
+    for f in forbidden:
+        f_clean = f.strip().lower()
+        if not f_clean:
+            continue
+        if f_clean in haystack or any(w in asset_words for w in f_clean.split()):
+            return True, f"contains forbidden term: '{f_clean}'"
+
+    # 2. Canonical Semantic Contradiction Pairs
+    # Pair: Solid / Frozen / Ice vs Liquid / Beverage / Drink
+    solid_cues = {"solid", "freeze", "freezing", "frozen", "ice", "icy", "nitrogen", "subzero", "glacier", "frost", "blizzard"}
+    liquid_cues = {"liquid", "pouring", "drink", "cup", "glass", "cocktail", "beverage", "juice", "coffee", "tea", "beer", "wine", "mug", "waterfall", "splash", "fountain"}
+    if (req_words & solid_cues or "liquid air" in req_text) and not (req_words & {"drink", "beverage", "cocktail"}):
+        if asset_words & {"drink", "cup", "glass", "cocktail", "beverage", "juice", "coffee", "tea", "beer", "wine", "mug", "cocktails"}:
+            return True, "liquid beverage contradicts solid/frozen atmospheric requirement"
+        if ("pouring" in asset_words or "liquid" in asset_words) and not (asset_words & {"nitrogen", "ice", "frost", "cold", "frozen"}):
+            return True, "liquid pouring contradicts solid/frozen nitrogen requirement"
+        if "dripping" in asset_words and "liquid" in asset_words and not (asset_words & {"ice", "icicle", "melt", "freeze"}):
+            return True, "liquid dripping contradicts solid requirement"
+
+    # Pair: Space / Cosmic Void / Zero-Gravity vs Terrestrial Architecture / City
+    space_cues = {"gravity", "void", "space", "cosmic", "orbit", "celestial", "planet", "universe"}
+    is_space_theme = (
+        ("without gravity" in req_text or "zero gravity" in req_text or "deep space" in req_text or "cosmic void" in req_text or "rogue planet" in req_text or "planet earth" in req_text)
+        and not any(w in req_words for w in ("city", "building", "architecture", "skyline", "urban", "street", "highway"))
+    )
+    city_cues = {"city", "skyline", "building", "buildings", "architecture", "street", "traffic", "highway", "skyscraper", "downtown", "pedestrian", "cars", "sidewalk", "urban", "monument", "tower"}
+    if is_space_theme and (asset_words & city_cues):
+        return True, "terrestrial city/architecture contradicts zero-gravity space requirement"
+
+    # Pair: Freezing / Subzero vs Warm / Tropical / Summer
+    freezing_cues = {"freezing", "subzero", "polar", "blizzard", "100"}
+    warm_cues = {"tropical", "beach", "summer", "sunbathing", "bikini", "palm", "resort", "sunshine", "hot"}
+    if (req_words & freezing_cues or "minus 100" in req_text) and (asset_words & warm_cues):
+        return True, "warm tropical imagery contradicts subzero freezing requirement"
+    if ("frozen ground" in req_text or "freezing" in req_text) and ("green grass" in haystack or "grass" in asset_words):
+        return True, "green grass contradicts frozen ground requirement"
+
+    # Pair: Night / Darkness / Void vs Bright Daylight / Sunny
+    dark_cues = {"nighttime", "blackout", "pitch"}
+    bright_cues = {"sunny", "daylight", "sunlight", "noon"}
+    if (req_words & dark_cues or "permanent night" in req_text or "pitch black" in req_text) and (asset_words & bright_cues):
+        return True, "bright daylight contradicts permanent night/blackout requirement"
+
+    # Pair: Floating / Weightless vs Grounded / Walking / Road
+    if ("float" in req_text or "floating" in req_words or "weightless" in req_words) and ("walking" in asset_words or "pavement" in asset_words or "sidewalk" in asset_words):
+        return True, "grounded walking contradicts floating/weightless requirement"
+
+    # Pair: Barren / Empty Void vs Crowded / Traffic / Party
+    if ("barren" in req_words or "deserted" in req_words or "empty" in req_words) and (asset_words & {"crowd", "crowded", "party", "festival", "traffic"}):
+        return True, "crowded scene contradicts empty/barren requirement"
+
+    # Pair: Office data entry vs abstract computer error
+    if ("spreadsheet" in req_words or "data entry" in req_text or "entering data" in req_text) and (asset_words & {"glitch", "error", "abstract", "crash"}):
+        return True, "abstract glitch/error contradicts office data entry requirement"
+
+    return False, ""
+
+
+
+def build_recovery_ladder(primary_query: str, must_show=None) -> list[str]:
+    """Construct a bounded fallback ladder moving from:
+    1. specific direct (primary query)
+    2. direct action (subject + action)
+    3. broader direct (action + setting)
+    4. contextual (subject + setting)
+    5. setting core
+    """
+    ladder = []
+    seen = set()
+
+    def add(q):
+        clean = " ".join((q or "").split())[:100]
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            ladder.append(clean)
+
+    add(primary_query)
+    if must_show:
+        subj = (getattr(must_show, "subject", "") or "").strip()
+        act = (getattr(must_show, "action", "") or "").strip()
+        sett = (getattr(must_show, "setting", "") or "").strip()
+        if subj and act:
+            add(f"{subj} {act}")
+        if act and sett:
+            add(f"{act} {sett}")
+        if subj and sett:
+            add(f"{subj} {sett}")
+        if sett:
+            add(sett)
+    return ladder[:5]
+
+
+def _is_timeout(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return True
+        if "timed out" in str(reason).lower():
+            return True
+    return False
+
+
 
 def enabled(name: str, default: bool = False) -> bool:
     value = os.environ.get(f"STOCK_{name.upper()}_ENABLED")
@@ -72,6 +227,7 @@ class Asset:
     preview_url: str = ""
     preview_width: int = 0
     preview_height: int = 0
+    tags: str = ""
 
     def provenance(self, query: str) -> dict:
         data = {
@@ -227,35 +383,91 @@ def _duration_fit(asset: Asset, required_seconds: float) -> int:
     return 1                          # usable, but we see only the opening
 
 
-def relevance_score(asset: Asset, query: str, required_seconds: float) -> tuple:
+def classify_failure(diag: dict, rejected_count: int, total_raw: int, total_unique: int, budget_exhausted: bool) -> str:
+    """Categorizes unverified / fallback shots into exactly one mutually exclusive failure class:
+    - PROVIDER_FAILURE: Provider timed out or returned API errors while no candidates could be retrieved.
+    - QUERY_FAILURE: Queries produced 0 raw candidate results across all providers.
+    - FILTER_FAILURE: Candidates were retrieved, but 100% were disqualified by cheap pre-vision filters.
+    - BUDGET_EXHAUSTION: Gemini Vision reached the per-shot (5) or per-job (60) budget ceiling.
+    - VISION_REJECTION: Candidate(s) reached Gemini Vision, but all were rejected as unusable/contradictory.
+    - CANDIDATE_POOL_SHORTAGE: Valid candidates existed, but fewer than 8 unique viable candidates were available.
+    - TRUE_STOCK_SCARCITY: No suitable footage exists across all queries, providers, and rungs.
+    """
+    if diag.get("provider_timeouts") and total_raw == 0:
+        return "PROVIDER_FAILURE"
+    if total_raw == 0:
+        return "QUERY_FAILURE"
+    if diag.get("cheap_filtered", 0) >= total_raw and total_unique == 0:
+        return "FILTER_FAILURE"
+    if budget_exhausted:
+        return "BUDGET_EXHAUSTION"
+    if rejected_count > 0:
+        return "VISION_REJECTION"
+    if total_unique < 8:
+        return "CANDIDATE_POOL_SHORTAGE"
+    return "TRUE_STOCK_SCARCITY"
+
+
+def relevance_score(asset: Asset, query: str, required_seconds: float, evidence_type: str = "DIRECT",
+                    must_show=None, narration: str = "") -> tuple:
     """Rank candidates for one beat. Sorted descending, so bigger is better.
 
-    Word matches are scored as a FRACTION of the query rather than a count.
-    Counting rewarded long queries for incidental overlap: "aerial view of a
-    mountain lake" matching two words scored the same as "ocean waves"
-    matching both of its own, even though the second is an exact hit.
+    Priority hierarchy:
+    1. Contradiction absence (evidence_tier == -100 if contradictory)
+    2. Evidence tier (DIRECT: 4, CONTEXTUAL: 3, CONCEPTUAL: 2, METAPHORICAL: 1)
+    3. Media type (video beats image)
+    4. Semantic relevance (MustShow subject/action overlap + Query token overlap)
+    5. Orientation (portrait 9:16)
+    6. Duration fit
+    7. Resolution (pixels)
     """
-    words = {w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2}
+    stopwords = {"a", "an", "the", "in", "on", "at", "of", "and", "or", "with", "that", "this", "is", "are", "be", "to", "from", "by"}
+    words = {w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2 and w not in stopwords}
     haystack = " ".join(filter(None, (
         asset.title, asset.source_url, getattr(asset, "tags", "") or "")))
     text = haystack.lower()
     matched = sum(word in text for word in words)
-    # Bucketed so near-identical relevance does not outweigh orientation.
-    coverage = round(matched / len(words), 1) if words else 0.0
+    query_coverage = round(matched / len(words), 1) if words else 0.0
+
+    must_show_coverage = 0.0
+    if must_show is not None:
+        ms_text = f"{getattr(must_show, 'subject', '')} {getattr(must_show, 'action', '')} {getattr(must_show, 'setting', '')}".lower()
+        ms_words = {w for w in re.findall(r"[a-z0-9]+", ms_text) if len(w) > 2 and w not in stopwords}
+        if ms_words:
+            ms_matched = sum(w in text for w in ms_words)
+            must_show_coverage = round(ms_matched / len(ms_words), 1)
+
+    semantic_coverage = round(0.6 * must_show_coverage + 0.4 * query_coverage, 1) if must_show is not None else query_coverage
+
     portrait = asset.height > asset.width > 0
     pixels = min(asset.width * asset.height, 8_000_000)
-    return (asset.media_type == "video", coverage, portrait,
+    evidence_tier = {"DIRECT": 4, "CONTEXTUAL": 3, "CONCEPTUAL": 2, "METAPHORICAL": 1}.get(str(evidence_type).upper(), 0)
+    is_contra, _ = detect_semantic_contradiction(asset, query, must_show=must_show, narration=narration)
+    if is_contra:
+        evidence_tier = -100
+    return (evidence_tier, asset.media_type == "video", semantic_coverage, portrait,
             _duration_fit(asset, required_seconds), pixels)
 
 
-def _json(url: str, headers: dict | None = None) -> dict:
+def _json(url: str, headers: dict | None = None, retries: int = 1) -> dict:
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    with urllib.request.build_opener(_NoApiRedirect).open(request, timeout=API_TIMEOUT) as response:
-        raw = response.read(MAX_JSON_BYTES + 1)
-    if len(raw) > MAX_JSON_BYTES:
-        raise ValueError("provider response exceeded the JSON size limit")
-    return json.loads(raw.decode("utf-8"))
+    last_exc = None
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.build_opener(_NoApiRedirect).open(request, timeout=API_TIMEOUT) as response:
+                raw = response.read(MAX_JSON_BYTES + 1)
+            if len(raw) > MAX_JSON_BYTES:
+                raise ValueError("provider response exceeded the JSON size limit")
+            return json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            last_exc = exc
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+                raise
+            if attempt < retries and (_is_timeout(exc) or (isinstance(exc, urllib.error.HTTPError) and exc.code in {502, 503, 504})):
+                time.sleep(0.5)
+                continue
+            raise last_exc
 
 
 # The smallest rendition still worth judging on. Below roughly 360 lines the
@@ -299,8 +511,19 @@ def _pexels(query: str) -> list[Asset]:
            + urllib.parse.urlencode({
                "query": query, "per_page": 12, "orientation": "portrait"}))
     data = _json(url, {"Authorization": key})
+    raw_videos = data.get("videos", [])
+    if not raw_videos:
+        # Fallback to general search without orientation filter if no portrait footage found
+        url_all = ("https://api.pexels.com/v1/videos/search?"
+                   + urllib.parse.urlencode({"query": query, "per_page": 12}))
+        try:
+            data_all = _json(url_all, {"Authorization": key})
+            raw_videos = data_all.get("videos", [])
+        except Exception:
+            pass
+
     assets = []
-    for video in data.get("videos", []):
+    for video in raw_videos:
         files = [f for f in video.get("video_files", [])
                  if f.get("link") and f.get("width") and f.get("height")]
         if not files:
@@ -328,15 +551,19 @@ def _pexels(query: str) -> list[Asset]:
     return assets
 
 
-def _pixabay(query: str) -> list[Asset]:
+def _pixabay(query: str, video_type: str = "film") -> list[Asset]:
     key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not key:
         return []
-    url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode({
-        "key": key, "q": query, "per_page": 12, "safesearch": "true"})
+    params = {"key": key, "q": query, "per_page": 12, "safesearch": "true"}
+    if video_type:
+        params["video_type"] = video_type
+    url = "https://pixabay.com/api/videos/?" + urllib.parse.urlencode(params)
     data = _json(url)
     assets = []
     for hit in data.get("hits", []):
+        if hit.get("type") == "animation" and video_type == "film":
+            continue
         streams = hit.get("videos") or {}
         variants = [v for v in streams.values()
                     if v.get("url") and v.get("width") and v.get("height")]
@@ -957,57 +1184,80 @@ def _unlooked(inspect, inspected_count: int):
 
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
           log=print, *, exclude: set[str] | None = None, inspect=None,
-          inspect_budget: int = 0, shot_index: int = 0):
-    """Find one asset for a beat, most precise query first.
+          inspect_budget: int = 0, shot_index: int = 0,
+          evidence_types: dict | None = None, must_show=None,
+          safe_fallback: bool | None = None,
+          narration: str = "",
+          diagnostics_out: dict | None = None):
+    """Find one asset for a beat, using Phase 5.3 multi-query candidate ensemble.
 
-    ORDER MATTERS, and it used to be wrong. The loops were provider-major:
-    every query was tried against Pexels before Pixabay was consulted at all.
-    Combined with the broadening ladder in the script prompt, that meant the
-    deliberately generic safety-net query beat an exact match sitting on the
-    next provider - the pipeline would rather have "ocean waves" from the
-    first provider than "diver collecting rubbish" from the second, which is
-    the opposite of what the ladder is for.
-
-    Now query-major: the precise query is tried against every provider before
-    the first fallback is considered at all.
-
-    Returns (path, provenance, source). The provenance carries `match`, one of
-    MATCH_TIERS, so a caller can tell an exact hit from the safety net.
-
-    `exclude` holds "provider:asset_id" markers already used elsewhere in the
-    same video, so one clip cannot appear in two beats. It matters more since
-    the ladder asks for a broad query per beat: those are similar by design
-    and tend to return the same asset.
-
-    `inspect` is an optional callback run on a DOWNLOADED candidate:
-    inspect(path, provenance) -> object with .usable() and .inspected. It can
-    reject a clip that matched the words but does not show the action, and the
-    search moves to the next candidate. `inspect_budget` caps how many clips
-    may be inspected for this beat, because inspection costs a model call
-    each; past the budget candidates are accepted on ranking alone, which is
-    the behaviour that existed before.
-
-    A rejected clip is still a downloaded clip. Rejections are remembered so
-    that if nothing passes, the best rejected candidate is returned rather
-    than a gradient card - an imperfect clip beats a blank screen, provided
-    the provenance says which it is.
+    Architecture:
+    1. Multi-Query Ensemble: Gathers candidates across up to 3 constrained retrieval angles
+       (Query A: Direct, Query B: Subject/Context, Query C: Action/Environment).
+    2. Ensembling & Deduplication: Pools candidates across queries & providers without duplication.
+    3. Cheap Filtering: Filters cartoons/animations and semantic contradictions.
+    4. 10-Tier Metadata Ranking: Ranks by contradiction absence, evidence tier, and MustShow semantic overlap.
+    5. Two-Tier Gemini Budget: Inspects Batch 1 (top 3 finalists). If all fail, inspects Batch 2 (up to 2 candidates).
+       Absolute hard cap: 5 inspections per shot.
+    6. Immutable Safe Fallback: Unverified or rejected candidates NEVER ship; routes to neutral fallback card.
     """
+    if safe_fallback is None:
+        safe_fallback = (os.environ.get("RENDER_VISUAL_INTELLIGENCE", "false").strip().lower() in {"1", "true", "yes", "on"} or scene_vision.enabled())
+
     used = exclude or set()
     clean_queries = []
-    _unhelpful_terms = re.compile(r'\b(animation|diagram|cross-section|field lines|re-birth|rebirth|infographic|rendering|illustration)\b', re.I)
-    for query in queries:
-        query = _unhelpful_terms.sub('', str(query or ''))
-        query = " ".join(query.split())[:100]
-        if query and query.lower() not in {q.lower() for q in clean_queries}:
-            clean_queries.append(query)
-        if len(clean_queries) == 3:
+    seen_q = set()
+    _unhelpful_terms = re.compile(
+        r'\b(sudden|catastrophic|terrifying|extreme|complete|massive|timelapse|hyperlapse|slow motion|slowmo|cinematic|dramatic|realistic|breathtaking|unbelievable|shocking|animation|diagram|cross-section|field lines|re-birth|rebirth|infographic|rendering|illustration)\b',
+        re.I)
+
+    # Build ensemble queries preserving Query A (primary direct) as authoritative
+    for raw_q in queries:
+        q = _unhelpful_terms.sub('', str(raw_q or ''))
+        q = " ".join(q.split())[:100]
+        if q and q.lower() not in seen_q:
+            clean_queries.append(q)
+            seen_q.add(q.lower())
+        if len(clean_queries) >= 3:
             break
 
-    # Openverse and Wikimedia are keyless and go through the same
-    # commercially_usable() verification as the paid providers - Openverse
-    # results are additionally re-verified against Commons. Archive is
-    # restricted to institutional collections. They mostly contribute stills,
-    # which become Ken Burns segments, and that beats a flat gradient card.
+    # If fewer than 3 queries and must_show is provided, expand Query B & C deterministically
+    if len(clean_queries) < 3 and must_show is not None:
+        try:
+            import visual_intelligence
+            expanded = visual_intelligence.generate_query_ensemble(clean_queries[0] if clean_queries else "", must_show)
+            for eq in expanded:
+                if eq.lower() not in seen_q and len(clean_queries) < 3:
+                    clean_queries.append(eq)
+                    seen_q.add(eq.lower())
+        except Exception:
+            pass
+
+    diagnostics = {
+        "query": clean_queries[0] if clean_queries else "",
+        "queries": clean_queries,
+        "recovery_queries": clean_queries[1:],
+        "providers_attempted": [],
+        "providers": [],
+        "candidates_by_query": {q: 0 for q in clean_queries},
+        "candidates_retrieved": 0,
+        "unique_candidates": 0,
+        "candidates_filtered": 0,
+        "cheap_filtered": 0,
+        "vision_inspected": 0,
+        "vision_rejected": 0,
+        "vision_verified": 0,
+        "verified_candidates": 0,
+        "provider_errors": {},
+        "provider_timeouts": {},
+        "timeout_count": 0,
+        "candidate_pool_shortage": False,
+        "failure_category": None,
+        "selected": False,
+        "fallback": False,
+        "fallback_reason": None,
+    }
+
     defaults = {"pexels": True, "pixabay": True,
                 "openverse": True, "wikimedia": True, "archive": True}
 
@@ -1020,22 +1270,22 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
             continue
         live.append((provider, adapter))
 
-    # Providers rate-limited during THIS call. Held separately from the
-    # on-disk cooldown so a 429 stops the later queries in this job too,
-    # rather than only the next one.
     limited: set[str] = set()
-    images = []
     inspected_count = 0
-    # Downloaded, looked at, and found wanting. Kept because the alternative
-    # to a mediocre clip is a coloured gradient, which is worse.
+    images = []
     rejected = []
-    # The first clip ranking would have chosen - which is exactly what this
-    # function returned before verification existed. Held so that a failed
-    # search for a verified match can fall back to it.
     best_ranked = None
+    rejected_assets: set[str] = set()
 
     def _finish(path, provenance, source, index):
-        return path, {**provenance, "match": match_tier(index)}, source
+        match_level = match_tier(index)
+        final_prov = {**provenance, "match": match_level}
+        if "retrievalDiagnostics" not in final_prov:
+            final_prov["retrievalDiagnostics"] = diagnostics
+        if diagnostics_out is not None:
+            diagnostics_out.clear()
+            diagnostics_out.update(diagnostics)
+        return path, final_prov, source
 
     ordered_live = list(live)
     p_names = [p[0] for p in ordered_live]
@@ -1045,247 +1295,330 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
         others = [p for p in ordered_live if p[0] not in ("pexels", "pixabay")]
         ordered_live = pix + pex + others
 
+    # 1. Check cache for queries sequentially
     for index, query in enumerate(clean_queries):
-        # 1. First check cache for all providers in ordered_live
         for provider, adapter in ordered_live:
             if provider in limited:
                 continue
             hit = cached_for_query(cache_dir, provider, query, required_seconds)
-            # Keyed on the asset's own provider rather than the loop variable:
-            # Openverse relabels assets it re-verifies through Commons, so the
-            # two differ and the loop variable would mis-key the marker.
             if hit and f"{hit[1].get('provider')}:{hit[1].get('asset_id')}" in used:
-                hit = None            # already used in an earlier beat
+                hit = None
             if hit:
+                h_prov = hit[1].get("provider")
+                h_id = hit[1].get("asset_id")
+                asset_key = f"{h_prov}:{h_id}"
+                if asset_key in rejected_assets:
+                    continue
                 if hit[1].get("media_type") == "video":
-                    # A cache hit is a clip nobody has looked at yet. Returning
-                    # it unexamined meant verification quietly stopped
-                    # happening as the stock cache filled: the first render of
-                    # a topic was checked and every later one was not. Found by
-                    # a sample run reporting 3 of 4 scenes verified with no
-                    # obvious reason for the fourth.
-                    #
-                    # Re-inspecting costs nothing on the second pass because
-                    # the verdict cache is content-addressed on the same file.
-                    if inspect is not None and inspected_count < inspect_budget:
+                    if is_animation_or_cartoon(Asset(
+                        provider=h_prov or "", media_type="video", download_url="", source_url="",
+                        asset_id=h_id or "", author=hit[1].get("author") or "",
+                        license=hit[1].get("license") or "", attribution_url="",
+                        title=hit[1].get("query") or ""
+                    )):
+                        diagnostics["candidates_filtered"] += 1
+                        diagnostics["cheap_filtered"] += 1
+                        continue
+                    if safe_fallback:
+                        is_contra, _ = detect_semantic_contradiction(
+                            Asset(provider=h_prov or "", media_type="video", download_url="", source_url="",
+                                  asset_id=h_id or "", author=hit[1].get("author") or "",
+                                  license=hit[1].get("license") or "", attribution_url="",
+                                  title=hit[1].get("query") or ""),
+                            query, must_show=must_show, narration=narration
+                        )
+                        if is_contra:
+                            diagnostics["candidates_filtered"] += 1
+                            diagnostics["cheap_filtered"] += 1
+                            continue
+                    can_inspect_cache = (
+                        inspect is not None and
+                        (inspect_budget is None or not isinstance(inspect_budget, int) or inspected_count < inspect_budget) and
+                        (not hasattr(inspect_budget, "can_spend_vision") or inspect_budget.can_spend_vision()) and
+                        inspected_count < 5
+                    )
+                    if can_inspect_cache:
                         inspected_count += 1
+                        diagnostics["vision_inspected"] += 1
                         verdict = inspect(hit[0], hit[1])
                         if verdict is not None and verdict.inspected:
                             if verdict.usable():
-                                return _finish(hit[0],
-                                               _with_verdict(hit[1], verdict),
-                                               "cache", index)
-                            log(f"   rejected cached '{query}': "
-                                f"{scene_vision.explain(verdict)}")
+                                hit[1]["candidateState"] = STATE_VISION_VERIFIED
+                                hit[1]["verified"] = True
+                                hit[1]["fallback"] = False
+                                diagnostics["verified_candidates"] += 1
+                                diagnostics["vision_verified"] += 1
+                                diagnostics["selected"] = True
+                                hit[1]["retrievalDiagnostics"] = diagnostics
+                                return _finish(hit[0], _with_verdict(hit[1], verdict), "cache", index)
+                            log(f"   rejected cached '{query}': {scene_vision.explain(verdict)}")
+                            rejected_assets.add(asset_key)
+                            diagnostics["vision_rejected"] += 1
                             rejected.append((hit[0], hit[1], index, verdict, None))
                             continue
-                    # Reached when the budget is spent, when inspection is
-                    # switched off, or when the verifier itself could not
-                    # reach a verdict. In every one of those cases nobody
-                    # looked at this clip, and it used to be returned with no
-                    # verification field at all - which reads downstream as a
-                    # finished scene, because "no reason to review" and "never
-                    # checked" were the same absence.
-                    return _finish(hit[0],
-                                   _with_verdict(hit[1],
-                                                 _unlooked(inspect, inspected_count)),
-                                   "cache", index)
+                    if not safe_fallback:
+                        return _finish(hit[0], _with_verdict(hit[1], _unlooked(inspect, inspected_count)), "cache", index)
                 images.append((None, query, hit, index))
 
-        # 2. Gather candidates across all live providers for this query
-        query_candidates = []
+    # 2. Gather candidates across all live providers for all ensemble queries
+    global_candidates = []
+    seen_asset_keys: set[str] = set()
+    raw_retrieved_count = 0
+
+    for index, query in enumerate(clean_queries):
         for provider, adapter in ordered_live:
             if provider in limited:
                 continue
+            if provider not in diagnostics["providers"]:
+                diagnostics["providers"].append(provider)
+            if provider not in diagnostics["providers_attempted"]:
+                diagnostics["providers_attempted"].append(provider)
             try:
                 candidates = [a for a in _search_cached(provider, adapter, query, cache_dir)
                               if acceptable(a, required_seconds)
                               and f"{a.provider}:{a.asset_id}" not in used]
                 for a in candidates:
+                    raw_retrieved_count += 1
+                    diagnostics["candidates_by_query"][query] = diagnostics["candidates_by_query"].get(query, 0) + 1
+                    asset_key = f"{a.provider}:{a.asset_id}"
+                    if asset_key in seen_asset_keys:
+                        continue
+                    seen_asset_keys.add(asset_key)
+
+                    if is_animation_or_cartoon(a):
+                        diagnostics["candidates_filtered"] += 1
+                        diagnostics["cheap_filtered"] += 1
+                        log(f"   filtered style contamination '{a.title}' from {provider}")
+                        continue
+                    if safe_fallback:
+                        is_contra, contra_reason = detect_semantic_contradiction(a, query, must_show=must_show, narration=narration)
+                        if is_contra:
+                            diagnostics["candidates_filtered"] += 1
+                            diagnostics["cheap_filtered"] += 1
+                            log(f"   filtered semantic contradiction '{a.title}' ({contra_reason}) from {provider}")
+                            continue
                     if a.media_type == "image":
                         images.append((a, query, None, index))
                     else:
-                        query_candidates.append(a)
-            except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError,
-                    urllib.error.HTTPError) as exc:
-                # Includes timeout, shape drift, quota and 429 responses.
-                log(f"   {provider} unavailable for '{query}': "
-                    f"{type(exc).__name__}")
+                        global_candidates.append((a, query, index))
+                        diagnostics["candidates_retrieved"] += 1
+            except (OSError, ValueError, TypeError, KeyError, urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as exc:
+                if _is_timeout(exc):
+                    diagnostics["timeout_count"] += 1
+                    diagnostics["provider_timeouts"][provider] = "timeout"
+                    diagnostics["provider_errors"][provider] = "timeout"
+                    log(f"   {provider} timed out for '{query}' (API_TIMEOUT={API_TIMEOUT}s); continuing with next provider")
+                else:
+                    diagnostics["provider_errors"][provider] = type(exc).__name__
+                    log(f"   {provider} unavailable for '{query}': {type(exc).__name__}")
                 if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
                     retry = (exc.headers or {}).get("Retry-After", "300")
                     seconds = min(max(int(retry), 60), 86400) if str(retry).isdigit() else 300
-                    _save_json(os.path.join(cache_dir, f"cooldown-{provider}.json"),
-                               {"until": time.time() + seconds})
+                    _save_json(os.path.join(cache_dir, f"cooldown-{provider}.json"), {"until": time.time() + seconds})
                     limited.add(provider)
 
-        # 3. Sort pooled candidates by relevance_score
-        query_candidates.sort(
-            key=lambda a: relevance_score(a, query, required_seconds),
-            reverse=True)
+    diagnostics["unique_candidates"] = len(global_candidates)
+    if len(global_candidates) < 8:
+        diagnostics["candidate_pool_shortage"] = True
 
-        # 4. Evaluate candidates for this query
-        for asset in query_candidates:
+    # 3. Sort pooled candidates by explicit 10-tier relevance_score
+    ev_map = evidence_types or {}
+    global_candidates.sort(
+        key=lambda item: relevance_score(item[0], item[1], required_seconds,
+                                        evidence_type=ev_map.get(item[1], "DIRECT"),
+                                        must_show=must_show,
+                                        narration=narration),
+        reverse=True)
+
+    # 4. Directive 3: Two-tier Gemini inspection budget:
+    # Batch 1: top 3 finalists.
+    # Batch 2: up to 2 secondary finalists if all in Batch 1 fail.
+    # Absolute per-shot ceiling: 5 inspections.
+    batch_1 = global_candidates[:3]
+    batch_2 = global_candidates[3:5]
+    inspection_plan = [("Batch 1 (finalists)", batch_1)]
+    if batch_2:
+        inspection_plan.append(("Batch 2 (secondary finalists)", batch_2))
+
+    shot_inspected_count = 0
+    budget_exhausted = False
+
+    for batch_name, candidate_batch in inspection_plan:
+        if shot_inspected_count >= 5:
+            break
+        if batch_name.startswith("Batch 2") and not rejected:
+            break
+        if batch_name.startswith("Batch 2"):
+            log(f"   {batch_name}: inspecting up to {len(candidate_batch)} additional candidates...")
+
+        for asset, query, index in candidate_batch:
+            if shot_inspected_count >= 5:
+                break
             provider = asset.provider
-            # Fetch the preview when inspection is going to happen
-            # and the provider offers one: most candidates are
-            # rejected, and paying full price for a clip before
-            # looking at it is where the time went.
-            want_preview = bool(
-                inspect is not None and asset.preview_url
-                and asset.preview_url != asset.download_url
-                and inspected_count < inspect_budget)
+            asset_key = f"{asset.provider}:{asset.asset_id}"
+            if asset_key in rejected_assets:
+                continue
+
+            want_preview = bool(inspect is not None and asset.preview_url and asset.preview_url != asset.download_url and shot_inspected_count < 5)
             try:
-                path, provenance = download_cached(
-                    asset, query, cache_dir,
-                    variant="preview" if want_preview else "full")
-            except (OSError, ValueError, urllib.error.URLError) as exc:
+                path, provenance = download_cached(asset, query, cache_dir, variant="preview" if want_preview else "full")
+            except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
+                if _is_timeout(exc):
+                    diagnostics["timeout_count"] += 1
+                    diagnostics["provider_timeouts"][asset.provider] = "download_timeout"
+                    diagnostics["provider_errors"][asset.provider] = "download_timeout"
                 log(f"   {provider} asset skipped: {type(exc).__name__}")
                 continue
 
-            if best_ranked is None:
+            if best_ranked is None and asset_key not in rejected_assets:
                 best_ranked = (path, provenance, index, asset)
 
-            if inspect is None:
-                # Inspection switched off entirely. The clip is not
-                # worse for it, but it is unconfirmed, and an install
-                # running without a vision key should be able to see
-                # that rather than infer it.
-                return _finish(path,
-                               _with_verdict(provenance,
-                                             scene_vision.NOT_INSPECTED),
-                               "network", index)
-            if inspected_count >= inspect_budget:
-                # Budget spent and nothing has passed. Taking whatever
-                # candidate happens to be next is how verification made
-                # videos WORSE: it rejected the well-ranked clips, ran
-                # out of budget, and accepted a lower-ranked unverified
-                # one - losing the production quality without gaining
-                # the relevance. Fall back to what ranking chose.
-                #
-                # Recorded as uninspected, never as verified. Nobody
-                # looked at this clip, and a scene shipped on a spent
-                # budget has exactly as little evidence behind it as
-                # one that was never checked at all.
-                path, provenance, index, chosen = best_ranked
-                path, provenance = _ship_full(
-                    chosen, path, provenance, query, cache_dir, log)
-                log(f"   inspection budget spent after "
-                    f"{len(rejected)} rejection(s); keeping the best "
-                    f"ranked clip for '{query}' unchecked")
-                return _finish(
-                    path,
-                    # How many the verifier explicitly turned away
-                    # rides along. "Nobody looked" and "six were
-                    # looked at and all were wrong, so we shipped an
-                    # unlooked-at seventh" are both unverified, but
-                    # only one of them says the query itself is bad.
-                    {**_with_verdict(provenance, scene_vision.uninspected(
-                        scene_vision.BUDGET_EXHAUSTED,
-                        f"{inspect_budget} candidates were inspected "
-                        f"before this one")),
-                     "forcedFallback": True,
-                     "rejectedBefore": len(rejected)},
-                    "network", index)
+            if inspect is not None and inspect_budget is not None and isinstance(inspect_budget, int) and inspected_count >= inspect_budget:
+                budget_exhausted = True
+                if not safe_fallback and best_ranked is not None:
+                    path, provenance, best_index, chosen = best_ranked
+                    path, provenance = _ship_full(chosen, path, provenance, clean_queries[best_index], cache_dir, log)
+                    verdict = scene_vision.uninspected(scene_vision.BUDGET_EXHAUSTED)
+                    log(f"   budget exhausted ({inspected_count}/{inspect_budget} checks); keeping best ranked clip unseen")
+                    return _finish(path, _with_verdict(provenance, verdict), "network", best_index)
+                break
 
+            if inspect is None:
+                if not safe_fallback:
+                    provenance["candidateState"] = STATE_UNSEEN
+                    diagnostics["selected"] = True
+                    provenance["retrievalDiagnostics"] = diagnostics
+                    return _finish(path, _with_verdict(provenance, scene_vision.NOT_INSPECTED), "network", index)
+                log("   safe_fallback mode active but inspection is None; skipping selection of unverified candidate")
+                break
+
+            shot_inspected_count += 1
             inspected_count += 1
+            diagnostics["vision_inspected"] += 1
             verdict = inspect(path, provenance)
             if verdict is None:
-                verdict = scene_vision.uninspected(
-                    scene_vision.PROVIDER_FAILURE)
+                verdict = scene_vision.uninspected(scene_vision.PROVIDER_FAILURE)
+
+            if verdict.reason == scene_vision.BUDGET_EXHAUSTED:
+                budget_exhausted = True
+
             if verdict.usable() and provenance.get("variant") == "preview":
-                # Judged on the small rendition. Fetch the real one and
-                # confirm the verdict still applies to it before
-                # accepting: the interval is in seconds and crop safety
-                # was decided on the preview's framing, so a rendition
-                # with a different length or shape invalidates both.
                 try:
-                    full_path, full_prov = download_cached(
-                        asset, query, cache_dir, variant="full")
-                except (OSError, ValueError, urllib.error.URLError) as exc:
-                    log(f"   {provider}: preview passed but the full "
-                        f"file failed ({type(exc).__name__}); keeping "
-                        f"the preview")
-                    return _finish(path, _with_verdict(provenance, verdict),
-                                   "network", index)
+                    full_path, full_prov = download_cached(asset, query, cache_dir, variant="full")
+                except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
+                    log(f"   {provider}: preview passed but full file failed ({type(exc).__name__}); keeping preview")
+                    provenance["candidateState"] = STATE_VISION_VERIFIED
+                    provenance["verified"] = True
+                    provenance["fallback"] = False
+                    diagnostics["verified_candidates"] += 1
+                    diagnostics["vision_verified"] += 1
+                    diagnostics["selected"] = True
+                    provenance["retrievalDiagnostics"] = diagnostics
+                    return _finish(path, _with_verdict(provenance, verdict), "network", index)
+
                 same_length, same_shape = _renditions_agree(path, full_path)
                 if not same_length or not same_shape:
                     mismatch = ("length" if not same_length else "shape")
-                    log(f"   {provider}: preview and full rendition "
-                        f"disagree on {mismatch}; re-checking the full file")
-                    verdict = inspect(full_path, full_prov) or                         scene_vision.uninspected(
-                            scene_vision.PROVIDER_FAILURE)
+                    log(f"   {provider}: preview and full rendition disagree on {mismatch}; re-checking full file")
+                    verdict = inspect(full_path, full_prov) or scene_vision.uninspected(scene_vision.PROVIDER_FAILURE)
+                    shot_inspected_count += 1
                     inspected_count += 1
+                    diagnostics["vision_inspected"] += 1
+
                 path, provenance = full_path, full_prov
                 if not verdict.usable():
-                    log(f"   rejected on the full rendition: "
-                        f"{scene_vision.explain(verdict)}")
+                    log(f"   rejected on full rendition: {scene_vision.explain(verdict)}")
+                    rejected_assets.add(asset_key)
+                    diagnostics["vision_rejected"] += 1
                     rejected.append((path, provenance, index, verdict, asset))
                     continue
+
             if not verdict.inspected:
-                # No key, unreadable frames, a provider error. Fall
-                # back to ranking rather than discarding a clip nobody
-                # actually looked at - but say that is what happened.
-                return _finish(path, _with_verdict(provenance, verdict),
-                               "network", index)
+                if not safe_fallback:
+                    path, provenance, best_index, chosen = best_ranked
+                    path, provenance = _ship_full(chosen, path, provenance, clean_queries[best_index], cache_dir, log)
+                    log(f"   inspection failed ({scene_vision.explain(verdict)}); keeping best ranked clip unchecked")
+                    return _finish(path, _with_verdict(provenance, verdict), "network", best_index)
+                log(f"   inspection failed ({scene_vision.explain(verdict)}); skipping unverified candidate")
+                continue
+
             if verdict.usable():
-                return _finish(path, _with_verdict(provenance, verdict),
-                               "network", index)
+                provenance["candidateState"] = STATE_VISION_VERIFIED
+                provenance["verified"] = True
+                provenance["fallback"] = False
+                diagnostics["verified_candidates"] += 1
+                diagnostics["vision_verified"] += 1
+                diagnostics["selected"] = True
+                provenance["retrievalDiagnostics"] = diagnostics
+                return _finish(path, _with_verdict(provenance, verdict), "network", index)
+
             log(f"   rejected '{query}': {scene_vision.explain(verdict)}")
+            rejected_assets.add(asset_key)
+            diagnostics["vision_rejected"] += 1
             rejected.append((path, provenance, index, verdict, asset))
 
-    # Stills only once no provider had video for any rung. Ordered by the rung
-    # they came from, so the most precise still wins.
-    #
-    # Stills are never inspected - the verifier judges motion over an interval
-    # and there is none - so they are stamped uninspected rather than left
-    # unstamped. A Ken Burns push over a photograph nobody checked is exactly
-    # as unconfirmed as a clip nobody checked.
-    unlooked = _unlooked(inspect, inspected_count)
-    for asset, query, hit, index in sorted(images, key=lambda item: item[3]):
-        if hit:
-            return _finish(hit[0], _with_verdict(hit[1], unlooked),
-                           "cache", index)
-        try:
-            path, provenance = download_cached(asset, query, cache_dir)
-            return _finish(path, _with_verdict(provenance, unlooked),
-                           "network", index)
-        except (OSError, ValueError, urllib.error.URLError):
-            log("   Still-image download unavailable; trying next licensed asset")
+    # Stills only once no provider had video for any rung (legacy mode only)
+    if not safe_fallback:
+        unlooked = _unlooked(inspect, inspected_count)
+        for asset, query, hit, index in sorted(images, key=lambda item: item[3]):
+            asset_key = f"{asset.provider}:{asset.asset_id}" if asset else ""
+            if asset_key and asset_key in rejected_assets:
+                continue
+            if hit:
+                hit[1]["candidateState"] = STATE_FALLBACK_UNVERIFIED
+                hit[1]["verified"] = False
+                hit[1]["fallback"] = True
+                hit[1]["fallback_reason"] = "still_image_fallback"
+                diagnostics["fallback"] = True
+                diagnostics["fallback_reason"] = "still_image_fallback"
+                diagnostics["selected"] = True
+                hit[1]["retrievalDiagnostics"] = diagnostics
+                return _finish(hit[0], _with_verdict(hit[1], unlooked), "cache", index)
+            try:
+                path, provenance = download_cached(asset, query, cache_dir)
+                provenance["candidateState"] = STATE_FALLBACK_UNVERIFIED
+                provenance["verified"] = False
+                provenance["fallback"] = True
+                provenance["fallback_reason"] = "still_image_fallback"
+                diagnostics["fallback"] = True
+                diagnostics["fallback_reason"] = "still_image_fallback"
+                diagnostics["selected"] = True
+                provenance["retrievalDiagnostics"] = diagnostics
+                return _finish(path, _with_verdict(provenance, unlooked), "network", index)
+            except (OSError, ValueError, urllib.error.URLError):
+                log("   Still-image download unavailable; trying next licensed asset")
 
-    # Nothing passed inspection. The best rejected candidate still beats a
-    # gradient card, and the evidence rides along so a review screen can show
-    # the scene as unverified rather than finished.
-    if best_ranked is not None:
-        # Nothing was verified. Return what ranking would have picked, so a
-        # verified run is never visually worse than an unverified one. The
-        # rejection evidence rides along when there is any, so a review screen
-        # can still say the scene is unconfirmed.
-        path, provenance, index, chosen = best_ranked
-        note = next((item[3] for item in rejected if item[0] == path), None)
-        path, provenance = _ship_full(chosen, path, provenance,
-                                      clean_queries[0], cache_dir, log)
-        log("   no candidate showed the required action; keeping the best "
-            "ranked and marking the scene for review")
-        # Marked, not silently kept. The clip is still the best available and
-        # still beats a gradient card, but a scene nothing verified must be
-        # distinguishable downstream from one that passed - otherwise an
-        # unresolved scene is indistinguishable from a finished one.
-        verdict = note or scene_vision.uninspected(
-            scene_vision.BUDGET_EXHAUSTED,
-            "no candidate was verified to show the required action")
-        return _finish(path, _with_verdict(provenance, verdict),
-                       "network", index)
-    if rejected:
-        rejected.sort(key=lambda item: (item[2], -item[3].confidence))
-        path, provenance, index, verdict, chosen = rejected[0]
-        if chosen is not None:
-            path, provenance = _ship_full(chosen, path, provenance,
-                                          clean_queries[0], cache_dir, log)
-        log("   no candidate showed the required action; using the closest "
-            "and marking the scene for review")
-        return _finish(path, _with_verdict(provenance, verdict),
-                       "network", index)
+    if not safe_fallback:
+        if best_ranked is not None:
+            path, provenance, index, chosen = best_ranked
+            note = next((item[3] for item in rejected if item[0] == path), None)
+            path, provenance = _ship_full(chosen, path, provenance, clean_queries[index], cache_dir, log)
+            log("   no candidate showed the required action; keeping best ranked and marking for review")
+            verdict = note or scene_vision.uninspected(
+                scene_vision.BUDGET_EXHAUSTED,
+                "no candidate was verified to show the required action")
+            return _finish(path, _with_verdict(provenance, verdict), "network", index)
+
+        if rejected:
+            rejected.sort(key=lambda item: (item[2], -item[3].confidence))
+            path, provenance, index, verdict, chosen = rejected[0]
+            if chosen is not None:
+                path, provenance = _ship_full(chosen, path, provenance, clean_queries[index], cache_dir, log)
+            log("   no candidate showed the required action; using closest and marking for review")
+            return _finish(path, _with_verdict(provenance, verdict), "network", index)
+
+    # In safe_fallback mode: classify failure category and return explicit None
+    failure_cat = classify_failure(diagnostics, len(rejected), raw_retrieved_count, len(global_candidates), budget_exhausted)
+    diagnostics["failure_category"] = failure_cat
+    diagnostics["selected"] = False
+    diagnostics["fallback"] = True
+    diagnostics["fallback_reason"] = failure_cat.lower()
+    if diagnostics_out is not None:
+        diagnostics_out.clear()
+        diagnostics_out.update(diagnostics)
+    log(f"   no candidate passed verification; entering safe fallback state (failure_category: {failure_cat})")
     return None
+
 
 
 def write_attributions(out_dir: str, entries: list[dict]) -> tuple[str, str]:

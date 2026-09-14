@@ -117,6 +117,57 @@ def banded(style) -> bool:
     return str(getattr(style, "layout", "full")).lower() == "banded"
 
 
+def _apply_floating_headline(source: str, out_path: str, headline: str,
+                              log=None) -> str:
+    """Draw a floating headline pill on a full-screen video. Never raises.
+
+    For full-screen (non-banded) styles like VIRAL_WHAT_IF: no letterbox bars,
+    the headline sits as a translucent rounded badge near the top of the frame
+    so the viewer reads it in the first half-second without it covering the
+    subject.
+    """
+    say = log or (lambda message: None)
+    lines = wrap(headline, per_line=22, lines=2)
+    if not lines:
+        return source
+    font = _font_file()
+    if not font:
+        say("   no usable font for the floating headline; skipping")
+        return source
+
+    filters = []
+    # Semi-transparent dark rounded-rect backing behind the headline text.
+    # Drawn as a filled rectangle with padding; true rounded corners would
+    # require libass or a complex mask, and a straight box with shadow is
+    # the look the reference channels actually use.
+    size = 46 if len(lines) < 2 else 40
+    block_height = int(size * 1.3 * len(lines) + 28)
+    box_y = 60  # pixels from top
+    filters.append(
+        f"drawbox=x=60:y={box_y}:w=iw-120:h={block_height}:"
+        f"color=black@0.55:t=fill")
+    for index, line in enumerate(lines):
+        text_y = box_y + 14 + int(index * size * 1.3)
+        filters.append(
+            f"drawtext=fontfile={font}:text=\'{escape_filter_value(line)}\':"
+            f"fontcolor=white:fontsize={size}:"
+            f"x=(w-text_w)/2:y={text_y}:"
+            f"shadowcolor=black@0.7:shadowx=1:shadowy=1")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", source,
+             "-vf", ",".join(filters), "-c:a", "copy",
+             *video_encode_args(QUALITY), out_path],
+            check=True, capture_output=True, timeout=900)
+    except (subprocess.SubprocessError, OSError) as exc:
+        detail = getattr(exc, "stderr", b"") or b""
+        say(f"   floating headline failed ({type(exc).__name__}); "
+            f"keeping plain frame: {str(detail)[:160]}")
+        return source
+    say(f"   🏷️ headline (floating): {' / '.join(lines)}")
+    return out_path
+
+
 def apply(source: str, out_path: str, *, style, headline: str = "",
           retention: str = "", log=None) -> str:
     """Letterbox into the band and draw the persistent text. Never raises.
@@ -125,9 +176,18 @@ def apply(source: str, out_path: str, *, style, headline: str = "",
     headline is a video, and a render that dies at the overlay stage has
     thrown away the narration, the footage and the vision spend that produced
     it.
+
+    For full-screen styles (layout != banded), draws a floating translucent
+    headline pill without any letterboxing.
     """
     say = log or (lambda message: None)
     if not banded(style):
+        # Full-screen layout: draw a floating headline pill for viral styles.
+        # Classic and unbanded legacy styles return source unchanged.
+        if getattr(style, "name", "") == "viral_what_if" and headline and headline.strip():
+            if not os.path.isfile(source):
+                return source
+            return _apply_floating_headline(source, out_path, headline, log=say)
         return source
     lines = wrap(headline, per_line=26, lines=2)
     retention_line = " ".join(str(retention or "").split())[:60]

@@ -1,0 +1,181 @@
+@import "tailwindcss";
+
+/* ─── Brand tokens ─────────────────────────────────────────────────── */
+:root {
+  --graphite:      #08090B;
+  --cobalt:        #00E5FF;
+  --ice:           #80F2FF;
+  --soft-white:    #F4F4F2;
+  --smoke:         #8B8D93;
+
+  /* Active palette — defaults to Cobalt / Core */
+  --accent:        #00E5FF;
+  --accent-soft:   #80F2FF;
+  --accent-glow:   rgba(0, 229, 255, 0.15);
+  --page-bg:       #000000;
+}
+
+/* ─── Palette variants ─────────────────────────────────────────────── */
+[data-palette="acid"] {
+  --accent:        #D9FF3F;
+  --accent-soft:   #EFFFA3;
+  --accent-glow:   rgba(217, 255, 63, 0.12);
+  --page-bg:       #0B0B0D;
+}
+[data-palette="ember"] {
+  --accent:        #FF6A3D;
+  --accent-soft:   #FFC0A9;
+  --accent-glow:   rgba(255, 106, 61, 0.13);
+  --page-bg:       #11100F;
+}
+
+/* ─── Layered Base Reset (Follows Modern Web Guidance) ─────────────── */
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: var(--page-bg);
+    color: var(--soft-white);
+    font-family: 'Manrope', system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  #root {
+    width: 100%;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+}
+
+/* ─── Centering & Container Containment ────────────────────────────── */
+.mx-auto {
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+
+.container-landing {
+  width: 100%;
+  max-width: 1280px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+@media (min-width: 640px) {
+  .container-landing {
+    padding-left: 2rem;
+    padding-right: 2rem;
+  }
+}
+
+/* ─── Typography helpers ───────────────────────────────────────────── */
+.font-display {
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+}
+.font-mono-label {
+  font-family: 'DM Mono', 'Courier New', monospace;
+}
+
+/* ─── Noise texture overlay ────────────────────────────────────────── */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 0.06;
+}
+
+/* ─── Focus styles ─────────────────────────────────────────────────── */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+/* ─── Scrollbar ────────────────────────────────────────────────────── */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--page-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--accent);
+  border-radius: 3px;
+}
+
+/* ─── Accent color utility ─────────────────────────────────────────── */
+.text-accent { color: var(--accent); }
+.bg-accent { background-color: var(--accent); }
+.border-accent { border-color: var(--accent); }
+
+/* ─── Button base ──────────────────────────────────────────────────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+  font-weight: 500;
+  font-size: 0.875rem;
+  letter-spacing: -0.01em;
+  border-radius: 8px;
+  padding: 0.7rem 1.4rem;
+  cursor: pointer;
+  border: none;
+  transition:
+    transform 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 0.3s cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 0.2s cubic-bezier(0.23, 1, 0.32, 1);
+  min-height: 44px;
+}
+.btn:hover {
+  transform: translateY(-1px);
+}
+.btn:active {
+  transform: translateY(0);
+}
+.btn-primary {
+  background-color: var(--accent);
+  color: #000000;
+}
+.btn-primary:hover {
+  opacity: 0.88;
+  box-shadow: 0 0 24px var(--accent-glow);
+}
+.btn-ghost {
+  background-color: transparent;
+  color: var(--soft-white);
+  border: 1px solid rgba(244, 244, 242, 0.15);
+}
+.btn-ghost:hover {
+  border-color: rgba(244, 244, 242, 0.35);
+  background-color: rgba(244, 244, 242, 0.04);
+}
+
+/* ─── Reduced motion ───────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

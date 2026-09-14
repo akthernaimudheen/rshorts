@@ -119,15 +119,17 @@ def content_rules(mode: str) -> str:
                 "finding.")
     if mode == "hypothetical_curiosity":
         return ("This topic is a HYPOTHETICAL THOUGHT EXPERIMENT / CATASTROPHIC SCENARIO.\n"
-                "- Structure the narrative as a high-stakes countdown or cascading domino stages of disaster "
-                "(e.g., 'Four: The sky would go black...', 'Number three: Everything freezes... Brrr.', "
-                "'Number two: Photosynthesis stops...', 'Number one: Earth becomes a rogue planet...').\n"
-                "- Commit to the premise completely with extreme, visceral physical consequences.\n"
-                "- Spoken conversational delivery: short punchy sentences (<12 words each). "
-                "Include natural spoken punctuation and emotional reactions ('Brrr.', 'Suddenly, nighttime is permanent.', 'A lonely, frozen tomb.').\n"
+                "- Structure the narrative as a clear, high-stakes countdown or cascading domino stages of disaster "
+                "(e.g., 'Four: The sky goes pitch black...', 'Number three: Everything freezes... Brrr.', "
+                "'Number two: Photosynthesis stops...', 'Number one: Earth floats into deep space...').\n"
+                "- Commit to the premise completely with extreme, physical consequences.\n"
+                "- Plain, crystal-clear conversational English: write for an everyday listener (6th-grade reading level), NOT a science journal.\n"
+                "- Explain each step simply and plainly: what happens first, what happens next, and what happens after that.\n"
+                "- Spoken conversational delivery: short punchy sentences (< 12 words each). "
+                "Include natural spoken punctuation and emotional reactions ('Brrr.', 'Suddenly, nighttime is permanent.', 'A lonely, frozen world.').\n"
                 "- Include concrete physical numbers and timeframes: 'within eight minutes and twenty seconds', "
                 "'minus one hundred degrees Celsius', 'within days'.\n"
-                "- NEVER write run-on sentences with semicolons. NEVER give boring textbook disclaimers like 'this is impossible'.")
+                "- NEVER write run-on sentences or academic clauses. NEVER give boring textbook disclaimers like 'this is impossible'.")
     return ("This topic is FACTUAL. Every claim has to be true. If the real "
             "mechanism is less dramatic than you would like, say the real one "
             "- a story that needs an invented fact is the wrong story, and "
@@ -249,7 +251,12 @@ it works", not "thanks for watching".
 FOR A SPEAKING VOICE (a synthetic narrator; it cannot act or stress a word
 mid-sentence)
 
-- Short, punchy sentences. Maximum 12-14 words per sentence. Never write a run-on sentence.
+- SIMPLICITY & CLARITY FIRST:
+  * Write at a 6th-grade listening level. Use simple, everyday words.
+  * Strictly avoid abstract philosophical metaphors or dense physics terminology (e.g. do NOT say "Earth loses its anchor", "living on borrowed time", or "atmosphere collapses and snows").
+  * Tell a crystal-clear, step-by-step story: what happens first, what happens next, and why it matters.
+  * The listener should instantly understand every sentence without having to think twice.
+- Short, punchy sentences. Maximum 10-12 words per sentence. Never write a run-on sentence.
 - NO semicolons. Break compound thoughts into separate sentences.
 - Use natural spoken pacing, contractions ('you\'d', 'wouldn\'t', 'it\'s'), and punchy conversational interjections.
 - Hit each beat's stated word count. Vary sentence length inside it.
@@ -273,15 +280,22 @@ Per beat, `visual_scale` is its rung. Move outwards as the story deepens.
 VISUAL SEARCHES — where most scripts fail. Stock video libraries (Pexels, Pixabay) index REAL PHYSICAL CINEMATIC FOOTAGE.
 They do NOT have 3D science animations, abstract diagrams, or metaphorical artwork.
 
-- Queries must be PHYSICAL, TANGIBLE, and DIRECTLY FILMABLE (2-4 words).
-- If describing darkness or cosmic events -> 'solar eclipse dark sky', 'city night blackout', 'planet earth in space', 'starry night sky deep space'.
-- If describing extreme cold -> 'snow blizzard wind storm', 'frozen lake ice winter', 'frost ice crystals timelapse'.
-- If describing ecosystem collapse -> 'dying wilting plant timelapse', 'withered dead crops field', 'dead trees winter forest'.
-- If describing rogue planetary motion -> 'planet earth space dark', 'orbiting planet deep space', 'stars galaxy timelapse'.
-- STRICTLY FORBIDDEN in visual queries: 'animation', 'diagram', 'cross-section', 'bloom', 'field lines', 're-birth', 'rebirth', 'infographic', 'rendering', 'drawing', 'illustration'. Stock libraries fail completely on these words and return completely irrelevant footage (like office meetings or an artist with a spatula)!
-- `visual_shots`: 2-4 distinct, chronological physical camera scenes tracking the sentences of this beat in narrative order (e.g. darkness falling -> frost freezing city window timelapse -> winter frozen forest cracking ice).
+- Queries must be PHYSICAL, TANGIBLE, and DIRECTLY FILMABLE (2-3 words).
+- NO drama words or camera modifiers in visual queries: do NOT use 'sudden', 'catastrophic', 'terrifying', 'extreme', 'complete', 'timelapse', 'slow motion', 'hyperlapse'.
+  * BAD:  'sudden city blackout timelapse' (stock engines match 'city' and 'timelapse', returning busy highway traffic!)
+  * GOOD: 'dark city night' or 'blackout city night' (returns true darkness!)
+  * BAD:  'catastrophic dying plant timelapse'
+  * GOOD: 'withered dead plant'
+  * BAD:  'terrifying frozen ocean blocks'
+  * GOOD: 'frozen ocean ice winter'
+- If describing darkness or cosmic events -> 'solar eclipse dark sky', 'dark city night', 'planet earth in space', 'starry night sky deep space'.
+- If describing extreme cold -> 'snow blizzard wind storm', 'frozen lake ice winter', 'frost on window ice'.
+- If describing ecosystem collapse -> 'withered dead plant', 'withered dead crops field', 'dead trees winter forest'.
+- If describing rogue planetary motion -> 'planet earth space dark', 'orbiting planet deep space', 'stars galaxy space'.
+- STRICTLY FORBIDDEN in visual queries: 'animation', 'diagram', 'cross-section', 'bloom', 'field lines', 're-birth', 'rebirth', 'infographic', 'rendering', 'drawing', 'illustration'.
+- `visual_shots`: 2-4 distinct, chronological physical camera scenes tracking the sentences of this beat in narrative order (e.g. darkness falling -> frost on city window -> winter frozen forest).
 - Always provide 2-3 distinct, filmable `visual_alternatives` that stock libraries definitely have.
-- SUBJECT + ACTION or SUBJECT + SETTING, 2-5 words. Never the narration sentence.
+- Structure each shot query as: [NOUN] + [VISUAL STATE] (2-3 words). Never the narration sentence.
 - `story_context`: one sentence naming the world the whole video lives in.
 - `must_show_setting`: the world THIS beat must be in.
 - `forbidden_substitutions`: up to 3 plausible wrong answers your query could innocently return.

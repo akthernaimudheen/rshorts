@@ -232,7 +232,7 @@ def measure(planned: list, durations: list,
     total_planned = len(planned) or 1
     for index, item in enumerate(planned):
         length = float(durations[index]) if index < len(durations) else 0.0
-        if item.role == story_style.REVEAL:
+        if item.role in (story_style.REVEAL, 'escalating_climax'):
             reveal_seen = True
         # Before the reveal this rises with position; from the reveal on it is
         # full. The distinction is what lets a caption know whether a moment

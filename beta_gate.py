@@ -26,6 +26,17 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 import product_config
 
 # Static asset prefixes the SPA needs. These are not API surface.
+_FRONTEND_ROUTES = frozenset({
+    "/",
+    "/app",
+    "/pricing",
+    "/faceless-video-generator",
+    "/video-to-shorts",
+    "/script-to-video",
+    "/privacy",
+    "/terms",
+})
+
 _STATIC_PREFIXES = ("/assets/", "/static/", "/favicon", "/manifest",
                     "/robots.txt", "/apple-touch-icon")
 
@@ -45,9 +56,11 @@ def _normalise(path: str) -> str:
     """
     parts = path.rstrip("/").split("/")
     out = []
-    for part in parts:
+    for i, part in enumerate(parts):
         templated = part.startswith("{") and part.endswith("}")
-        if templated or _UUID.match(part) or _NUMERIC.match(part) or _OPAQUE.match(part):
+        prev = parts[i - 1] if i > 0 else ""
+        is_voice_param = (prev == "voices" and i + 1 < len(parts) and parts[i + 1] == "preview")
+        if templated or _UUID.match(part) or _NUMERIC.match(part) or _OPAQUE.match(part) or is_voice_param:
             out.append("{id}")
         else:
             out.append(part)
@@ -79,9 +92,15 @@ class BetaScopeMiddleware:
         path = scope.get("path", "/")
         method = scope.get("method", "GET").upper()
 
+        # Allow CORS preflight requests to reach CORSMiddleware
+        if method == "OPTIONS":
+            await self.app(scope, receive, send)
+            return
+
         # The SPA itself and its bundled assets are always served; the gate is
         # about API surface, and the frontend only calls allowed endpoints.
-        if path == "/" or path.startswith(_STATIC_PREFIXES) or (not path.startswith("/api/") and "." in path.rsplit("/", 1)[-1]):
+        clean_path = path.rstrip("/") or "/"
+        if clean_path in _FRONTEND_ROUTES or path.startswith(_STATIC_PREFIXES) or (not path.startswith("/api/") and "." in path.rsplit("/", 1)[-1]):
             await self.app(scope, receive, send)
             return
 

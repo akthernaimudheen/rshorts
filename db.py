@@ -62,13 +62,29 @@ def _engine_kwargs(url: str) -> dict:
     if url.startswith("sqlite"):
         # Tests and local dev share one in-process connection.
         return {"connect_args": {"check_same_thread": False}}
-    return {
-        "pool_size": int(os.environ.get("DB_POOL_SIZE", "20")),
-        "max_overflow": int(os.environ.get("DB_MAX_OVERFLOW", "20")),
-        "pool_timeout": int(os.environ.get("DB_POOL_TIMEOUT", "60")),
-        "pool_pre_ping": True,       # survive a Postgres restart / idle cull
-        "pool_recycle": 1800,
-    }
+    
+    # For transaction poolers like PgBouncer (e.g. Supabase port 6543),
+    # client-side connection pooling hoards idle connections and exhausts PgBouncer
+    # slots (ECHECKOUTTIMEOUT). NullPool lets PgBouncer manage server pooling.
+    if ":6543" in url or os.environ.get("DB_USE_NULL_POOL", "").lower() in ("true", "1"):
+        from sqlalchemy.pool import NullPool
+        kwargs = {
+            "poolclass": NullPool,
+            "pool_pre_ping": True,
+        }
+    else:
+        kwargs = {
+            "pool_size": int(os.environ.get("DB_POOL_SIZE", "5")),
+            "max_overflow": int(os.environ.get("DB_MAX_OVERFLOW", "5")),
+            "pool_timeout": int(os.environ.get("DB_POOL_TIMEOUT", "30")),
+            "pool_pre_ping": True,       # survive a Postgres restart / idle cull
+            "pool_recycle": 1800,
+        }
+    # For psycopg3 with transaction poolers like PgBouncer (Supabase port 6543):
+    # Disable prepared statements to prevent "prepared statement _pg3_0 already exists" errors.
+    if "postgresql" in url or "postgres" in url:
+        kwargs["connect_args"] = {"prepare_threshold": None}
+    return kwargs
 
 
 _url = database_url()

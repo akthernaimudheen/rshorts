@@ -66,8 +66,15 @@ class JobBudget:
     max_retries: int = 20
     max_rewrites: int = 12
     max_seconds: float = 1800.0
+    max_ai_shots_per_job: int = 8
 
     vision_calls: int = 0
+    ai_shots_count: int = 0
+    ai_generation_calls: int = 0
+    cached_vision_verdicts: int = 0
+    ai_shots_succeeded: int = 0
+    ai_shots_verified: int = 0
+    ai_shots_failed: int = 0
     downloads: int = 0
     downloaded_bytes: int = 0
     retries: int = 0
@@ -94,12 +101,13 @@ class JobBudget:
     @classmethod
     def from_env(cls) -> "JobBudget":
         return cls(
-            max_vision_calls=_int("JOB_MAX_VISION_CALLS", 40, 500),
+            max_vision_calls=_int("JOB_MAX_VISION_CALLS", 60 if (os.environ.get("VISUAL_FALLBACK_ENGINE", "").lower() == "true" or os.environ.get("MULTI_QUERY_ENSEMBLE", "").lower() == "true") else 40, 500),
             max_downloads=_int("JOB_MAX_DOWNLOADS", 60, 500),
             max_bytes=_int("JOB_MAX_BYTES", 1_500_000_000, 20_000_000_000),
             max_retries=_int("JOB_MAX_RETRIES", 20, 200),
             max_rewrites=_int("JOB_MAX_REWRITES", 12, 200),
             max_seconds=_float("JOB_MAX_SECONDS", 1800.0, 21600.0),
+            max_ai_shots_per_job=_int("VISUAL_AI_MAX_SHOTS_PER_JOB", 8, 30),
         )
 
     # -- queries ----------------------------------------------------------- #
@@ -129,8 +137,67 @@ class JobBudget:
         return None
 
     def can_inspect(self) -> bool:
-        return (self.exhausted() is None
-                and self.vision_calls < self.max_vision_calls)
+        with self._counters_lock:
+            return (self.exhausted() is None
+                    and self.vision_calls < self.max_vision_calls)
+
+    def claim_vision_call(self) -> bool:
+        """Atomically test and reserve a vision call slot."""
+        with self._counters_lock:
+            if self.exhausted() is not None or self.vision_calls >= self.max_vision_calls:
+                return False
+            self.vision_calls += 1
+            self._mark()
+            return True
+
+    @property
+    def dispatched_vision_calls(self) -> int:
+        return self.vision_calls
+
+    @property
+    def ai_shots_dispatched(self) -> int:
+        return self.ai_shots_count
+
+    def release_vision_call(self, cached: bool = False, seconds: float = 0.0) -> None:
+        """Release or refund a claimed vision call if cached, and record duration."""
+        with self._counters_lock:
+            if cached:
+                if self.vision_calls > 0:
+                    self.vision_calls -= 1
+                self.cached_vision_verdicts += 1
+            self.vision_seconds += max(0.0, seconds)
+            self._mark()
+
+    def claim_ai_shot(self) -> bool:
+        """Atomically test and reserve an AI shot slot."""
+        with self._counters_lock:
+            if not (self.exhausted() is None and self.vision_calls < self.max_vision_calls):
+                return False
+            if self.ai_shots_count >= self.max_ai_shots_per_job:
+                return False
+            self.ai_shots_count += 1
+            return True
+
+    def can_generate_ai(self) -> bool:
+        """AI generation requires vision budget remaining to inspect the result,
+        and must be within the job-level AI shots ceiling."""
+        return (self.can_inspect() and self.ai_shots_count < self.max_ai_shots_per_job)
+
+    def note_ai_generation(self, count: int = 1) -> None:
+        with self._counters_lock:
+            self.ai_generation_calls += count
+
+    def note_ai_shot(self, count: int = 1) -> None:
+        with self._counters_lock:
+            self.ai_shots_count += count
+
+    def note_ai_failure(self, count: int = 1) -> None:
+        with self._counters_lock:
+            self.ai_shots_failed += count
+
+    def note_ai_success(self, count: int = 1) -> None:
+        with self._counters_lock:
+            self.ai_shots_succeeded += count
 
     def can_rewrite(self) -> bool:
         """A rewrite is only worth allowing if there is vision left to judge
@@ -148,9 +215,10 @@ class JobBudget:
     # -- spending ----------------------------------------------------------- #
 
     def note_vision(self, count: int = 1, seconds: float = 0.0) -> None:
-        self.vision_calls += count
-        self.vision_seconds += max(0.0, seconds)
-        self._mark()
+        with self._counters_lock:
+            self.vision_calls = min(self.max_vision_calls, self.vision_calls + count)
+            self.vision_seconds += max(0.0, seconds)
+            self._mark()
 
     def note_rewrite(self, count: int = 1) -> None:
         self.rewrites += count
@@ -176,6 +244,15 @@ class JobBudget:
         return {
             "visionCalls": self.vision_calls,
             "maxVisionCalls": self.max_vision_calls,
+            "dispatchedVisionCalls": self.vision_calls,
+            "cachedVisionVerdicts": getattr(self, "cached_vision_verdicts", 0),
+            "aiShotsCount": self.ai_shots_count,
+            "maxAiShotsPerJob": self.max_ai_shots_per_job,
+            "aiShotsDispatched": self.ai_shots_count,
+            "aiShotsSucceeded": getattr(self, "ai_shots_succeeded", 0),
+            "aiShotsVerified": getattr(self, "ai_shots_verified", 0),
+            "aiShotsFailed": getattr(self, "ai_shots_failed", 0),
+            "aiGenerationCalls": self.ai_generation_calls,
             "downloads": self.downloads,
             "maxDownloads": self.max_downloads,
             "downloadedBytes": self.downloaded_bytes,

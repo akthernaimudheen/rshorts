@@ -87,10 +87,10 @@ def _script(beats=5, prefix="Beat"):
 # which style a video gets
 # --------------------------------------------------------------------------- #
 
-def test_a_new_draft_starts_cinematic():
-    assert story_style.NEW_DRAFT_STYLE == "cinematic_curiosity"
+def test_a_new_draft_starts_viral_what_if():
+    assert story_style.NEW_DRAFT_STYLE == "viral_what_if"
     assert (faceless_service.describe_capability()["defaultStyle"]
-            == "cinematic_curiosity")
+            == "viral_what_if")
 
 
 def test_a_job_with_no_style_recorded_is_still_classic():

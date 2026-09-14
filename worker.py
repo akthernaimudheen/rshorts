@@ -215,10 +215,13 @@ def pulse_long_pipeline(db, job_id: str, started: float) -> None:
 
 def check_cancelled(db, job_id: str) -> None:
     """Call between expensive stages."""
-    job = db.get(Job, job_id)
+    try:
+        job = db.get(Job, job_id, execution_options={"populate_existing": True})
+    except Exception:
+        db.rollback()
+        job = db.get(Job, job_id, execution_options={"populate_existing": True})
     if job is None:
         raise Cancelled("job disappeared")
-    db.refresh(job)
     from approval_beta import require_generation
     from api_security import SafeError
     try:
@@ -542,8 +545,13 @@ def run_pipeline(db, job: Job, workdir: str, *, on_stage=None) -> list[dict]:
     else:
         local = storage.backend().local_path(source.storage_key)
         if local is None:
-            # A non-filesystem backend would need a download step here.
-            raise PermanentFailure("source file is not readable")
+            # Remote storage (Cloudflare R2 / S3): download to isolated temp workspace
+            if not storage.backend().exists(source.storage_key):
+                raise PermanentFailure("source file does not exist in storage")
+            downloaded = os.path.join(workdir, "source_upload.mp4")
+            with storage.backend().open_stream(source.storage_key) as stream, open(downloaded, "wb") as out_f:
+                shutil.copyfileobj(stream, out_f)
+            local = downloaded
         duration = probe_duration(local)
         if duration <= 0:
             raise PermanentFailure("that file could not be read as a video")

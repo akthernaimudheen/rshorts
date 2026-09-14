@@ -223,8 +223,23 @@ class _Beat:
 
 
 def _clip(query, *, review, extra=None):
+    # Mirrors what the real `stock_media.fetch` returns. A verified pick is
+    # stamped `candidateState=vision_verified, verified=True`; an unchecked one
+    # `candidateState=fallback_unverified, verified=False, fallback=True`.
+    #
+    # This fixture used to signal verification only through `needsReview`.
+    # `_one_shot` now reads `candidateState`/`verificationStatus` - which is
+    # what production fetch has always stamped - so a fixture speaking only the
+    # older field made a genuinely verified rewrite look unverified, and these
+    # tests failed while production behaved correctly.
+    verified = not review
     provenance = {"query": query, "provider": "pexels", "asset_id": query,
-                  "needsReview": review, "match": "exact"}
+                  "needsReview": review, "match": "exact",
+                  "candidateState": (stock_media.STATE_VISION_VERIFIED if verified
+                                     else stock_media.STATE_FALLBACK_UNVERIFIED),
+                  "verificationStatus": ("verified" if verified
+                                         else "unverified_not_inspected"),
+                  "verified": verified, "fallback": not verified}
     provenance.update(extra or {})
     return (f"/tmp/{query}.mp4", provenance, "network")
 
@@ -238,7 +253,7 @@ def shot(monkeypatch, llm, tmp_path):
     results = []
 
     def fake_fetch(queries, seconds, cache, log=print, exclude=None,
-                   inspect=None, inspect_budget=0):
+                   inspect=None, inspect_budget=0, **kwargs):
         calls.append({"queries": list(queries), "budget": inspect_budget})
         # Spend it, the way a real failing search does.
         for _ in range(inspect_budget if inspect else 0):
@@ -334,11 +349,31 @@ def test_an_unverified_rewrite_does_not_displace_the_original(shot, llm):
     assert not entry["provenance"].get("rewritten")
 
 
-def test_an_unverified_rewrite_still_beats_nothing_at_all(shot, llm):
+def test_an_unverified_rewrite_is_never_shipped_as_footage(shot, llm):
+    """POLICY CHANGED. This test used to be "an unverified rewrite still beats
+    nothing at all": when the original search found nothing, an unchecked
+    rewrite shipped with a review flag.
+
+    The product now refuses to ship unverified stock at all. With inspection on,
+    `_one_shot` still CHOOSES the rewrite, then safe fallback declines it and
+    hands the shot to the fallback engine. Footage nobody confirmed matches the
+    narration is exactly the "semantically ridiculous" failure the product is
+    meant to prevent, so the unchecked clip must not be what renders - and the
+    shot must stay visibly unresolved rather than be presented as solved.
+    """
     llm["reply"] = _Reply(["hospital intake desk"])
     shot["results"].extend([None, _clip("hospital intake desk", review=True)])
-    entry = _run(shot)
-    assert entry["provenance"]["query"] == "hospital intake desk"
+    prov = _run(shot)["provenance"]
+
+    # The unchecked stock clip is not what renders...
+    assert not (prov.get("provider") == "pexels"
+                and prov.get("asset_id") == "hospital intake desk"), (
+        "an unverified rewrite was shipped as footage")
+    assert not prov.get("rewritten")
+    # ...and the shot is honestly marked as unresolved, not passed off as done.
+    assert prov["verified"] is False
+    assert prov["needsReview"] is True
+    assert prov["candidateState"] == stock_media.STATE_FALLBACK_UNVERIFIED
 
 
 def test_an_unresolved_shot_stays_marked_after_a_rewrite(shot, llm):

@@ -17,7 +17,7 @@ export default function FacelessTab() {
   const [voices, setVoices] = useState(['amy', 'hfc_male']);
   const [music, setMusic] = useState(true);
 
-  const [jobId, setJobId] = useState(null);
+  const [_jobId, setJobId] = useState(null);
   const [status, setStatus] = useState('idle'); // idle | processing | completed | failed
   const [logs, setLogs] = useState([]);
   const [result, setResult] = useState(null);

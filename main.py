@@ -1997,6 +1997,26 @@ if __name__ == '__main__':
                     ]
                     subprocess.run(cut_command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
+                    # Smart Pacing: detect conversational dead air & tighten pacing
+                    clip["source_video"] = input_video
+                    clip["edl_ranges"] = [(start, end)]
+                    try:
+                        import smart_pacing
+                        pacing_preset = os.environ.get("SMART_PACING_PRESET", "balanced")
+                        tight_temp = os.path.join(output_dir, f"tight_{clip_filename}")
+                        pacing_plan = smart_pacing.tighten_video_clip(
+                            clip_temp_path, tight_temp,
+                            preset=pacing_preset,
+                            min_savings=0.50
+                        )
+                        if pacing_plan.get("applied") and os.path.exists(tight_temp):
+                            os.replace(tight_temp, clip_temp_path)
+                            clip["edl_ranges"] = [(start + s, start + e) for s, e in pacing_plan["segments"]]
+                            clip["pacing_savings"] = pacing_plan["savings_seconds"]
+                            print(f"   ⚡ Smart pacing: tightened clip {i+1} by {pacing_plan['savings_seconds']:.2f}s")
+                    except Exception as pace_err:
+                        print(f"   ⚠️ Smart pacing skipped on clip {i+1}: {pace_err}")
+
                     success = render_clip(clip_temp_path, clip_final_path, output_format)
                     # Layer order: watermark burns into the canonical (so any
                     # later hook replacement, which re-derives from it, keeps

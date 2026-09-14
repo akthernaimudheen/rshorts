@@ -48,7 +48,7 @@ import scene_review
 import story_draft
 import story_style
 import text_budget
-from api_deps import (clear_session_cookie, get_db, owned_clip, owned_job,
+from api_deps import (clear_session_cookie, current_session, get_db, owned_clip, owned_job,
                       owned_upload, require_admin, require_csrf, require_user,
                       set_session_cookie)
 from api_security import SafeError, check_rate_limit, client_ip
@@ -235,6 +235,17 @@ class SceneReplaceBody(BaseModel):
     query: str = Field(default="", max_length=100)
 
 
+class SceneProposeBody(BaseModel):
+    query: str = Field(default="", max_length=100)
+
+
+class SceneCommitBody(BaseModel):
+    # Server-issued ids are uuid4().hex: exactly 32 lowercase hex characters.
+    # Anything else is refused by shape before any lookup, so a forged id
+    # cannot probe the offer cache with arbitrary strings.
+    candidateId: str = Field(min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
+
+
 class ProcessBody(BaseModel):
     upload_id: str
     target_clips: int = Field(default=3, ge=1, le=10)
@@ -286,8 +297,17 @@ def _job_json(job: Job, db=None):
     """`db` is optional so the serialiser stays usable where no queue context
     exists; position is simply omitted rather than guessed."""
     position = queue_position(db, job) if db is not None else None
+    params = job.params or {}
+    script = params.get("script") if isinstance(params.get("script"), dict) else {}
+    title = (
+        script.get("title")
+        or params.get("topic")
+        or params.get("title")
+        or (job.kind.value.capitalize() + " video" if getattr(job, "kind", None) else "Video generation")
+    )
     return {
         "id": job.id,
+        "title": title,
         "queuePosition": position,
         "kind": getattr(job, "kind", None).value if getattr(job, "kind", None) else "clip",
         "status": job.status.value,
@@ -396,6 +416,7 @@ def get_config(request: Request, db=Depends(get_db)):
         "retentionHours": entitlements.BETA_PLAN["retention_hours"],
         "acceptingJobs": jobqueue.accepting_jobs() and (approval_beta.controls(db).generation_enabled if approval_beta.enabled() else True),
         "disabledFeatures": sorted(product_config.BETA_DISABLED_FEATURES),
+        "sceneLevelEditingEnabled": scene_review.is_scene_editing_enabled(),
     }
 
 
@@ -799,7 +820,7 @@ def delete_job(job_id: str, request: Request, user=Depends(require_user),
 # --------------------------------------------------------------------------- #
 
 @router.get("/api/voices/{voice_id}/preview")
-def voice_preview(voice_id: str, request: Request, user=Depends(require_user)):
+def voice_preview(voice_id: str, request: Request, auth=Depends(current_session)):
     """A short fixed sample of one narrator.
 
     Charges no credits. Choosing a voice from a one-line description is
@@ -812,10 +833,9 @@ def voice_preview(voice_id: str, request: Request, user=Depends(require_user)):
     read. It holds no customer content, which is why this cache is shared
     while the narration cache is per-user.
     """
-    # Rate limited per user despite being cheap: the first request for a voice
-    # is a paid synthesis, and nothing else stops one account walking the
-    # catalogue in a loop.
-    check_rate_limit("voice_preview", user.id)
+    user, _ = auth
+    identifier = user.id if user else client_ip(request)
+    check_rate_limit("voice_preview", identifier)
     try:
         path = voice_previews.get_or_create(voice_id)
     except voice_previews.PreviewUnavailable as exc:
@@ -839,7 +859,7 @@ def voice_preview(voice_id: str, request: Request, user=Depends(require_user)):
 
 
 @router.get("/api/faceless/capability")
-def faceless_capability(user=Depends(require_user)):
+def faceless_capability(auth=Depends(current_session)):
     """What this tool can do with the providers currently configured.
 
     Returned before the user commits, so the UI can say "visuals will be
@@ -1078,7 +1098,7 @@ def faceless_generate(body: FacelessBody, request: Request,
 # --------------------------------------------------------------------------- #
 
 @router.get("/api/ranking/capability")
-def ranking_capability(user=Depends(require_user)):
+def ranking_capability(auth=Depends(current_session)):
     """Expose optional narration availability before a user spends credits."""
     return ranking_service.describe_capability()
 
@@ -1170,6 +1190,23 @@ def _stream_asset(db, *, clip: Asset, user, disposition: str):
     if not backend.exists(clip.storage_key):
         raise SafeError(404, "File not found.", code="not_found")
 
+    safe_name = storage.safe_display_name(clip.display_name)
+    local_path = backend.local_path(clip.storage_key)
+    if local_path and os.path.isfile(local_path):
+        from fastapi.responses import FileResponse
+        return FileResponse(
+            local_path,
+            media_type=clip.content_type or "video/mp4",
+            filename=safe_name,
+            content_disposition_type=disposition,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Type": clip.content_type or "video/mp4",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     def body():
         with backend.open_stream(clip.storage_key) as fh:
             while True:
@@ -1178,7 +1215,6 @@ def _stream_asset(db, *, clip: Asset, user, disposition: str):
                     break
                 yield chunk
 
-    safe_name = storage.safe_display_name(clip.display_name)
     return StreamingResponse(
         body(), media_type=clip.content_type or "video/mp4",
         headers={
@@ -1196,11 +1232,285 @@ def preview_clip(clip_id: str, user=Depends(require_user), db=Depends(get_db)):
     return _stream_asset(db, clip=clip, user=user, disposition="inline")
 
 
+@router.get("/api/clips/{clip_id}/scenes")
+def get_clip_scenes(clip_id: str,
+                    user=Depends(require_user),
+                    db=Depends(get_db)):
+    """Read-only scene manifest for an owner's clip.
+
+    Owner-scoped. Returns safe shot identities, durations, narration,
+    visual intent, and authoritative provenance. Diagnostics and credentials
+    are never exposed.
+    """
+    if not scene_review.is_scene_editing_enabled():
+        raise SafeError(404, "Not found.", code="not_found")
+    check_rate_limit("clip_scenes", user.id)
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+    return scene_review.manifest(clip)
+
+
+@router.get("/api/clips/{clip_id}/scenes/{beat}/{shot}/preview")
+def preview_clip_scene(clip_id: str,
+                       beat: int,
+                       shot: int,
+                       user=Depends(require_user),
+                       db=Depends(get_db)):
+    """Owner-scoped read-only preview of a single scene's visual asset.
+
+    Enforces clip ownership. Reuses retained cached footage from STOCK_CACHE
+    without any separate media processing pipeline.
+    """
+    if not scene_review.is_scene_editing_enabled():
+        raise SafeError(404, "Not found.", code="not_found")
+    check_rate_limit("clip_scenes", user.id)
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+
+    saved = render_inputs.load(clip.job_id) if clip.job_id else None
+    if not saved or not isinstance(saved.get("shots"), list):
+        raise SafeError(404, "Scene preview not available.", code="preview_unavailable")
+
+    target_path = None
+    for cand in saved["shots"]:
+        cred = cand.get("provenance") or {}
+        if int(cred.get("beat") or 0) == beat and int(cred.get("shot") or 1) == shot:
+            target_path = cand.get("path")
+            break
+
+    if not target_path or not os.path.isfile(target_path):
+        raise SafeError(404, "Scene preview file not found.", code="preview_not_found")
+
+    cache_root = os.path.realpath(scene_review.stock_media_cache())
+    real_target = os.path.realpath(target_path)
+    if not real_target.startswith(cache_root):
+        raise SafeError(404, "Scene preview unavailable.", code="preview_forbidden")
+
+    ext = os.path.splitext(real_target)[1].lower()
+    media_type = "video/mp4"
+    if ext in (".jpg", ".jpeg"):
+        media_type = "image/jpeg"
+    elif ext == ".png":
+        media_type = "image/png"
+    elif ext == ".webp":
+        media_type = "image/webp"
+
+    from fastapi.responses import FileResponse
+    return FileResponse(
+        real_target,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# How a scene-replacement refusal maps to HTTP. A single blanket 409 told a
+# client nothing it could act on: a missing scene is not a conflict, an expired
+# offer is gone rather than contested, and an unavailable checker is the
+# server's problem, not the request's.
+_REPLACEMENT_STATUS = {
+    "feature_disabled": 404,
+    "no_such_scene": 404,
+    "candidate_expired": 410,
+    "candidate_invalid": 409,
+    "verification_unavailable": 503,
+    "inputs_missing": 409,
+    "no_query": 400,
+}
+
+
+def _replacement_error(exc) -> SafeError:
+    return SafeError(_REPLACEMENT_STATUS.get(exc.code, 409), str(exc), code=exc.code)
+
+
+@router.post("/api/clips/{clip_id}/scenes/{beat}/{shot}/replace/propose")
+def propose_scene_replace(clip_id: str,
+                          beat: int,
+                          shot: int,
+                          body: SceneProposeBody | None = None,
+                          user=Depends(require_user),
+                          _csrf=Depends(require_csrf),
+                          db=Depends(get_db)):
+    """Search and verify stock replacement candidates for one scene.
+
+    Owner-scoped. The requirement footage is judged against comes from the
+    server's scene record; the creator's keywords only widen the search. Vision
+    spend is capped per request through JobBudget, and propose has its own rate
+    bucket because - unlike every other scene route - each call can dispatch
+    paid verification.
+    """
+    if not scene_review.is_scene_editing_enabled():
+        raise SafeError(404, "Not found.", code="not_found")
+    check_rate_limit("scene_propose", user.id)
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+    # The search below can run for a minute (stock downloads, Vision calls).
+    # Resolving the session already wrote its last-seen time, so the request
+    # is holding an open write transaction: on Postgres a lock on this
+    # creator's session row, which every other request they make needs, and
+    # on SQLite the whole database. Commit it and hand the connection back
+    # before searching. `clip` and `user` stay readable: expire_on_commit is off.
+    db.commit()
+    db.close()
+
+    query = body.query if body else ""
+    try:
+        return scene_review.propose_scene_replacements(
+            clip, beat=beat, shot=shot, query=query, user=user)
+    except scene_review.ReplacementUnavailable as exc:
+        raise _replacement_error(exc)
+
+
+@router.get("/api/clips/{clip_id}/scenes/{beat}/{shot}/candidate/{candidate_id}/preview")
+def preview_candidate_scene(clip_id: str,
+                            beat: int,
+                            shot: int,
+                            candidate_id: str,
+                            user=Depends(require_user),
+                            db=Depends(get_db)):
+    """Owner-scoped preview of a verified replacement candidate.
+
+    Streams from STOCK_CACHE ensuring candidate belongs to this clip/scene.
+    """
+    if not scene_review.is_scene_editing_enabled():
+        raise SafeError(404, "Not found.", code="not_found")
+    check_rate_limit("clip_scenes", user.id)
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+
+    # Looked up by user as well as clip and scene: an offer id issued to one
+    # account is invisible to every other account even if the id leaked.
+    preview_path = scene_review.get_candidate_preview_path(
+        clip, beat=beat, shot=shot, candidate_id=candidate_id, user=user)
+    if not preview_path or not os.path.isfile(preview_path):
+        raise SafeError(404, "Candidate preview unavailable.", code="preview_unavailable")
+
+    ext = os.path.splitext(preview_path)[1].lower()
+    media_type = "video/mp4"
+    if ext in (".jpg", ".jpeg"):
+        media_type = "image/jpeg"
+    elif ext == ".png":
+        media_type = "image/png"
+    elif ext == ".webp":
+        media_type = "image/webp"
+
+    from fastapi.responses import FileResponse
+    return FileResponse(
+        preview_path,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/api/clips/{clip_id}/scenes/{beat}/{shot}/replace")
+def replace_clip_scene(clip_id: str,
+                       beat: int,
+                       shot: int,
+                       body: SceneCommitBody,
+                       user=Depends(require_user),
+                       _csrf=Depends(require_csrf),
+                       db=Depends(get_db)):
+    """Commit a verified stock media replacement decision for one scene.
+
+    Owner-scoped. Validates candidate ID, records decision in clip metadata,
+    and writes audit trail. The original video export is preserved intact;
+    re-render is deferred to future render phases.
+    """
+    if not scene_review.is_scene_editing_enabled():
+        raise SafeError(404, "Not found.", code="not_found")
+    check_rate_limit("clip_scenes", user.id)
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+
+    try:
+        return scene_review.commit_scene_replacement(
+            db, clip, beat=beat, shot=shot,
+            candidate_id=body.candidateId, actor=user)
+    except scene_review.ReplacementUnavailable as exc:
+        raise _replacement_error(exc)
+
+
 @router.get("/api/clips/{clip_id}/download")
 def download_clip(clip_id: str, user=Depends(require_user), db=Depends(get_db)):
     check_rate_limit("download", user.id)
     clip = owned_clip(db, clip_id=clip_id, user=user)
     return _stream_asset(db, clip=clip, user=user, disposition="attachment")
+
+
+@router.get("/api/clips/{clip_id}/export/fcpxml")
+@router.get("/api/clips/{clip_id}/export/premiere")
+@router.get("/api/clips/{clip_id}/export/edl")
+def export_clip_timeline(clip_id: str, request: Request,
+                         user=Depends(require_user), db=Depends(get_db)):
+    """Export non-destructive timeline project file (fcpxml, premiere, edl) for NLE editing.
+
+    Auto-Editor inspired feature: brings AI-selected cuts and subtitles directly
+    into DaVinci Resolve, Final Cut Pro, or Adobe Premiere Pro.
+    """
+    import re
+    import nle_export
+    check_rate_limit("download", user.id)
+    clip = owned_clip(db, clip_id=clip_id, user=user)
+    if export_gate.held(clip.meta, user):
+        raise SafeError(409, export_gate.explain(clip.meta),
+                        code=export_gate.HELD_CODE)
+    meta = clip.meta or {}
+
+    raw_path = request.url.path.lower()
+    if raw_path.endswith("/fcpxml"):
+        export_format = "fcpxml"
+    elif raw_path.endswith("/premiere"):
+        export_format = "premiere"
+    else:
+        export_format = "edl"
+
+    title = meta.get("video_title_for_youtube_short") or meta.get("title") or f"Clip_{clip_id[:8]}"
+    source_path = meta.get("source_video") or meta.get("source_path") or f"{clip.filename or 'clip.mp4'}"
+
+    edl_ranges = meta.get("edl_ranges")
+    if not edl_ranges:
+        start = float(meta.get("start", 0.0))
+        end = float(meta.get("end", start + (clip.duration_seconds or 30.0)))
+        edl_ranges = [(start, end)]
+
+    subtitles = meta.get("subtitles") or meta.get("words") or []
+    safe_base = re.sub(r"[^A-Za-z0-9_-]", "_", title)[:40]
+
+    if export_format == "fcpxml":
+        content = nle_export.generate_fcpxml(
+            clip_title=title,
+            source_media_path=source_path,
+            cut_ranges=edl_ranges,
+            subtitles=subtitles,
+        )
+        media_type = "application/xml"
+        filename = f"{safe_base}_davinci.fcpxml"
+    elif export_format == "premiere":
+        content = nle_export.generate_premiere_xml(
+            clip_title=title,
+            source_media_path=source_path,
+            cut_ranges=edl_ranges,
+            subtitles=subtitles,
+        )
+        media_type = "application/xml"
+        filename = f"{safe_base}_premiere.xml"
+    else:
+        content = nle_export.generate_edl(
+            clip_title=title,
+            cut_ranges=edl_ranges
+        )
+        media_type = "text/plain"
+        filename = f"{safe_base}.edl"
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+    )
 
 
 @router.post("/api/clips/{clip_id}/release")

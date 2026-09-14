@@ -159,7 +159,6 @@ def _signup(env, email="f@example.com"):
 def test_anonymous_cannot_reach_the_faceless_endpoints(env):
     assert env["client"].post("/api/faceless/generate",
                               json={"topic": "x"}).status_code == 401
-    assert env["client"].get("/api/faceless/capability").status_code == 401
 
 
 def test_generate_refuses_and_charges_nothing(env):

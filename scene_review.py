@@ -38,6 +38,8 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
+import uuid
 
 import export_gate
 import render_inputs
@@ -48,6 +50,11 @@ DECISIONS_KEY = "sceneDecisions"
 
 ACCEPTED = "accepted"
 REPLACED = "replaced"
+# One sentence for both the commit reply and the reloaded manifest, so the
+# creator reads the same thing before and after a refresh.
+# The UI already titles the notice "Replacement saved", so the sentence does not repeat it.
+REPLACEMENT_SAVED_MESSAGE = ("Your current video hasn't changed - this scene will use "
+                             "the new footage when the video is rebuilt.")
 
 
 class ReplacementUnavailable(Exception):
@@ -272,6 +279,9 @@ def replace_scene(clip, *, beat: int, shot: int, query: str, actor) -> dict:
 
 
 def stock_media_cache() -> str:
+    configured = os.environ.get("STOCK_CACHE_DIR", "").strip()
+    if configured:
+        return configured
     import faceless_local
     return faceless_local.STOCK_CACHE
 
@@ -313,7 +323,10 @@ def rerender(db, clip, *, actor) -> dict:
         path = candidate.get("path")
         swap = swaps.get(key)
         if swap:
-            path = swap.get("path")
+            # Operator replacements stored a path; creator decisions store
+            # provider/query/asset id only, and the file is derived here.
+            path = swap.get("path") or resolve_cached_asset(
+                swap.get("provider"), swap.get("query"), swap.get("assetId"))
             credit = {**(swap.get("replacement") or {}),
                       "beat": credit.get("beat"), "shot": credit.get("shot"),
                       "sourceStart": (swap.get("replacement") or {}).get(
@@ -396,3 +409,688 @@ def _restore(db, clip, final: str, attribution: list, swaps: dict) -> int:
     clip.meta = meta
     db.flush()
     return stored.size_bytes
+
+# --------------------------------------------------------------------------- #
+# Phase 6.1: Read-Only Scene Manifest & Inspection
+# --------------------------------------------------------------------------- #
+
+def is_scene_editing_enabled() -> bool:
+    """Feature flag for Scene-Level Control & Inspection (Phase 6.1+).
+    Default false until explicitly enabled in environment."""
+    return (os.environ.get("SCENE_LEVEL_EDITING_ENABLED", "false").strip().lower()
+            in {"1", "true", "yes", "on"})
+
+
+def determine_provenance(entry: dict) -> str:
+    """Authoritative bounded provenance state.
+
+    Bounded states:
+      VERIFIED_STOCK
+      VERIFIED_REAL_SOURCE
+      VERIFIED_AI
+      VERIFIED_PROCEDURAL
+      UNVERIFIED
+    """
+    raw_state = entry.get("provenance_state") or entry.get("verification_state")
+    if raw_state in (
+        "VERIFIED_STOCK",
+        "VERIFIED_REAL_SOURCE",
+        "VERIFIED_AI",
+        "VERIFIED_PROCEDURAL",
+    ):
+        return raw_state
+
+    provider = str(entry.get("provider") or "").lower()
+    if provider in ("rshorts-generated", "procedural", "card"):
+        return "VERIFIED_PROCEDURAL"
+
+    if entry.get("verificationStatus") == "verified" or entry.get("verificationState") == "verified":
+        if provider in ("wikimedia", "nasa"):
+            return "VERIFIED_REAL_SOURCE"
+        if provider in ("cloudflare", "gemini", "imagen", "workers_ai"):
+            return "VERIFIED_AI"
+        return "VERIFIED_STOCK"
+
+    if entry.get("forcedFallback") or entry.get("fallback"):
+        return "VERIFIED_PROCEDURAL"
+
+    return "UNVERIFIED"
+
+
+def _safe_status(entry: dict, made_decision: dict | None = None) -> str:
+    """Creator-safe status code for a shot."""
+    if made_decision:
+        dec = made_decision.get("decision")
+        if dec == ACCEPTED:
+            return "accepted_override"
+        if dec == REPLACED:
+            return "replaced"
+    if entry.get("needsReview"):
+        return "needs_review"
+    prov = determine_provenance(entry)
+    if prov == "VERIFIED_PROCEDURAL":
+        return "card_fallback"
+    if entry.get("verificationStatus") == "verified" or entry.get("verificationState") == "verified":
+        return "verified"
+    return "unverified"
+
+
+def _safe_verification_summary(status: str) -> str:
+    """High-level summary without leaking models, prompts, or exception traces."""
+    if status == "verified":
+        return "Verified against scene requirements."
+    if status == "needs_review":
+        return "Flagged for scene review."
+    if status == "card_fallback":
+        return "Generated typography card."
+    if status == "accepted_override":
+        return "Approved by operator override."
+    if status == "replaced":
+        return "Replacement saved (not re-rendered yet)."
+    return "Verification unconfirmed."
+
+
+def manifest(clip) -> dict:
+    """Read-only, creator-safe scene manifest describing editable visual shots.
+
+    Owner-scoped. Omits all internal diagnostics, provider secrets,
+    exception strings, model IDs, and filesystem paths.
+    """
+    meta = clip.meta if isinstance(clip.meta, dict) else {}
+    job_id = getattr(clip, "job_id", "") or ""
+    saved = render_inputs.load(job_id) if job_id else None
+
+    can_rerender = render_inputs.available(job_id) if job_id else False
+    cache_root = os.path.realpath(stock_media_cache())
+
+    # Extract beats script mapping if inputs are available
+    beats_map = {}
+    saved_shots = []
+    if saved and isinstance(saved.get("script"), dict):
+        for idx, beat_obj in enumerate(saved["script"].get("beats") or []):
+            beats_map[idx + 1] = beat_obj
+    if saved and isinstance(saved.get("shots"), list):
+        saved_shots = saved["shots"]
+
+    attribution_entries = meta.get("attribution") or []
+    made = decisions(meta)
+
+    # Build index of saved shots by beat and shot
+    saved_by_key = {}
+    for candidate in saved_shots:
+        cred = candidate.get("provenance") or {}
+        b = cred.get("beat") or 1
+        s = cred.get("shot") or 1
+        saved_by_key[_key(b, s)] = candidate
+
+    shot_items = []
+    if attribution_entries:
+        for entry in attribution_entries:
+            b = int(entry.get("beat") or 1)
+            s = int(entry.get("shot") or 1)
+            k = _key(b, s)
+            cand = saved_by_key.get(k, {})
+            shot_items.append((b, s, entry, cand))
+    elif saved_shots:
+        for cand in saved_shots:
+            cred = cand.get("provenance") or {}
+            b = int(cred.get("beat") or 1)
+            s = int(cred.get("shot") or 1)
+            shot_items.append((b, s, cred, cand))
+
+    rendered_shots = []
+    total_seconds = 0.0
+
+    for b, s, entry, cand in shot_items:
+        k = _key(b, s)
+        beat_obj = beats_map.get(b, {})
+
+        # Duration calculation
+        seconds = float(cand.get("seconds") or entry.get("duration") or 0.0)
+        if seconds <= 0.0 and getattr(clip, "duration_seconds", None) and len(shot_items) > 0:
+            seconds = float(clip.duration_seconds) / len(shot_items)
+        seconds = round(seconds, 3)
+        total_seconds += seconds
+
+        # Narration
+        narration = str(beat_obj.get("narration") or "")
+        if not narration and isinstance(meta.get("narration"), list):
+            if 0 <= b - 1 < len(meta["narration"]):
+                narration = str(meta["narration"][b - 1])
+
+        # Visual Intent
+        visual_intent = str(entry.get("query") or beat_obj.get("visual_query") or "")
+
+        # MustShow contract (user safe)
+        saved_ms = entry.get("mustShow") or {}
+        must_show = {
+            "subject": str(saved_ms.get("subject") or beat_obj.get("must_show_subject") or ""),
+            "action": str(saved_ms.get("action") or beat_obj.get("must_show_action") or ""),
+            "setting": str(saved_ms.get("setting") or beat_obj.get("must_show_setting") or ""),
+            "relationship": str(saved_ms.get("relationship") or ""),
+            "forbidden": list(saved_ms.get("forbidden") or beat_obj.get("forbidden_substitutions") or []),
+        }
+
+        # Provenance
+        provenance = determine_provenance(entry)
+
+        # Decision
+        dec_rec = made.get(k)
+        decision_info = None
+        if dec_rec:
+            decision_info = {
+                "decision": dec_rec.get("decision"),
+                "at": dec_rec.get("at"),
+            }
+            if dec_rec.get("decision") == REPLACED:
+                decision_info["applied"] = bool(dec_rec.get("applied", False))
+                decision_info["provider"] = dec_rec.get("provider")
+                decision_info["assetId"] = dec_rec.get("assetId")
+                decision_info["message"] = (
+                    REPLACEMENT_SAVED_MESSAGE
+                    if not dec_rec.get("applied") else "Replacement applied."
+                )
+
+        # Status
+        status = _safe_status(entry, dec_rec)
+        summary = _safe_verification_summary(status)
+
+        # Preview capability check: file must exist in STOCK_CACHE
+        cand_path = cand.get("path")
+        preview_available = False
+        if cand_path and os.path.isfile(cand_path):
+            try:
+                real_p = os.path.realpath(cand_path)
+                if real_p.startswith(cache_root):
+                    preview_available = True
+            except OSError:
+                preview_available = False
+
+        clip_id = str(clip.id) if hasattr(clip, "id") else ""
+        preview_url = f"/api/clips/{clip_id}/scenes/{b}/{s}/preview" if (preview_available and clip_id) else None
+
+        rendered_shots.append({
+            "sceneId": k,
+            "beat": b,
+            "shot": s,
+            "seconds": seconds,
+            "narration": narration,
+            "visualIntent": visual_intent,
+            "provenance": provenance,
+            "provider": str(entry.get("provider") or "unknown"),
+            "assetId": str(entry.get("asset_id") or f"{b}-{s}"),
+            "sourceUrl": entry.get("source_url") or None,
+            "status": status,
+            "mustShow": must_show,
+            "verificationSummary": summary,
+            "previewAvailable": preview_available,
+            "previewUrl": preview_url,
+            "decision": decision_info,
+            "canReplace": is_scene_editing_enabled(),
+        })
+
+    clip_duration = float(getattr(clip, "duration_seconds", None) or total_seconds or 0.0)
+
+    return {
+        "clipId": str(getattr(clip, "id", "")),
+        "jobId": job_id,
+        "title": meta.get("title") or getattr(clip, "display_name", "") or f"Clip_{str(getattr(clip, 'id', ''))[:8]}",
+        "state": export_gate.state(meta),
+        "unresolvedCount": export_gate.unresolved_count(meta),
+        "totalDuration": round(clip_duration, 3),
+        "canReRender": can_rerender,
+        "canReplace": is_scene_editing_enabled(),
+        "shots": rendered_shots,
+    }
+
+
+
+# --------------------------------------------------------------------------- #
+# Phase 6.3: Creator Scene-Level Stock Replacement
+# --------------------------------------------------------------------------- #
+#
+# A creator asks for better footage for ONE scene. The server searches stock,
+# runs every candidate through the same scene checker the render uses, and
+# offers back only footage that checker verified. The creator picks one; the
+# choice is recorded, and nothing about the existing MP4 changes.
+#
+# WHAT THE CREATOR CAN AND CANNOT INFLUENCE
+# -----------------------------------------
+# Optional refinement keywords are added to the STOCK SEARCH and nowhere else.
+# The requirement a clip is judged against - what it must show, the world it
+# must be set in, what it must not be - is read from the server's own scene
+# record, and `scene_vision.verify` is never given the creator's text: its
+# signature has no query parameter and its verdict cache is keyed on the
+# server's requirement and story context. Refinement can widen what is FOUND;
+# it cannot lower what PASSES.
+#
+# WHY THE CANDIDATE CACHE IS IN MEMORY
+# ------------------------------------
+# A candidate is a server-issued, short-lived offer: "this clip, verified for
+# this scene, for the next half hour". It is bounded by time and by count, and
+# keyed to the user, clip and scene that asked for it. A restart empties it,
+# which is safe - a commit then fails cleanly with `candidate_expired` and the
+# creator searches again. It is not shared across processes, so the API must
+# run as a single process while this lives here; that is true today (one
+# uvicorn worker) and is a known limit, not an assumption hidden in the code.
+
+import logging
+import threading
+
+log = logging.getLogger("scene_review")
+
+PROPOSAL_TTL_SECONDS = 1800
+# Across every user. A search replaces its own scene's previous offers, so in
+# normal use this is never reached; it exists so a loop cannot grow the process.
+MAX_PROPOSALS = 500
+CANDIDATES_PER_SEARCH = 3
+STOCK_QUERY_ATTEMPTS = 2
+
+# Why a search found nothing, as a stable code. The creator sees one plain
+# sentence either way; the code exists so an operator can tell stock that is
+# genuinely missing from a search that stopped early, which call for completely
+# different fixes.
+NO_CANDIDATES = "no_candidates"            # nothing usable came back at all
+NO_MATCH = "no_match"                      # looked, and nothing matched
+BUDGET_EXHAUSTED = "budget_exhausted"      # stopped with candidates unchecked
+SEARCH_UNAVAILABLE = "search_unavailable"  # every stock provider errored
+VERIFICATION_FAILED = "verification_failed"  # the checker errored mid-search
+
+_PROPOSALS: dict[str, dict] = {}
+_PROPOSALS_LOCK = threading.Lock()
+
+
+def replace_vision_budget() -> int:
+    """Vision calls one replacement search may dispatch. Default 5, max 10.
+
+    Enforced through `JobBudget`, the same ceiling object the render uses, so
+    a cached verdict is refunded rather than counted as spend.
+    """
+    try:
+        value = int(os.environ.get("SCENE_REPLACE_MAX_VISION_CALLS", "5").strip() or 5)
+    except ValueError:
+        value = 5
+    return max(1, min(value, 10))
+
+
+def _scene_prefix(user_id, clip_id, beat: int, shot: int) -> str:
+    return f"{user_id}:{clip_id}:{int(beat)}:{int(shot)}:"
+
+
+def _proposal_key(user_id, clip_id, beat: int, shot: int, candidate_id: str) -> str:
+    return _scene_prefix(user_id, clip_id, beat, shot) + str(candidate_id)
+
+
+def _prune_locked(now: float) -> None:
+    for key in [k for k, v in _PROPOSALS.items() if v["expires_at"] <= now]:
+        _PROPOSALS.pop(key, None)
+
+
+def _store_proposals(user_id, clip_id, beat: int, shot: int, entries: list) -> None:
+    """Replace this scene's offers with a new search's, within the global cap."""
+    now = time.time()
+    prefix = _scene_prefix(user_id, clip_id, beat, shot)
+    with _PROPOSALS_LOCK:
+        _prune_locked(now)
+        # A new search supersedes the last one for the same scene. Leaving the
+        # old offers live would let a creator commit a candidate from results
+        # they have already replaced on screen.
+        for key in [k for k in _PROPOSALS if k.startswith(prefix)]:
+            _PROPOSALS.pop(key, None)
+        for entry in entries:
+            _PROPOSALS[prefix + entry["candidate_id"]] = entry
+        overflow = len(_PROPOSALS) - MAX_PROPOSALS
+        if overflow > 0:
+            oldest = sorted(_PROPOSALS, key=lambda k: _PROPOSALS[k]["created_at"])
+            for key in oldest[:overflow]:
+                _PROPOSALS.pop(key, None)
+
+
+def _lookup_proposal(user_id, clip_id, beat: int, shot: int, candidate_id: str):
+    """A live offer for exactly this user, clip and scene - or None.
+
+    Keyed on all four, so a candidate id issued for one scene cannot be
+    committed to another, and one issued to one account is invisible to every
+    other account even if the id itself leaked.
+    """
+    key = _proposal_key(user_id, clip_id, beat, shot, candidate_id)
+    with _PROPOSALS_LOCK:
+        _prune_locked(time.time())
+        proposal = _PROPOSALS.get(key)
+        return dict(proposal) if proposal else None
+
+
+def reset_proposals_for_tests() -> None:
+    with _PROPOSALS_LOCK:
+        _PROPOSALS.clear()
+
+
+def resolve_cached_asset(provider: str, query: str, asset_id: str,
+                         variant: str = "full") -> str | None:
+    """The cache file for one stock asset, derived rather than remembered.
+
+    Stock cache names are `sha256(provider, query, asset_id)` plus a variant
+    suffix, so a decision needs to store only those three values - never a
+    filesystem path. Validated here: a regular file, inside the cache, not a
+    symlink.
+    """
+    if not (provider and asset_id):
+        return None
+    cache = os.path.realpath(stock_media_cache())
+    key = stock_media._asset_key(str(provider), str(query or ""), str(asset_id))
+    suffix = "-preview" if variant == "preview" else ""
+    try:
+        names = os.listdir(cache)
+    except OSError:
+        return None
+    for name in sorted(names):
+        stem, ext = os.path.splitext(name)
+        if stem != f"{key}{suffix}" or not ext:
+            continue
+        path = os.path.join(cache, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        if os.path.commonpath([os.path.realpath(path), cache]) != cache:
+            continue
+        return path
+    return None
+
+
+def _user_id(user) -> str:
+    return str(getattr(user, "id", "") or "")
+
+
+def propose_scene_replacements(clip, *, beat: int, shot: int, query: str = "",
+                               user=None, max_candidates: int = CANDIDATES_PER_SEARCH) -> dict:
+    """Search for verified replacement footage for one scene.
+
+    Returns only candidates the scene checker VERIFIED. `no_verified_candidate`
+    is a successful, safe answer - it means the current visual stays, not that
+    something went wrong. Unverified footage is never offered, whatever the
+    reason it could not be checked.
+    """
+    import job_budget
+
+    if not is_scene_editing_enabled():
+        raise ReplacementUnavailable("Scene editing is not enabled.", code="feature_disabled")
+
+    meta = clip.meta if isinstance(clip.meta, dict) else {}
+    entry = _entry_for(meta, beat, shot)
+    if entry is None:
+        raise ReplacementUnavailable("No such scene in this export.", code="no_such_scene")
+
+    job_id = getattr(clip, "job_id", "") or ""
+    saved = render_inputs.load(job_id) if job_id else None
+    if saved is None:
+        raise ReplacementUnavailable(
+            "The inputs for this render were not retained, so its scenes "
+            "cannot be replaced.", code="inputs_missing")
+
+    # Refuse before downloading anything if nothing can be verified. Offering
+    # footage no checker looked at is the one outcome this feature must never
+    # produce, so an unavailable checker is a clean "not right now".
+    if not scene_vision.enabled() or not os.environ.get("GEMINI_API_KEY", "").strip():
+        raise ReplacementUnavailable(
+            "Footage checking is unavailable right now, so replacements can't "
+            "be offered.", code="verification_unavailable")
+
+    span = 0.0
+    for candidate in saved.get("shots") or []:
+        credit = candidate.get("provenance") or {}
+        if (credit.get("beat") or 0) == beat and credit.get("shot", 1) == shot:
+            span = float(candidate.get("seconds") or 0.0)
+            break
+    if span <= 0:
+        span = float(entry.get("duration") or 0.0)
+    if span <= 0:
+        raise ReplacementUnavailable("That scene has no duration recorded.", code="no_such_scene")
+
+    # Authoritative requirement, from the server's scene record only.
+    must_show = _requirement_from(entry)
+    script = saved.get("script") if isinstance(saved.get("script"), dict) else {}
+    context = str(script.get("story_context") or "")
+    narration = ""
+    beats = script.get("beats") if isinstance(script.get("beats"), list) else []
+    if 0 <= beat - 1 < len(beats):
+        narration = str(beats[beat - 1].get("narration") or "")
+    if not narration and isinstance(meta.get("narration"), list):
+        if 0 <= beat - 1 < len(meta["narration"]):
+            narration = str(meta["narration"][beat - 1])
+
+    wanted = " ".join(str(query or "").split())[:100]
+    original = " ".join(str(entry.get("query") or "").split())[:100]
+    search_queries = []
+    if wanted:
+        search_queries.append(wanted)
+    if original and original.lower() != wanted.lower():
+        search_queries.append(original)
+    search_queries = search_queries[:STOCK_QUERY_ATTEMPTS]
+    if not search_queries:
+        raise ReplacementUnavailable("Give a search query to try.", code="no_query")
+
+    cache_dir = stock_media_cache()
+    used = {f"{item.get('provider')}:{item.get('asset_id')}"
+            for item in (meta.get("attribution") or []) if item.get("asset_id")}
+    for dec in decisions(meta).values():
+        if dec.get("provider") and dec.get("assetId"):
+            used.add(f"{dec.get('provider')}:{dec.get('assetId')}")
+
+    raw, seen, searches, search_failures = [], set(used), 0, 0
+    for q in search_queries:
+        for provider, adapter in stock_media.ADAPTERS.items():
+            if not stock_media.enabled(provider, True):
+                continue
+            searches += 1
+            try:
+                found = stock_media._search_cached(provider, adapter, q, cache_dir)
+            except Exception as exc:                      # provider outage
+                search_failures += 1
+                log.info("scene replace search failed: %s %s", provider, type(exc).__name__)
+                continue
+            for asset in found:
+                marker = f"{asset.provider}:{asset.asset_id}"
+                if marker in seen or not stock_media.acceptable(asset, span):
+                    continue
+                seen.add(marker)
+                raw.append((asset, q))
+
+    shortlist = []
+    for asset, q in raw:
+        if stock_media.is_animation_or_cartoon(asset):
+            continue
+        contradicts, _why = stock_media.detect_semantic_contradiction(
+            asset, q, must_show=must_show, narration=narration)
+        if not contradicts:
+            shortlist.append((asset, q))
+    shortlist.sort(key=lambda item: stock_media.relevance_score(
+        item[0], item[1], span, must_show=must_show, narration=narration), reverse=True)
+
+    budget = job_budget.JobBudget(max_vision_calls=replace_vision_budget(),
+                                  max_seconds=120.0)
+    uid = _user_id(user)
+    clip_id = str(getattr(clip, "id", ""))
+    stats = {"searches": searches, "searchFailures": search_failures,
+             "retrieved": len(raw), "shortlisted": len(shortlist),
+             "dispatched": 0, "cached": 0, "rejected": 0, "unchecked": 0,
+             "unverifiable": 0}
+    offers, verified = [], []
+    stopped_by_budget = checker_failed = False
+
+    for position, (asset, q) in enumerate(shortlist):
+        if len(verified) >= max_candidates:
+            break
+        if not budget.claim_vision_call():
+            stopped_by_budget = True
+            stats["unchecked"] = len(shortlist) - position
+            break
+        try:
+            prev_path, _prev = stock_media.download_cached(asset, q, cache_dir, variant="preview")
+        except Exception:
+            budget.release_vision_call(cached=True)       # nothing was inspected
+            continue
+        started = time.monotonic()
+        verdict = scene_vision.verify(prev_path, must_show, cache_dir,
+                                      duration=span, context=context)
+        if verdict is not None and verdict.cached:
+            budget.release_vision_call(cached=True)
+            stats["cached"] += 1
+        else:
+            budget.release_vision_call(cached=False, seconds=time.monotonic() - started)
+            stats["dispatched"] += 1
+        if verdict is None or not verdict.inspected:
+            # Nobody looked. That is not a rejection and says nothing about
+            # the footage, so it must not be reported as "nothing matched".
+            # An unreadable file is this clip's problem; anything else is the
+            # checker itself failing (quota, outage), and every later check
+            # would fail the same way - stop instead of spending the search.
+            stats["unverifiable"] += 1
+            if verdict is None or verdict.detail != "no frames could be read":
+                checker_failed = True
+                stats["unchecked"] = len(shortlist) - position - 1
+                break
+            continue
+        if not verdict.usable():
+            stats["rejected"] += 1
+            continue
+        try:
+            full_path, full_prov = stock_media.download_cached(asset, q, cache_dir, variant="full")
+        except Exception:
+            full_path, full_prov = prev_path, _prev
+        candidate_id = uuid.uuid4().hex
+        now = time.time()
+        offers.append({
+            "candidate_id": candidate_id, "user_id": uid, "clip_id": clip_id,
+            "beat": int(beat), "shot": int(shot),
+            "asset_id": str(asset.asset_id), "provider": str(asset.provider),
+            "query": q, "duration": round(float(asset.duration or span), 2),
+            "credit": {k: v for k, v in (full_prov or {}).items() if k != "vision"},
+            "verification": {"state": verdict.state, "confidence": verdict.confidence},
+            "created_at": now, "expires_at": now + PROPOSAL_TTL_SECONDS,
+        })
+        verified.append({
+            "candidateId": candidate_id,
+            "previewUrl": (f"/api/clips/{clip_id}/scenes/{beat}/{shot}"
+                           f"/candidate/{candidate_id}/preview"),
+            "duration": round(float(asset.duration or span), 2),
+            "provenance": "VERIFIED_STOCK",
+            "provider": str(asset.provider),
+            "status": "verified",
+        })
+
+    # Always store, even empty: an empty search must still retire the scene's
+    # previous offers, or an old candidate stays committable behind new results.
+    _store_proposals(uid, clip_id, beat, shot, offers)
+
+    if verified:
+        reason = None
+    elif search_failures and search_failures == searches:
+        reason = SEARCH_UNAVAILABLE
+    elif not shortlist:
+        reason = NO_CANDIDATES
+    elif checker_failed:
+        reason = VERIFICATION_FAILED
+    elif stopped_by_budget:
+        reason = BUDGET_EXHAUSTED
+    else:
+        reason = NO_MATCH
+    log.info("scene replace clip=%s scene=%s:%s verified=%d reason=%s stats=%s",
+             clip_id[:8], beat, shot, len(verified), reason, stats)
+
+    scene_id = f"{beat}:{shot}"
+    if verified:
+        return {"sceneId": scene_id, "status": "verified_candidates_found",
+                "candidates": verified}
+    return {"sceneId": scene_id, "status": "no_verified_candidate",
+            "reason": reason, "candidates": []}
+
+
+def get_candidate_preview_path(clip, beat: int, shot: int, candidate_id: str,
+                               user=None) -> str | None:
+    """The preview file for a live offer this user owns, or None.
+
+    Resolved from the offer's own provider/query/asset id rather than a stored
+    path, and validated to sit inside the stock cache.
+    """
+    proposal = _lookup_proposal(_user_id(user), str(getattr(clip, "id", "")),
+                                beat, shot, candidate_id)
+    if not proposal:
+        return None
+    return (resolve_cached_asset(proposal["provider"], proposal["query"],
+                                 proposal["asset_id"], variant="preview")
+            or resolve_cached_asset(proposal["provider"], proposal["query"],
+                                    proposal["asset_id"], variant="full"))
+
+
+def commit_scene_replacement(db, clip, *, beat: int, shot: int,
+                             candidate_id: str, actor) -> dict:
+    """Record the creator's choice for one scene. The MP4 is not touched.
+
+    Stores what identifies the footage and why it was accepted - never a
+    filesystem path, which is re-derived from provider, query and asset id
+    when the video is next rendered. One current decision per scene; the full
+    history lives in the audit log, not in clip.meta.
+    """
+    if not is_scene_editing_enabled():
+        raise ReplacementUnavailable("Scene editing is not enabled.", code="feature_disabled")
+    meta = clip.meta if isinstance(clip.meta, dict) else {}
+    if _entry_for(meta, beat, shot) is None:
+        raise ReplacementUnavailable("No such scene in this export.", code="no_such_scene")
+
+    proposal = _lookup_proposal(_user_id(actor), str(getattr(clip, "id", "")),
+                                beat, shot, candidate_id)
+    if not proposal:
+        raise ReplacementUnavailable("This option has expired. Search again.",
+                                     code="candidate_expired")
+    if (proposal.get("verification") or {}).get("state") != scene_vision.VERIFIED:
+        # Unreachable by construction - only verified offers are stored - and
+        # checked anyway, because this is the line that must never be crossed.
+        raise ReplacementUnavailable("That option was not verified.", code="candidate_invalid")
+    if not resolve_cached_asset(proposal["provider"], proposal["query"], proposal["asset_id"]) \
+            and not resolve_cached_asset(proposal["provider"], proposal["query"],
+                                         proposal["asset_id"], variant="preview"):
+        raise ReplacementUnavailable("That footage is no longer available. Search again.",
+                                     code="candidate_expired")
+
+    from db import utcnow
+    import accounts
+
+    scene_id = f"{beat}:{shot}"
+    message = REPLACEMENT_SAVED_MESSAGE
+    existing = decisions(meta).get(_key(beat, shot))
+    if (existing and existing.get("decision") == REPLACED
+            and existing.get("assetId") == proposal["asset_id"]
+            and existing.get("provider") == proposal["provider"]):
+        return {"success": True, "sceneId": scene_id, "status": "replaced",
+                "idempotent": True, "message": message,
+                "decision": {"decision": REPLACED, "at": existing.get("at"),
+                             "provider": existing.get("provider"),
+                             "assetId": existing.get("assetId"), "applied": False}}
+
+    now_iso = utcnow().isoformat()
+    clip.meta = _record(meta, beat, shot, {
+        "decision": REPLACED,
+        "by": getattr(actor, "id", None),
+        "at": now_iso,
+        "sceneId": scene_id,
+        "provider": proposal["provider"],
+        "assetId": proposal["asset_id"],
+        "query": proposal["query"],
+        "verified": True,
+        "verificationState": scene_vision.VERIFIED,
+        "provenance": "VERIFIED_STOCK",
+        "replacement": proposal["credit"],
+        "applied": False,
+    })
+    accounts.audit(db, action="clip.scene_replaced_by_creator",
+                   actor_user_id=getattr(actor, "id", None),
+                   subject_user_id=getattr(clip, "user_id", None),
+                   object_type="asset", object_id=getattr(clip, "id", None),
+                   detail={"sceneId": scene_id, "provider": proposal["provider"],
+                           "assetId": proposal["asset_id"], "query": proposal["query"],
+                           "provenance": "VERIFIED_STOCK", "applied": False})
+    db.commit()
+    return {"success": True, "sceneId": scene_id, "status": "replaced",
+            "idempotent": False, "message": message,
+            "decision": {"decision": REPLACED, "at": now_iso,
+                         "provider": proposal["provider"],
+                         "assetId": proposal["asset_id"], "applied": False}}

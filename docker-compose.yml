@@ -1,42 +1,29 @@
 services:
   backend:
     build: .
-    container_name: openshorts-backend
+    container_name: prompttoshort-backend
+    restart: unless-stopped
     ports:
       - "8000:8000"
-    volumes:
-      - .:/app
-      - /app/__pycache__
-      - ./output:/app/output
-    restart: unless-stopped
-
-  frontend:
-    build:
-      context: ./dashboard
-      target: dev
-    container_name: openshorts-frontend
-    ports:
-      - "5175:5173"
-    volumes:
-      - ./dashboard:/app
-      - /app/node_modules
-    restart: unless-stopped
-    depends_on:
-      - backend
-
-  renderer:
-    build:
-      context: .
-      dockerfile: render-service/Dockerfile
-    container_name: openshorts-renderer
-    ports:
-      - "3100:3100"
-    volumes:
-      - ./output:/output
+    env_file:
+      - .env
     environment:
-      - REMOTION_BUNDLE_PATH=/app/remotion
-      - OUTPUT_DIR=/output
-      - PORT=3100
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./output:/app/output
+      - ./private_storage:/app/private_storage
+
+  worker:
+    build: .
+    container_name: prompttoshort-worker
+    command: ["python", "worker.py"]
     restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./output:/app/output
+      - ./private_storage:/app/private_storage
     depends_on:
       - backend

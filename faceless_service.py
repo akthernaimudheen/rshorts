@@ -467,7 +467,7 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     # driven by the shot list rather than the per-beat durations. The total
     # length is identical either way, so narration and captions are unchanged.
     final = faceless_local.assemble(script, broll, durations, vo_wav, workdir,
-                                    log=_relay(stage), music=False,
+                                    log=_relay(stage), music=True,
                                     shot_list=shots,
                                     timeline=timeline, style=style)
 

@@ -1,4 +1,4 @@
-import { ShieldAlert, ShieldCheck, ShieldX } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, ShieldX, Film } from 'lucide-react';
 
 /*
  * What the owner is told about a scene review.
@@ -14,7 +14,7 @@ import { ShieldAlert, ShieldCheck, ShieldX } from 'lucide-react';
  * as "the video is ready and something is broken"; no control at all reads as
  * "it is not ready yet", which is the true statement.
  */
-export default function SceneReviewNotice({ clip, onRelease, busy }) {
+export default function SceneReviewNotice({ clip, onRelease, busy, onInspectScenes, sceneEditingEnabled }) {
   const state = clip?.state;
   if (!state || state === 'verified') return null;
 
@@ -61,12 +61,27 @@ export default function SceneReviewNotice({ clip, onRelease, busy }) {
           These ones we could not confirm. Take the video as it is, or make
           another. You are charged only when you take it.
         </p>
-        {onRelease && (
-          <button type="button" className="scene-review__take"
-                  onClick={() => onRelease(clip)} disabled={busy}>
-            {busy ? 'Taking…' : 'Take it anyway'}
-          </button>
-        )}
+        <div className="scene-review__actions">
+          {sceneEditingEnabled && onInspectScenes && (
+            <button
+              type="button"
+              className="scene-review__inspect-btn"
+              onClick={() => onInspectScenes(clip)}
+            >
+              <Film size={14} aria-hidden="true" /> Review scenes
+            </button>
+          )}
+          {onRelease && (
+            <button
+              type="button"
+              className="scene-review__take"
+              onClick={() => onRelease(clip)}
+              disabled={busy}
+            >
+              {busy ? 'Taking…' : 'Take it anyway'}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

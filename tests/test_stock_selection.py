@@ -69,7 +69,7 @@ def test_relevance_is_a_fraction_of_the_query_not_a_raw_count():
 
     exact_score = relevance_score(exact, "ocean waves", 5.0)
     partial_score = relevance_score(partial, "ocean waves crashing rocks shore", 5.0)
-    assert exact_score[1] > partial_score[1]
+    assert exact_score[2] > partial_score[2]
 
 
 def test_video_always_outranks_an_image():
@@ -89,11 +89,11 @@ def test_portrait_outranks_landscape_at_equal_relevance():
 
 def test_ranking_survives_an_asset_without_tags():
     """Not every adapter populates tags; the scorer must not require them."""
-    assert relevance_score(_asset(title="ocean waves"), "ocean", 5.0)[1] > 0
+    assert relevance_score(_asset(title="ocean waves"), "ocean", 5.0)[2] > 0
 
 
 def test_an_empty_query_does_not_divide_by_zero():
-    assert relevance_score(_asset(title="anything"), "", 5.0)[1] == 0.0
+    assert relevance_score(_asset(title="anything"), "", 5.0)[2] == 0.0
 
 
 # --------------------------------------------------------------------------- #

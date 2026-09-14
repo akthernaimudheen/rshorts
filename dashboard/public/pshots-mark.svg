@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none" role="img" aria-label="PShots mark">
+  <!-- Four angular blades forming a frame aperture -->
+  <!-- Top-left blade -->
+  <path d="M2 2 L16 2 L10 10 L2 16 Z" fill="#2457FF"/>
+  <!-- Top-right blade -->
+  <path d="M38 2 L24 2 L30 10 L38 16 Z" fill="#2457FF"/>
+  <!-- Bottom-right blade -->
+  <path d="M38 38 L24 38 L30 30 L38 24 Z" fill="#2457FF"/>
+  <!-- Bottom-left blade -->
+  <path d="M2 38 L16 38 L10 30 L2 24 Z" fill="#2457FF"/>
+  <!-- Inner corner accents (ice blue) -->
+  <path d="M10 10 L14 12 L12 14 Z" fill="#8EA6FF" opacity="0.7"/>
+  <path d="M30 10 L26 12 L28 14 Z" fill="#8EA6FF" opacity="0.7"/>
+  <path d="M30 30 L26 28 L28 26 Z" fill="#8EA6FF" opacity="0.7"/>
+  <path d="M10 30 L14 28 L12 26 Z" fill="#8EA6FF" opacity="0.7"/>
+</svg>

@@ -198,7 +198,7 @@ def test_the_route_requires_a_signed_in_user():
     source = inspect.getsource(api_beta.voice_preview)
     assert "require_user" in inspect.getsource(api_beta).split(
         "def voice_preview")[0].rsplit("@router.get", 1)[-1] or \
-        "user=Depends(require_user)" in source
+        "auth=Depends(current_session)" in source
 
 
 def test_the_route_is_rate_limited():

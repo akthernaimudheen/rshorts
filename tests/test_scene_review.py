@@ -131,7 +131,7 @@ def test_a_replacement_is_verified_by_the_same_checker(monkeypatch, tmp_path,
     seen = {}
 
     def fake_fetch(queries, seconds, cache, log=print, exclude=None,
-                   inspect=None, inspect_budget=0):
+                   inspect=None, inspect_budget=0, **kwargs):
         seen["queries"] = list(queries)
         seen["inspect"] = inspect is not None
         seen["budget"] = inspect_budget

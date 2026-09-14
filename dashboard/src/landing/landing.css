@@ -1,0 +1,185 @@
+/* ─── PromptToShort SaaS Design Tokens & Foundation ─────────────────── */
+:root {
+  --graphite:      #060709;
+  --surface-base:  #0B0D12;
+  --surface-card:  #10131A;
+  --surface-hover: #161A24;
+  
+  --cobalt:        #00E5FF;
+  --sky:           #80F2FF;
+  --soft-white:    #F3F4F6;
+  --smoke:         #9CA3AF;
+  --muted-text:    #6B7280;
+
+  /* Active theme tokens */
+  --page-bg:       #060709;
+  --accent:        #00E5FF;
+  --accent-hover:  #00B8D9;
+  --accent-soft:   #80F2FF;
+  --accent-glow:   rgba(0, 229, 255, 0.18);
+  
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+}
+
+/* ─── Root Scoped Container & Typography ────────────────────────────── */
+.landing-root {
+  background-color: var(--page-bg);
+  color: var(--soft-white);
+  font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.landing-root::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.03'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 50;
+  opacity: 0.03;
+}
+
+.container-landing {
+  width: 100%;
+  max-width: 1280px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+@media (min-width: 640px) {
+  .container-landing {
+    padding-left: 2rem;
+    padding-right: 2rem;
+  }
+}
+
+/* ─── Typography Utility Classes ────────────────────────────────────── */
+.font-display {
+  font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  letter-spacing: -0.025em;
+}
+
+.font-mono-label {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+/* ─── Accent & Surface Color Utilities ──────────────────────────────── */
+.text-accent { color: var(--accent); }
+.bg-accent { background-color: var(--accent); }
+.border-accent { border-color: var(--accent); }
+
+/* ─── Button Foundation ─────────────────────────────────────────────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 0.875rem;
+  letter-spacing: -0.01em;
+  border-radius: 10px;
+  padding: 0.75rem 1.5rem;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  min-height: 44px;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  transform: translateY(-1px);
+}
+
+.btn:active {
+  transform: translateY(0);
+}
+
+.btn-primary {
+  background-color: var(--accent);
+  color: #000000;
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 0 24px var(--accent-glow);
+}
+
+.btn-primary:hover {
+  background-color: var(--accent-hover);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6), 0 0 32px rgba(0, 229, 255, 0.35);
+}
+
+.btn-ghost {
+  background-color: rgba(255, 255, 255, 0.04);
+  color: var(--soft-white);
+  border: 1px solid var(--border-subtle);
+}
+
+.btn-ghost:hover {
+  border-color: var(--border-strong);
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* ─── Card Foundation ───────────────────────────────────────────────── */
+.saas-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.saas-card:hover {
+  border-color: var(--border-strong);
+}
+
+/* ─── Hero & Demonstration Utilities ────────────────────────────────── */
+.font-anton {
+  font-family: 'Anton', 'Space Grotesk', sans-serif;
+  letter-spacing: 0.04em;
+}
+
+.hero-grid-bg {
+  background-size: 40px 40px;
+  background-image: 
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+}
+
+.hero-glow-radial {
+  background: radial-gradient(circle at 50% 15%, rgba(0, 229, 255, 0.15) 0%, rgba(128, 242, 255, 0.05) 35%, transparent 70%);
+}
+
+.phone-mockup-glow {
+  box-shadow: 
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 0 60px -15px rgba(37, 99, 235, 0.25),
+    0 25px 50px -12px rgba(0, 0, 0, 0.9);
+}
+
+@keyframes eq-bounce-1 {
+  0%, 100% { height: 4px; }
+  50% { height: 16px; }
+}
+@keyframes eq-bounce-2 {
+  0%, 100% { height: 14px; }
+  50% { height: 6px; }
+}
+@keyframes eq-bounce-3 {
+  0%, 100% { height: 8px; }
+  50% { height: 18px; }
+}
+
+.eq-bar-1 { animation: eq-bounce-1 0.7s ease-in-out infinite alternate; }
+.eq-bar-2 { animation: eq-bounce-2 0.55s ease-in-out infinite alternate; }
+.eq-bar-3 { animation: eq-bounce-3 0.85s ease-in-out infinite alternate; }
+
+/* ─── Reduced motion ────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

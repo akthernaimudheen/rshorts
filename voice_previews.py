@@ -125,6 +125,8 @@ def sample_path(voice: str) -> str:
 def cached(voice: str) -> str | None:
     path = sample_path(voice)
     if os.path.isfile(path) and os.path.getsize(path) > 1000:
+        import narration_provider
+        narration_provider.finalize_wav_header(path)
         return path
     return None
 
@@ -178,6 +180,7 @@ def get_or_create(voice: str, log=None) -> str:
         # Only counted once a real file landed, so a failing provider cannot
         # burn the allowance without producing anything.
         os.replace(temporary, path)
+        narration_provider.finalize_wav_header(path)
         _note_synthesis()
         say(f"voice preview synthesised for {key} ({model})")
         return path

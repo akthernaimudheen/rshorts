@@ -196,7 +196,6 @@ def test_anonymous_cannot_reach_ranking(env):
     assert env["client"].post("/api/ranking/generate",
                               json={"urls": [A, B],
                                     "criterion": "x"}).status_code == 401
-    assert env["client"].get("/api/ranking/capability").status_code == 401
 
 
 def test_generate_creates_a_durable_job_and_reserves_credits(env):

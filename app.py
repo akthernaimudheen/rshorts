@@ -1743,7 +1743,7 @@ app.add_middleware(
     allow_origins=_ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
+    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token", "Range", "Accept"],
     # Without this the browser hides them from fetch(), so the clip download had
     # no total to measure against and could not show progress. Safelisted or not,
     # they only become readable to JS once they are named here.
@@ -2080,6 +2080,7 @@ async def _database_ready():
 
 
 @app.get("/health")
+@app.get("/api/health")
 async def health():
     """Liveness. Deliberately dependency-free."""
     return {"status": "ok"}
@@ -6562,6 +6563,16 @@ async def ranking_status(job_id: str, request: Request):
 _DASHBOARD_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "dashboard", "dist")
 
+class CachedStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope) -> Response:
+        response = await super().get_response(path, scope)
+        if path.startswith("assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif path in ("", "index.html"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if os.path.isdir(_DASHBOARD_DIST):
     _DASHBOARD_INDEX = os.path.join(_DASHBOARD_DIST, "index.html")
 
@@ -6582,8 +6593,13 @@ if os.path.isdir(_DASHBOARD_DIST):
     # a rename stays a rename rather than a code change. "/" keeps the title
     # already in the built file, which the identity test pins.
     _PAGE_TITLES = {
-        "/privacy": "Privacy Policy",
-        "/terms": "Terms of Service",
+        "/privacy": {"title": "Privacy Policy", "desc": "Privacy policy and data handling practices for PromptToShort."},
+        "/terms": {"title": "Terms of Service", "desc": "Terms of service and acceptable use policy for PromptToShort."},
+        "/app": {"title": "Creation Studio", "desc": "Access the PromptToShort creation studio."},
+        "/pricing": {"title": "Pricing", "desc": "Pricing details and beta access information for PromptToShort."},
+        "/faceless-video-generator": {"title": "AI Faceless Video Generator", "desc": "Generate faceless videos with AI voiceover and stock footage."},
+        "/video-to-shorts": {"title": "Video to Shorts Converter", "desc": "Convert long-form videos into viral short-form content."},
+        "/script-to-video": {"title": "Script to Video", "desc": "Turn any script into a fully produced short video."},
     }
 
     def _index_html(path: str = "/") -> str:
@@ -6605,12 +6621,96 @@ if os.path.isdir(_DASHBOARD_DIST):
         html = (html.replace("__SITE_ORIGIN__", origin)
                     .replace("__ROBOTS_POLICY__", policy)
                     .replace("__PAGE_PATH__", path))
-        section = _PAGE_TITLES.get(path)
-        if section:
-            title = f"{section} · {product_config.PRODUCT_NAME}"
-            html = re.sub(r"<title>.*?</title>",
-                          lambda _: f"<title>{title}</title>", html, count=1)
+        page_meta = _PAGE_TITLES.get(path)
+        if page_meta:
+            title = f"{page_meta['title']} · {product_config.PRODUCT_NAME}"
+            desc = page_meta['desc']
+            html = re.sub(r"<title>.*?</title>", lambda _: f"<title>{title}</title>", html, count=1)
+            html = re.sub(r'content="PromptToShort \| Premium AI Video Generator"', f'content="{title}"', html)
+            html = re.sub(r'content="Turn Ideas and Prompts into Publish-Ready Shorts in Seconds."', f'content="{desc}"', html)
+
+        # Server-side SEO fallback: inject semantic content inside <div id="root">
+        # so search engine crawlers without JS execution can index the page.
+        # The React app hydrates over this content on mount.
+        seo_fallback = _seo_fallback_content(path, origin)
+        if seo_fallback:
+            html = html.replace('<div id="root"></div>',
+                                f'<div id="root">{seo_fallback}</div>')
         return html
+
+    def _seo_fallback_content(path: str, origin: str) -> str:
+        """Pre-rendered semantic HTML for search engine bots.
+
+        Modern bots execute JS, but many social-media crawlers and preview
+        generators do not. This gives them indexable, structured text that
+        accurately represents each public page. The React app replaces this
+        content entirely on hydration, so visitors with JS never see it.
+        """
+        name = product_config.PRODUCT_NAME
+        if path == "/":
+            return (
+                f'<main><h1>Turn Ideas and Prompts into Publish-Ready Shorts in Seconds.</h1>'
+                '<p>Generate complete 9:16 vertical videos with Deepgram Aura-2 neural narration, kinetic karaoke subtitles, beat-synced B-roll pacing, and multi-track NLE timeline export for DaVinci Resolve and Premiere Pro.</p>'
+                '<section><h2>How {name} Works</h2>'
+                '<ol><li><strong>Prompt &amp; Hook Synthesis</strong> — Our narrative LLM crafts a compelling hook.</li>'
+                '<li><strong>Cinematic Assets &amp; Audio</strong> — Native 9:16 vertical rendering, realistic voice clones, and dynamic background audio.</li>'
+                '<li><strong>Ready for Feed</strong> — Export your generated Shorts instantly or download the multi-track NLE timeline.</li></ol>'
+                '</section>'
+                '<section><h2>Engineered for Quality</h2>'
+                '<ul><li>Automatic cliffhanger structuring</li>'
+                '<li>Dynamic tone control</li>'
+                '<li>Explore our <a href="/video-to-shorts">Video to Shorts Converter</a></li>'
+                '<li>Check out the <a href="/faceless-video-generator">Faceless Video Generator</a></li>'
+                '</ul>'
+                '</section></main>'
+            )
+        if path == "/pricing":
+            return (
+                f'<main><h1>Pricing — {name}</h1>'
+                '<p>Request access to the private beta to start creating AI-generated short videos.</p>'
+                '<section><h2>Private Beta</h2>'
+                '<p>Currently available by request. Beta users receive an initial credit allocation for evaluation.</p>'
+                '<p><a href="/">Return to Home</a></p></section>'
+                '</main>'
+            )
+        if path == "/faceless-video-generator":
+            return (
+                f'<main><h1>AI Faceless Video Generator — {name}</h1>'
+                '<p>Create faceless videos with AI narration and stock footage. '
+                'Perfect for educational content and storytelling channels.</p>'
+                '<section><h2>Features</h2>'
+                '<ul><li>High-quality stock footage selection</li>'
+                '<li>Natural-sounding AI voiceovers</li>'
+                '<li>Automated caption generation</li>'
+                '<li>Check out our <a href="/script-to-video">Script to Video</a> tool.</li></ul>'
+                '</section></main>'
+            )
+        if path == "/video-to-shorts":
+            return (
+                f'<main><h1>Video to Shorts Converter — {name}</h1>'
+                '<p>Transform long-form video into captioned vertical clips. '
+                'AI identifies key moments and reformats them for '
+                'YouTube Shorts, TikTok, and Reels.</p>'
+                '<section><h2>Repurpose Your Content</h2>'
+                '<ul><li>Smart scene detection</li>'
+                '<li>Auto-cropping for vertical formats</li>'
+                '<li>Customizable templates</li>'
+                '<li>See <a href="/pricing">Beta Access Details</a></li></ul>'
+                '</section></main>'
+            )
+        if path == "/script-to-video":
+            return (
+                f'<main><h1>Script to Video — {name}</h1>'
+                '<p>Paste your script and get a fully produced short video '
+                'with AI voiceover, matching footage, and animated captions. '
+                'From words to watchable in minutes.</p>'
+                '<section><h2>Seamless Production</h2>'
+                '<ul><li>Instant voice generation</li>'
+                '<li>Visual pacing optimization</li>'
+                '<li>Learn <a href="/">how the platform works</a>.</li></ul>'
+                '</section></main>'
+            )
+        return ""
 
     def _page(path: str = "/") -> HTMLResponse:
         return HTMLResponse(_index_html(path))
@@ -6627,6 +6727,26 @@ if os.path.isdir(_DASHBOARD_DIST):
     async def _terms_page():
         return _page("/terms")
 
+    @app.get("/app", response_class=HTMLResponse, include_in_schema=False)
+    async def _app_page():
+        return _page("/app")
+
+    @app.get("/pricing", response_class=HTMLResponse, include_in_schema=False)
+    async def _pricing_page():
+        return _page("/pricing")
+
+    @app.get("/faceless-video-generator", response_class=HTMLResponse, include_in_schema=False)
+    async def _faceless_video_generator_page():
+        return _page("/faceless-video-generator")
+
+    @app.get("/video-to-shorts", response_class=HTMLResponse, include_in_schema=False)
+    async def _video_to_shorts_page():
+        return _page("/video-to-shorts")
+
+    @app.get("/script-to-video", response_class=HTMLResponse, include_in_schema=False)
+    async def _script_to_video_page():
+        return _page("/script-to-video")
+
     # The public routes, and only those. Generated rather than kept as a file
     # so it follows PRODUCT_DOMAIN: a sitemap still naming the previous host
     # after a rename is worse than no sitemap, because it asserts a canonical
@@ -6636,6 +6756,10 @@ if os.path.isdir(_DASHBOARD_DIST):
     # and are worth indexing, so a route that 404s does not belong in one -
     # which is why there is no /pricing, /blog or /features here yet.
     _PUBLIC_ROUTES = (("/", "weekly", "1.0"),
+                      ("/pricing", "monthly", "0.8"),
+                      ("/faceless-video-generator", "monthly", "0.9"),
+                      ("/video-to-shorts", "monthly", "0.7"),
+                      ("/script-to-video", "monthly", "0.7"),
                       ("/privacy", "yearly", "0.3"),
                       ("/terms", "yearly", "0.3"))
 
@@ -6647,7 +6771,11 @@ if os.path.isdir(_DASHBOARD_DIST):
             # placeholder hostname is a broken claim served with confidence.
             return JSONResponse({"detail": "Not Found"}, status_code=404)
         base = f"https://{domain}"
-        today = datetime.now(timezone.utc).date().isoformat()
+        try:
+            mtime = os.path.getmtime(_DASHBOARD_INDEX)
+            today = datetime.fromtimestamp(mtime, tz=timezone.utc).date().isoformat()
+        except:
+            today = datetime.now(timezone.utc).date().isoformat()
         entries = "".join(
             f"<url><loc>{base}{path}</loc><lastmod>{today}</lastmod>"
             f"<changefreq>{freq}</changefreq><priority>{priority}</priority></url>"
@@ -6659,7 +6787,7 @@ if os.path.isdir(_DASHBOARD_DIST):
             media_type="application/xml",
             headers={"Cache-Control": "public, max-age=3600"})
 
-    app.mount("/", StaticFiles(directory=_DASHBOARD_DIST, html=True), name="dashboard")
+    app.mount("/", CachedStaticFiles(directory=_DASHBOARD_DIST, html=True), name="dashboard")
 else:
     @app.get("/", response_class=JSONResponse)
     async def _root_hint():

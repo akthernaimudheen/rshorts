@@ -1,3 +1,4 @@
+import { getApiUrl } from '../config';
 // Beta API client.
 //
 // FIRST-PARTY. Two things every call needs and no caller should have to
@@ -34,7 +35,8 @@ async function request(path, { method = 'GET', body, isForm = false } = {}) {
   if (!isForm && body !== undefined) headers['Content-Type'] = 'application/json';
   if (csrfToken && method !== 'GET') headers['X-CSRF-Token'] = csrfToken;
 
-  const res = await fetch(path, {
+  const url = getApiUrl(path);
+  const res = await fetch(url, {
     method,
     headers,
     credentials: 'include',
@@ -149,6 +151,28 @@ export const api = {
   releaseOwnClip: (clipId) =>
     request(`/api/clips/${clipId}/release`, { method: 'POST', body: {} }),
 
+  // --- scene inspection (Phase 6.1 Read-Only) -----------------------------
+  // Owner-scoped read-only scene manifest. Server looks up by owner.
+  clipScenes: (clipId) => request(`/api/clips/${clipId}/scenes`),
+  clipScenePreviewUrl: (clipId, beat, shot) =>
+    getApiUrl(`/api/clips/${clipId}/scenes/${beat}/${shot}/preview`),
+  clipScenePreviewBlob: (clipId, beat, shot) =>
+    fetchScenePreviewBlob(clipId, beat, shot),
+
+  // --- scene replacement (Phase 6.3 Creator Stock Replacement) ----------
+  proposeSceneReplacement: (clipId, beat, shot, query = '') =>
+    request(`/api/clips/${clipId}/scenes/${beat}/${shot}/replace/propose`, {
+      method: 'POST',
+      body: { query },
+    }),
+  commitSceneReplacement: (clipId, beat, shot, candidateId) =>
+    request(`/api/clips/${clipId}/scenes/${beat}/${shot}/replace`, {
+      method: 'POST',
+      body: { candidateId },
+    }),
+  clipCandidatePreviewBlob: (clipId, beat, shot, candidateId) =>
+    fetchCandidatePreviewBlob(clipId, beat, shot, candidateId),
+
   // --- scene review -------------------------------------------------------
   // Operator only. Every one of these is refused server-side for a normal
   // account; listing them here reflects that boundary, it does not create it.
@@ -174,13 +198,35 @@ export const api = {
 // checked endpoint and hand back a Blob URL, so the bytes never sit behind a
 // guessable path.
 async function fetchClipBlob(clipId, kind) {
-  const res = await fetch(`/api/clips/${clipId}/${kind}`, {
+  const url = getApiUrl(`/api/clips/${clipId}/${kind}`);
+  const res = await fetch(url, {
     credentials: 'include',
   });
   if (!res.ok) throw new ApiError(res.status, 'download_failed', 'Could not fetch that clip.');
   return URL.createObjectURL(await res.blob());
 }
 
+async function fetchScenePreviewBlob(clipId, beat, shot) {
+  const url = getApiUrl(`/api/clips/${clipId}/scenes/${beat}/${shot}/preview`);
+  const res = await fetch(url, {
+    credentials: 'include',
+  });
+  if (!res.ok) throw new ApiError(res.status, 'preview_failed', 'Could not fetch that scene preview.');
+  return URL.createObjectURL(await res.blob());
+}
+
+async function fetchCandidatePreviewBlob(clipId, beat, shot, candidateId) {
+  const url = getApiUrl(`/api/clips/${clipId}/scenes/${beat}/${shot}/candidate/${candidateId}/preview`);
+  const res = await fetch(url, {
+    credentials: 'include',
+  });
+  if (!res.ok) throw new ApiError(res.status, 'candidate_preview_failed', 'Could not fetch candidate preview.');
+  return URL.createObjectURL(await res.blob());
+}
+
 export const clipPreviewUrl = (clipId) => fetchClipBlob(clipId, 'preview');
-export const clipDownloadUrl = (clipId) => fetchClipBlob(clipId, 'download');
+export const clipDownloadUrl = async (clipId) => getApiUrl(`/api/clips/${clipId}/download`);
+export const clipExportUrl = (clipId, format) => fetchClipBlob(clipId, `export/${format}`);
+export const clipScenePreviewBlob = (clipId, beat, shot) => fetchScenePreviewBlob(clipId, beat, shot);
+export const clipCandidatePreviewBlob = (clipId, beat, shot, candidateId) => fetchCandidatePreviewBlob(clipId, beat, shot, candidateId);
 export { ApiError };

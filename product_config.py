@@ -30,7 +30,7 @@ import os
 # --------------------------------------------------------------------------- #
 
 # Product name selected by the owner. The legal identity remains unconfigured.
-PRODUCT_NAME = os.environ.get("PRODUCT_NAME", "Prompt to Short")
+PRODUCT_NAME = os.environ.get("PRODUCT_NAME", "PromptToShort")
 LEGAL_OPERATOR_NAME = os.environ.get("LEGAL_OPERATOR_NAME", "[LEGAL_OPERATOR_NAME]")
 PRODUCT_DOMAIN = os.environ.get("PRODUCT_DOMAIN", "[PRODUCT_DOMAIN]")
 SUPPORT_EMAIL = os.environ.get("SUPPORT_EMAIL", "[SUPPORT_EMAIL]")
@@ -69,6 +69,12 @@ BETA_SCOPE_ENFORCED = os.environ.get(
 BETA_ALLOWED_ROUTES = frozenset({
     "GET /privacy",
     "GET /terms",
+    "GET /app",
+    "GET /pricing",
+    "GET /faceless-video-generator",
+    "GET /video-to-shorts",
+    "GET /script-to-video",
+    "GET /api/health",
     "POST /api/ranking/jobs/{job_id}/review",
     "GET /api/auth/google/start",
     "GET /api/auth/google/callback",
@@ -144,6 +150,9 @@ BETA_ALLOWED_ROUTES = frozenset({
     "GET /api/voices/{voice_id}/preview",
     "GET /api/clips",
     "GET /api/clips/{clip_id}/download",
+    "GET /api/clips/{clip_id}/export/fcpxml",
+    "GET /api/clips/{clip_id}/export/premiere",
+    "GET /api/clips/{clip_id}/export/edl",
     # A creator taking their own held export. Owner-scoped and audited; it is
     # not the operator route with the check removed.
     "POST /api/clips/{clip_id}/release",
@@ -151,6 +160,17 @@ BETA_ALLOWED_ROUTES = frozenset({
     # is not a sitemap.
     "GET /sitemap.xml",
     "GET /api/clips/{clip_id}/preview",
+    # Owner-scoped scene manifest and inspection (Phase 6.1 Read-Only)
+    "GET /api/clips/{clip_id}/scenes",
+    "GET /api/clips/{clip_id}/scenes/{beat}/{shot}/preview",
+    # Creator scene replacement (Phase 6.3). These were implemented but never
+    # listed here, so the gate 404'd all three in production and in every test
+    # that reached them over HTTP - the feature existed and could not be used.
+    # Each route still refuses on its own when SCENE_LEVEL_EDITING_ENABLED is
+    # off; listing a route makes it reachable, not enabled.
+    "POST /api/clips/{clip_id}/scenes/{beat}/{shot}/replace/propose",
+    "GET /api/clips/{clip_id}/scenes/{beat}/{shot}/candidate/{candidate_id}/preview",
+    "POST /api/clips/{clip_id}/scenes/{beat}/{shot}/replace",
     "DELETE /api/jobs/{job_id}",
 })
 
@@ -184,12 +204,14 @@ def launch_flags() -> dict:
     """What /api/auth/me tells the dashboard about the launch posture, so the
     UI and the server can never disagree about which tools exist or what the
     free tier and the launch price are."""
+    import scene_review
     return {
         "facelessOnly": _LAUNCH_FACELESS_ONLY,
         "openBeta": os.environ.get(
             "LAUNCH_OPEN_BETA", "false").lower() in ("1", "true", "yes", "on"),
         "dailyCredits": int(os.environ.get("LAUNCH_DAILY_CREDITS", "0") or 0),
         "priceMonthly": int(os.environ.get("LAUNCH_PRICE_MONTHLY", "9")),
+        "sceneLevelEditing": scene_review.is_scene_editing_enabled(),
     }
 
 

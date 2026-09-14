@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import tempfile
 import time
 import urllib.error
@@ -266,6 +267,43 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+
+def finalize_wav_header(destination: Path | str) -> None:
+    """Repair Deepgram streaming WAV headers where chunk sizes are 0x7fff0000.
+
+    When Deepgram streams linear16/wav, it sets RIFF and data chunk sizes to
+    0x7fff0024 and 0x7fff0000 because stream length is unknown at the start.
+    Browsers and strict decoders reject this as a corrupt or truncated file.
+    This rewrites the header in place with the true file and data sizes.
+    """
+    p = str(destination)
+    try:
+        size = os.path.getsize(p)
+        if size < 44:
+            return
+        with open(p, "r+b") as f:
+            if f.read(4) != b"RIFF":
+                return
+            f.seek(4)
+            f.write(struct.pack("<I", size - 8))
+            f.seek(12)
+            while f.tell() + 8 <= min(size, 4096):
+                chunk_id = f.read(4)
+                if len(chunk_id) < 4:
+                    break
+                if chunk_id == b"data":
+                    data_size = size - f.tell() - 4
+                    f.write(struct.pack("<I", max(0, data_size)))
+                    break
+                chunk_len_bytes = f.read(4)
+                if len(chunk_len_bytes) < 4:
+                    break
+                chunk_len = struct.unpack("<I", chunk_len_bytes)[0]
+                f.seek(chunk_len, 1)
+    except OSError:
+        pass
+
+
 def _request(text, voice_model, speaking_speed, destination):
     params = {"model": voice_model, "speed": speaking_speed, "encoding": "linear16",
               "container": "wav", "sample_rate": 24000, "mip_opt_out": "true"}
@@ -293,6 +331,7 @@ def _request(text, voice_model, speaking_speed, destination):
             if total > max_bytes or time.monotonic() - started > 60:
                 raise NarrationUnavailable("audio_response_limit")
             handle.write(data)
+    finalize_wav_header(destination)
     return ledger.ProviderReceipt(actual, actual * _rate() if actual is not None and _rate() is not None else None,
                                    0, provider_request_id=request_id)
 

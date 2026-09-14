@@ -37,13 +37,15 @@ import story_overlay
 import story_style
 import scene_vision
 import stock_media
+import visual_intelligence
+import visual_fallback
 import subtitles as _subs
 from ffmpeg_utils import (METADATA_SCRUB, QUALITY, QUALITY_FAST, audio_encode_args,
                           escape_filter_value, video_encode_args)
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 VOICES_DIR = os.path.join(REPO_DIR, "assets", "piper_voices")
-STOCK_CACHE = os.path.join(REPO_DIR, "assets", "stock_cache")
+STOCK_CACHE = os.environ.get("STOCK_CACHE_DIR") or os.path.join(REPO_DIR, "assets", "stock_cache")
 MUSIC_DIR = os.path.join(REPO_DIR, "assets", "music")
 
 FPS = 30
@@ -618,6 +620,25 @@ def synth_voice(beats: list[_Beat], voice: str, out_dir: str, log=print,
         spoken_duration = _probe_duration(wav)
         if spoken_duration <= 0:
             raise RuntimeError("Piper failed: narration produced no audio")
+
+        # Smart Pacing (Auto-Editor inspired): tighten synthetic dead silence inside speech
+        try:
+            import smart_pacing
+            tight_wav = os.path.join(out_dir, f"vo_{i:02d}_tight.wav")
+            pace_plan = smart_pacing.tighten_audio_file(
+                wav, tight_wav,
+                silence_threshold_db=-32.0,
+                min_silence_duration=0.35,
+                lead_in=0.10, tail_out=0.15,
+                min_savings=0.20
+            )
+            if pace_plan.get("applied") and os.path.exists(tight_wav):
+                os.replace(tight_wav, wav)
+                spoken_duration = _probe_duration(wav)
+                log(f"   ⚡ smart pacing: tightened beat {i+1} by {pace_plan['savings_seconds']:.2f}s")
+        except Exception as pace_err:
+            log(f"   ⚠️ smart pacing skipped on beat {i+1}: {pace_err}")
+
         # A hair of breathing room after each beat so cuts don't clip the tail.
         pad = os.path.join(out_dir, f"vo_{i:02d}_p.wav")
         minimum = minimum_durations[i] if minimum_durations is not None else 0
@@ -722,29 +743,62 @@ def _gradient_card(query: str, dest: str, seconds: float, idx: int):
 # registers that something changed without taking in what it was, so the shot
 # costs attention and returns nothing. Long beats get more shots; short ones
 # stay whole rather than being chopped into flicker.
-MIN_SHOT_SECONDS = 2.2
+MIN_SHOT_SECONDS = 1.4
 TARGET_SHOT_SECONDS = 3.4
 MAX_SHOTS_PER_BEAT = 3
 
 
 def shot_plan(seconds: float, target_seconds: float = TARGET_SHOT_SECONDS,
-              max_shots: int = MAX_SHOTS_PER_BEAT) -> list:
+              max_shots: int = MAX_SHOTS_PER_BEAT,
+              narration: str = "") -> list:
     """Split one beat's duration into shot lengths.
 
+    If `narration` is provided and has sentences, shot durations are aligned
+    with the sentence boundaries so visual cuts match spoken sentence transitions.
     Returns a single-entry plan for anything too short to cut, so a terse beat
     keeps one clean shot instead of two glimpses.
     """
     if seconds <= 0:
         return []
-    # Rounded, not floored: flooring made a 6.5s beat one shot, because
-    # 6.5/3.4 is 1.9. Two shots of 3.25s is much closer to the target
-    # than one of 6.5s.
     count = round(seconds / target_seconds)
     count = max(1, min(count, max_shots))
     while count > 1 and seconds / count < MIN_SHOT_SECONDS:
         count -= 1
     if count == 1:
         return [round(seconds, 3)]
+
+    # If narration is present, align shot durations to sentence boundaries
+    if narration and count > 1:
+        import re
+        raw_sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', narration.strip()) if s.strip()]
+        if len(raw_sentences) == count:
+            words_per_sent = [max(1, len(s.split())) for s in raw_sentences]
+            total_words = sum(words_per_sent)
+            raw_durations = [(w / total_words) * seconds for w in words_per_sent]
+            if all(d >= MIN_SHOT_SECONDS for d in raw_durations):
+                rounded = [round(d, 3) for d in raw_durations[:-1]]
+                rounded.append(round(seconds - sum(rounded), 3))
+                return rounded
+        elif len(raw_sentences) > count:
+            words_per_sent = [max(1, len(s.split())) for s in raw_sentences]
+            total_words = sum(words_per_sent)
+            target_words = total_words / count
+            buckets = [0] * count
+            curr_b = 0
+            for i, w in enumerate(words_per_sent):
+                rem_sents = len(raw_sentences) - i
+                rem_buckets = count - curr_b
+                if curr_b < count - 1 and buckets[curr_b] > 0 and rem_sents <= rem_buckets:
+                    curr_b += 1
+                elif curr_b < count - 1 and buckets[curr_b] > 0 and (buckets[curr_b] + w * 0.5) >= target_words:
+                    curr_b += 1
+                buckets[curr_b] += w
+            raw_durations = [(w / total_words) * seconds for w in buckets]
+            if all(d >= MIN_SHOT_SECONDS for d in raw_durations):
+                rounded = [round(d, 3) for d in raw_durations[:-1]]
+                rounded.append(round(seconds - sum(rounded), 3))
+                return rounded
+
     # The last shot absorbs the rounding, so the total is exact and the
     # narration never runs past the picture.
     each = round(seconds / count, 3)
@@ -818,7 +872,7 @@ def _better_of(first, second, attempt):
 
 def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
               shot_total, log, context="", rewrites=None, budget=None,
-              traces=None):
+              traces=None, must_shows=None, evidence_types=None, chosen_interp=None):
     """Find footage for one shot inside a beat.
 
     Returns {path, seconds, start, provenance}. Falls back to a gradient card
@@ -841,7 +895,8 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
     `traces` collects one record per shot. Without it a flagged shot can only
     be examined by watching the video and guessing.
     """
-    must_show = _requirement(beat)
+    default_must_show = _requirement(beat)
+    must_shows = must_shows or {}
     watch = render_trace.Stopwatch()
     trace = render_trace.ShotTrace(
         beat=beat_index + 1, shot=shot_index + 1, seconds=round(span, 2),
@@ -861,7 +916,7 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
     def _inspect(path, provenance):
         spent["count"] += 1
         trace.vision_attempts += 1
-        if budget is not None and not budget.can_inspect():
+        if budget is not None and not budget.claim_vision_call():
             # The job ceiling, not this shot's. Reported with its own reason so
             # a summary can distinguish "this query was hard" from "the job ran
             # out of allowance before it got here".
@@ -872,7 +927,9 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
                 f"the job vision budget was spent "
                 f"({budget.vision_calls} calls)")
         started = time.monotonic()
-        verdict = scene_vision.verify(path, must_show, STOCK_CACHE,
+        q = provenance.get("query") or ""
+        current_must_show = must_shows.get(q) or default_must_show
+        verdict = scene_vision.verify(path, current_must_show, STOCK_CACHE,
                                       duration=span, log_fn=log, context=context)
         took = time.monotonic() - started
         # A verdict served from the content-addressed cache cost no call. Only
@@ -881,7 +938,10 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
         if verdict is not None and not verdict.cached:
             trace.gemini_calls += 1
             if budget is not None:
-                budget.note_vision(seconds=took)
+                budget.release_vision_call(cached=False, seconds=took)
+        else:
+            if budget is not None:
+                budget.release_vision_call(cached=True, seconds=0.0)
         if verdict is not None and verdict.state == scene_vision.REJECTED:
             trace.rejections += 1
             trace.rejection_reasons.append(verdict.reason or "rejected")
@@ -899,15 +959,22 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
                if per_shot > 1 and query_rewrite.enabled() else 0)
     trace.initial_candidates = per_shot - reserve
 
+    q_primary = str((list(queries) or [''])[0])
+    cur_must_show = must_shows.get(q_primary) if must_shows else default_must_show
+    shot_diag = {}
     found = stock_media.fetch(queries, span, STOCK_CACHE, log=log,
                               exclude=used,
                               inspect=_inspect if per_shot else None,
                               inspect_budget=per_shot - reserve,
-                              shot_index=shot_index)
+                              shot_index=shot_index,
+                              evidence_types=evidence_types,
+                              must_show=cur_must_show,
+                              narration=getattr(beat, "narration", ""),
+                              diagnostics_out=shot_diag)
 
     if reserve and _unresolved(found) and (budget is None or budget.can_rewrite()):
         attempt = query_rewrite.rewrite(
-            must_show, list(queries)[:3], turned_down,
+            must_shows.get(str((list(queries) or [''])[0])) or default_must_show, list(queries)[:3], turned_down,
             narration=getattr(beat, "narration", ""), log=log,
             memo=rewrites)
         if attempt:
@@ -921,7 +988,10 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
             second = stock_media.fetch(
                 attempt.queries, span, STOCK_CACHE, log=log, exclude=used,
                 inspect=_inspect if left else None, inspect_budget=left,
-                shot_index=shot_index)
+                shot_index=shot_index, evidence_types=evidence_types,
+                must_show=cur_must_show,
+                narration=getattr(beat, "narration", ""),
+                diagnostics_out=shot_diag)
             chosen = _better_of(found, second, attempt)
             trace.rewrite_accepted = bool(
                 chosen is not None and chosen is not found
@@ -937,11 +1007,13 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
         # replacement has to be judged against the SAME requirement, and
         # rebuilding it from the request instead would let a replacement move
         # the target until something passed.
+        q = credit.get("query") or ""
+        current_must_show = must_shows.get(q) or default_must_show
         credit.setdefault("mustShow", {
-            "subject": must_show.subject, "action": must_show.action,
-            "setting": must_show.setting,
-            "relationship": must_show.relationship,
-            "forbidden": list(must_show.forbidden)})
+            "subject": current_must_show.subject, "action": current_must_show.action,
+            "setting": current_must_show.setting,
+            "relationship": current_must_show.relationship,
+            "forbidden": list(current_must_show.forbidden)})
         trace.elapsed_ms = watch.ms()
         trace.accepted_query = str(credit.get("query") or "")
         trace.accepted_candidate = (
@@ -951,8 +1023,16 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
             or ("verified" if not credit.get("needsReview")
                 else "unverified_not_inspected"))
         if trace.verification_status != "verified":
-            trace.fallback_reason = str(credit.get("verificationReason")
+            trace.fallback_reason = str(credit.get("fallback_reason")
+                                        or credit.get("verificationReason")
                                         or credit.get("reviewReason") or "")[:160]
+        r_diag = credit.get("retrievalDiagnostics") or {}
+        trace.queries_ensemble = r_diag.get("queries") or list(queries)
+        trace.unique_candidates = r_diag.get("unique_candidates", 0)
+        trace.candidate_pool_shortage = r_diag.get("candidate_pool_shortage", False)
+        trace.failure_category = r_diag.get("failure_category") or ""
+        if trace.verification_status != "verified" and trace.failure_category and not trace.fallback_reason:
+            trace.fallback_reason = trace.failure_category.lower()
         # One JSON line per shot. The log is the thing that survives, so the
         # record goes there rather than into a structure that dies with the
         # process.
@@ -961,22 +1041,100 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
             traces.append(trace)
         return entry
 
+    safe_fallback = (os.environ.get("RENDER_VISUAL_INTELLIGENCE", "false").strip().lower() in {"1", "true", "yes", "on"} or scene_vision.enabled())
     if found:
         path, credit, source = found
         vision = credit.get("vision") or {}
-        credit = {**credit, "beat": beat_index + 1, "shot": shot_index + 1,
-                  "sourceStart": float(vision.get("start") or 0.0)}
-        if credit.get("asset_id"):
-            used.add(f"{credit.get('provider')}:{credit.get('asset_id')}")
-        source_label = "cached" if source == "cache" else credit["provider"]
-        log(f"   🎞️ {label}: {source_label} '{credit['query']}' ({span:.1f}s)")
-        return _finish({"path": path, "seconds": span,
-                        "start": credit["sourceStart"], "provenance": credit},
-                       credit)
+        is_ver = (credit.get("verificationStatus") == "verified" or credit.get("candidateState") == stock_media.STATE_VISION_VERIFIED)
+        if is_ver or not safe_fallback:
+            credit = {**credit, "beat": beat_index + 1, "shot": shot_index + 1,
+                      "sourceStart": float(vision.get("start") or 0.0),
+                      "verified": is_ver,
+                      "fallback": not is_ver,
+                      "fallback_reason": None if is_ver else (credit.get("fallback_reason") or "no_verified_candidate")}
+            if not is_ver and "candidateState" not in credit:
+                credit["candidateState"] = stock_media.STATE_FALLBACK_UNVERIFIED
+                credit["verificationStatus"] = "fallback_unverified"
+                credit["needsReview"] = True
+            if credit.get("asset_id"):
+                used.add(f"{credit.get('provider')}:{credit.get('asset_id')}")
+            source_label = "cached" if source == "cache" else credit["provider"]
+            log(f"   🎞️ {label}: {source_label} '{credit['query']}' ({span:.1f}s)")
+            trace.final_source = "STOCK"
+            trace.stock_verified = is_ver
+            return _finish({"path": path, "seconds": span,
+                            "start": credit["sourceStart"], "provenance": credit},
+                           credit)
+        else:
+            log(f"   🛡️ {label}: unverified candidate rejected under safe fallback; routing to visual fallback engine")
+
+    if visual_fallback.is_visual_fallback_enabled():
+        if chosen_interp is None:
+            q_primary = str((list(queries) or [''])[0])
+            c_must_show = must_shows.get(q_primary) if must_shows else default_must_show
+            c_evidence = evidence_types.get(q_primary, "DIRECT") if evidence_types else "DIRECT"
+            chosen_interp = visual_intelligence.VisualInterpretation(
+                query=q_primary,
+                must_show=c_must_show,
+                evidence_type=c_evidence,
+                concept=q_primary,
+                rationale="direct query",
+                _custom_queries=list(queries)
+            )
+        res = visual_fallback.resolve_visual_for_shot(
+            span=span,
+            beat=beat,
+            shot_index=shot_index,
+            beat_index=beat_index,
+            chosen_interp=chosen_interp,
+            used=used,
+            cache_dir=STOCK_CACHE,
+            out_dir=out_dir,
+            log=log,
+            context=context,
+            budget=budget,
+            stock_result=found,
+            stock_diag=shot_diag,
+            trace=trace
+        )
+        prov = res.provenance
+        prov.update({
+            "beat": beat_index + 1,
+            "shot": shot_index + 1,
+            "verified": (res.status == "VERIFIED"),
+            "fallback": (res.status != "VERIFIED"),
+            "source_type": res.source_type,
+        })
+
+        # Phase 5.5 Safety Invariant: Renderer rejects any unverified AI or unbounded provenance state
+        prov_state = prov.get("provenance_state") or prov.get("verification_state")
+        if prov_state not in visual_fallback.RENDERABLE_PROVENANCE_STATES:
+            log(f"   🛡️ {label}: provenance state '{prov_state}' not in RENDERABLE_PROVENANCE_STATES; enforcing procedural card")
+            card = os.path.join(out_dir, f"card_{beat_index:02d}_{shot_index}.mp4")
+            _gradient_card(getattr(beat, "visual_query", "") or "cosmic scene", card, span, beat_index)
+            prov = {
+                "beat": beat_index + 1,
+                "shot": shot_index + 1,
+                "provider": "rshorts-generated",
+                "asset_id": f"gradient-{beat_index + 1}-{shot_index + 1}",
+                "source_type": visual_fallback.SOURCE_PROCEDURAL,
+                "provenance_state": visual_fallback.VERIFIED_PROCEDURAL,
+                "verification_state": visual_fallback.VERIFIED_PROCEDURAL,
+                "verified": False,
+                "fallback": True,
+                "fallback_reason": "unverified_safety_guardrail",
+                "candidateState": stock_media.STATE_FALLBACK_UNVERIFIED,
+                "verificationStatus": "fallback_unverified",
+                "query": getattr(beat, "visual_query", "") or "",
+            }
+            return _finish({"path": card, "seconds": span, "start": 0.0, "provenance": prov}, prov)
+
+        return _finish({"path": res.path, "seconds": span, "start": 0.0, "provenance": prov}, prov)
 
     card = os.path.join(out_dir, f"card_{beat_index:02d}_{shot_index}.mp4")
     _gradient_card(beat.visual_query, card, span, beat_index)
-    log(f"   🎨 {label}: gradient card (no footage matched)")
+    log(f"   🎨 {label}: gradient card (no verified footage matched)")
+    fail_cat = shot_diag.get("failure_category") or "no_verified_candidate"
     credit = {"beat": beat_index + 1, "shot": shot_index + 1,
               "provider": "rshorts-generated", "source_url": "",
               "asset_id": f"gradient-{beat_index + 1}-{shot_index + 1}",
@@ -984,11 +1142,17 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
               "license": "First-party generated visual",
               "attribution_url": "", "media_type": "generated",
               "match": "none", "sourceStart": 0.0,
+              "verified": False,
+              "fallback": True,
+              "fallback_reason": fail_cat.lower(),
+              "candidateState": stock_media.STATE_FALLBACK_UNVERIFIED,
               "needsReview": True,
-              "verificationStatus": "unverified_not_inspected",
-              "reviewReason": "no footage matched this line",
+              "verificationStatus": "fallback_unverified",
+              "reviewReason": "no verified footage matched this line",
               "query": beat.visual_query,
-              "retrieval_date": time.strftime("%Y-%m-%d")}
+              "retrieval_date": time.strftime("%Y-%m-%d"),
+              "retrievalDiagnostics": dict(shot_diag),
+              "failure_category": shot_diag.get("failure_category")}
     return _finish({"path": card, "seconds": span, "start": 0.0,
                     "provenance": credit}, credit)
 
@@ -1023,6 +1187,12 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                    else len(beats))
     say_progress = on_progress or (lambda done, total: None)
     pending = []
+    
+    visual_plans = []
+    if visual_intelligence.enabled():
+        beat_narrations = [getattr(b, "narration", "") for b in beats]
+        log("   🧠 Generating Visual Scene Plan...")
+        visual_plans = visual_intelligence.plan_script(context, beat_narrations)
     for i, (beat, dur) in enumerate(zip(beats, durations)):
         if shots:
             # Each shot is shorter than the beat, which also widens the pool:
@@ -1031,24 +1201,45 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             if getattr(beat, "visual_shots", None) and len(beat.visual_shots) > 1:
                 target_sec = 2.8
                 max_s = min(5, max(len(beat.visual_shots), 3))
-                plan = shot_plan(dur, target_seconds=target_sec, max_shots=max_s)
+                plan = shot_plan(dur, target_seconds=target_sec, max_shots=max_s, narration=getattr(beat, "narration", ""))
                 for shot_index, span in enumerate(plan):
-                    ordered = beat.visual_queries(shot_index=shot_index)
-                    pending.append((i, beat, span, ordered, shot_index, len(plan)))
+                    if visual_plans and i < len(visual_plans) and visual_plans[i]:
+                        interps = visual_plans[i]
+                        priority = {"DIRECT": 1, "CONTEXTUAL": 2, "CONCEPTUAL": 3, "METAPHORICAL": 4}
+                        sorted_interps = sorted(interps, key=lambda x: priority.get(str(getattr(x, "evidence_type", "DIRECT")).upper(), 5))
+                        chosen_interp = sorted_interps[shot_index % len(sorted_interps)]
+                        ensemble = chosen_interp.queries
+                        must_shows_map = {q: chosen_interp.must_show for q in ensemble}
+                        evidence_types_map = {q: chosen_interp.evidence_type for q in ensemble}
+                    else:
+                        ensemble = beat.visual_queries(shot_index=shot_index)
+                        must_shows_map = None
+                        evidence_types_map = None
+                        chosen_interp = None
+                    pending.append((i, beat, span, ensemble, shot_index, len(plan), must_shows_map, evidence_types_map, chosen_interp))
             else:
-                plan = shot_plan(dur)
+                plan = shot_plan(dur, narration=getattr(beat, "narration", ""))
                 queries = beat.visual_queries()
                 for shot_index, span in enumerate(plan):
-                    # Later shots lead with a different query from the ladder, so
-                    # the second angle is a different subject rather than the same
-                    # clip trimmed twice. The full ladder still follows as
-                    # fallback.
-                    ordered = queries[shot_index:] + queries[:shot_index]
-                    pending.append((i, beat, span, ordered, shot_index, len(plan)))
+                    if visual_plans and i < len(visual_plans) and visual_plans[i]:
+                        interps = visual_plans[i]
+                        priority = {"DIRECT": 1, "CONTEXTUAL": 2, "CONCEPTUAL": 3, "METAPHORICAL": 4}
+                        sorted_interps = sorted(interps, key=lambda x: priority.get(str(getattr(x, "evidence_type", "DIRECT")).upper(), 5))
+                        chosen_interp = sorted_interps[shot_index % len(sorted_interps)]
+                        ensemble = chosen_interp.queries
+                        must_shows_map = {q: chosen_interp.must_show for q in ensemble}
+                        evidence_types_map = {q: chosen_interp.evidence_type for q in ensemble}
+                    else:
+                        ensemble = queries[shot_index:] + queries[:shot_index]
+                        must_shows_map = None
+                        evidence_types_map = None
+                        chosen_interp = None
+                    pending.append((i, beat, span, ensemble, shot_index, len(plan), must_shows_map, evidence_types_map, chosen_interp))
             continue
-        must_show = _requirement(beat)
+        default_must_show = _requirement(beat)
+        must_shows_map = None
 
-        def _inspect(path, provenance, _need=must_show, _dur=dur):
+        def _inspect(path, provenance, _need=default_must_show, _dur=dur):
             return scene_vision.verify(path, _need, STOCK_CACHE,
                                        duration=_dur, log_fn=log,
                                        context=context)
@@ -1057,10 +1248,18 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
         found = stock_media.fetch(
             beat.visual_queries(), dur, STOCK_CACHE, log=log, exclude=used,
             inspect=_inspect if budget else None, inspect_budget=budget,
-            shot_index=i)
+            shot_index=i, must_show=default_must_show)
         if found:
             path, credit, source = found
-            credit = {**credit, "beat": i + 1}
+            is_ver = (credit.get("verificationStatus") == "verified" or credit.get("candidateState") == stock_media.STATE_VISION_VERIFIED)
+            credit = {**credit, "beat": i + 1,
+                      "verified": is_ver,
+                      "fallback": not is_ver,
+                      "fallback_reason": None if is_ver else (credit.get("fallback_reason") or "no_verified_candidate")}
+            if not is_ver and "candidateState" not in credit:
+                credit["candidateState"] = stock_media.STATE_FALLBACK_UNVERIFIED
+                credit["verificationStatus"] = "fallback_unverified"
+                credit["needsReview"] = True
             # Where in the source the required action actually happens. The
             # default of 0 is what the pipeline did before and is wrong for a
             # lot of real footage: archival film opens on a title card and
@@ -1084,10 +1283,14 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             "beat": i + 1, "provider": "rshorts-generated",
             "source_url": "", "asset_id": f"gradient-{i + 1}",
             "author": "rshorts", "license": "First-party generated visual",
-            # Not a match at all. Recorded so a review screen can show this
-            # scene as unillustrated rather than presenting a coloured
-            # gradient as finished footage.
             "match": "none", "sourceStart": 0.0,
+            "verified": False,
+            "fallback": True,
+            "fallback_reason": "no_verified_candidate",
+            "candidateState": stock_media.STATE_FALLBACK_UNVERIFIED,
+            "needsReview": True,
+            "verificationStatus": "fallback_unverified",
+            "reviewReason": "no verified footage matched this line",
             "attribution_url": "",
             "retrieval_date": time.strftime("%Y-%m-%d"),
             "media_type": "generated", "query": beat.visual_query,
@@ -1102,10 +1305,12 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
         # a race costs one alternate query from the existing ladder, never a
         # reused clip.
         def _work(index: int):
-            beat_i, beat, span, ordered, shot_index, shot_n = pending[index]
+            beat_i, beat, span, ordered, shot_index, shot_n, must_shows_map, evidence_types_map, chosen_interp = pending[index]
             entry = _one_shot(beat, span, ordered, used, out_dir,
                               beat_i, shot_index, shot_n, log, context,
-                              rewrites=rewrites, budget=budget, traces=traces)
+                              rewrites=rewrites, budget=budget, traces=traces,
+                              must_shows=must_shows_map, evidence_types=evidence_types_map,
+                              chosen_interp=chosen_interp)
             return index, entry
 
         workers = min(_stage_workers("FACELESS_FETCH_CONCURRENCY", 3),
@@ -1128,6 +1333,31 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                 finished["count"] += 1
                 say_progress(finished["count"], total_shots)
         shot_list.extend(entries)
+        # Post-pass visual deduplication:
+        # If any asset ID repeats across shots in the video, replace the duplicate with a safe gradient card
+        seen_assets = {}
+        for s_idx, shot_entry in enumerate(shot_list):
+            prov = (shot_entry or {}).get("provenance") or {}
+            asset_id = prov.get("asset_id")
+            provider = prov.get("provider")
+            if not asset_id or provider == "rshorts-generated":
+                continue
+            key = f"{provider}:{asset_id}"
+            if key in seen_assets:
+                prev_idx = seen_assets[key]
+                log(f"   ⚠️ Visual repetition detected: shot {s_idx+1} duplicates shot {prev_idx+1} ({key}). Replacing with safe fallback.")
+                card_path = os.path.join(out_dir, f"card_dedup_{s_idx:02d}.mp4")
+                _gradient_card(prov.get("query", "transition"), card_path, shot_entry["seconds"], s_idx)
+                shot_entry["path"] = card_path
+                shot_entry["provenance"]["fallback"] = True
+                shot_entry["provenance"]["fallback_reason"] = f"visual_repetition_of_shot_{prev_idx+1}"
+                shot_entry["provenance"]["candidateState"] = stock_media.STATE_FALLBACK_UNVERIFIED
+                shot_entry["provenance"]["verificationStatus"] = "fallback_unverified"
+                shot_entry["provenance"]["needsReview"] = True
+                shot_entry["provenance"]["provider"] = "rshorts-generated"
+                shot_entry["provenance"]["asset_id"] = f"gradient-dedup-{s_idx+1}"
+            else:
+                seen_assets[key] = s_idx
     if shots:
         # One summary line per job. Twenty cold-topic renders can then be
         # answered by grepping twenty logs instead of watching twenty videos.
@@ -1179,8 +1409,10 @@ def _segment(src: str, seconds: float, out: str, push_in: bool,
             if latest < start:
                 start = max(0.0, latest)
     frames = max(1, round(seconds * FPS))
-    z_expr = ("min(1+0.0009*on,1.18)" if push_in
-              else "if(lte(on,1),1.18,max(1.18-0.0009*on,1))")
+    # Energetic, human-like camera motion: smooth zoom-in on hook/emphasis, controlled pull-out
+    zoom_speed = 0.0012 if seconds <= 2.5 else 0.0008
+    z_expr = (f"min(1+{zoom_speed}*on,1.15)" if push_in
+              else f"if(lte(on,1),1.15,max(1.15-{zoom_speed}*on,1))")
     vf = (
         f"scale={math.ceil(W*1.25)}:{math.ceil(H*1.25)}:"
         f"force_original_aspect_ratio=increase,"
@@ -1449,7 +1681,7 @@ def generate_faceless_short(topic: str, out_dir: str, *, beats: int = 5,
     script = write_script(topic, beats, log)
     vo_wav, durations = synth_voice(script.beats, voice, out_dir, log)
     broll, attribution = fetch_broll(
-        script.beats, durations, out_dir, log, return_provenance=True)
+        script.beats, durations, out_dir, log, return_provenance=True, shots=True)
     attribution_json, attribution_text = stock_media.write_attributions(
         out_dir, attribution)
     final = assemble(script, broll, durations, vo_wav, out_dir, log, music)

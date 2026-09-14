@@ -90,6 +90,14 @@ RATE_LIMITS = {
     # ceiling in `text_budget` is the real backstop; this stops a stuck client
     # reaching it in a minute.
     "story_draft": (int(os.environ.get("RL_STORY_DRAFT", "40")), 3600),
+    # Scene manifest & inspection (Phase 6.1 Read-Only)
+    "clip_scenes": (int(os.environ.get("RL_CLIP_SCENES", "120")), 3600),
+    # Scene replacement SEARCH only. Each call can dispatch up to
+    # SCENE_REPLACE_MAX_VISION_CALLS paid verifications, so it cannot share the
+    # read bucket: at 120/hour that was a path to ~600 vision calls an hour
+    # from one account. 20/hour caps it near 100, still far above what a
+    # creator fixing scenes by hand will ever do.
+    "scene_propose": (int(os.environ.get("RL_SCENE_PROPOSE", "20")), 3600),
 }
 
 _local_hits: dict[str, deque] = defaultdict(deque)
@@ -165,15 +173,16 @@ def client_ip(request: Request) -> str:
 _CSP = (
     "default-src 'self'; "
     "script-src 'self'; "
-    "style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; "
-    "media-src 'self' blob:; "
-    "font-src 'self' data:; "
-    "connect-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "img-src 'self' data: blob: https://*.googleusercontent.com https://images.pexels.com https://cdn.pixabay.com; "
+    "media-src 'self' blob: https://*.pexels.com https://*.pixabay.com; "
+    "font-src 'self' data: https://fonts.gstatic.com; "
+    "connect-src 'self' https://accounts.google.com; "
+    "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; "
     "object-src 'none'; "
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
-    "form-action 'self'"
+    "form-action 'self' https://accounts.google.com"
 )
 
 
@@ -198,7 +207,7 @@ class SecurityHeadersMiddleware:
                     b"x-frame-options": b"DENY",
                     b"referrer-policy": b"strict-origin-when-cross-origin",
                     b"cross-origin-opener-policy": b"same-origin",
-                    b"cross-origin-resource-policy": b"same-origin",
+                    b"cross-origin-resource-policy": b"cross-origin",
                     b"permissions-policy": b"camera=(), microphone=(), geolocation=()",
                     b"content-security-policy": _CSP.encode(),
                     b"x-request-id": request_id.encode(),
@@ -227,10 +236,18 @@ def session_cookie_kwargs() -> dict:
     `secure` must be off for plain-HTTP local development or the browser drops
     the cookie and nothing works; it must be on in production or the session
     travels in clear text."""
-    return {
+    samesite = os.environ.get("COOKIE_SAMESITE", "lax").lower()
+    secure = IS_PRODUCTION or os.environ.get(
+        "COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+    if samesite == "none":
+        secure = True
+    kwargs = {
         "httponly": True,           # never readable from JavaScript
-        "secure": IS_PRODUCTION or os.environ.get(
-            "COOKIE_SECURE", "").lower() in ("1", "true", "yes"),
-        "samesite": os.environ.get("COOKIE_SAMESITE", "lax"),
+        "secure": secure,
+        "samesite": samesite,
         "path": "/",
     }
+    domain = os.environ.get("COOKIE_DOMAIN", "").strip()
+    if domain:
+        kwargs["domain"] = domain
+    return kwargs

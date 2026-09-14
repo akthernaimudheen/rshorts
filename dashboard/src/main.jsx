@@ -11,6 +11,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import BetaApp from "./beta/BetaApp.jsx";
+import { MotionConfig } from "motion/react";
 import { AppBoundary } from "./beta/AppBoundary.jsx";
 
 createRoot(document.getElementById("root")).render(
@@ -18,7 +19,9 @@ createRoot(document.getElementById("root")).render(
     {/* A render error used to blank the page entirely: no message,
         no navigation, and nothing in the network log to explain it. */}
     <AppBoundary>
-      <BetaApp />
+      <MotionConfig reducedMotion="user">
+        <BetaApp />
+      </MotionConfig>
     </AppBoundary>
   </StrictMode>,
 );

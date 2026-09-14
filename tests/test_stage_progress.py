@@ -148,7 +148,7 @@ def test_the_scene_builder_reports_every_shot():
     # Counted before any are fetched, so the denominator is the real plan and
     # not a running total that makes the bar jump backwards.
     assert "total_shots" in source
-    assert source.index("total_shots =") < source.index("say_progress(len(shot_list)")
+    assert source.index("total_shots =") < source.index("say_progress(finished[\"count\"]")
 
 
 def test_the_faceless_service_wires_it_to_the_stage_file():

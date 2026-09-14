@@ -36,10 +36,36 @@ def test_scene_vision_is_still_consulted_for_every_shot():
 
 
 def test_the_job_budget_is_still_the_authority():
+    """The budget moved from check-then-record (`can_inspect()` then
+    `note_vision()`) to an atomic claim (`claim_vision_call()` before the call,
+    `release_vision_call(cached=...)` after). That is stricter, not looser:
+    parallel shots can no longer both pass a check and both spend the last
+    call, and a cached verdict is released without counting as a dispatch.
+
+    This used to assert the old method names, which made the refactor look
+    like the budget had been removed. It asserts the property instead - and
+    for EVERY vision dispatch in `_one_shot`, not merely the presence of a
+    method name somewhere in the function.
+    """
+    import ast
+    import textwrap
     source = inspect.getsource(faceless_local._one_shot)
-    assert "budget.can_inspect()" in source
-    assert "budget.note_vision" in source
+    assert "budget.claim_vision_call()" in source
+    assert "budget.release_vision_call(" in source
     assert "budget.can_rewrite()" in source
+
+    claims, verifies = [], []
+    for node in ast.walk(ast.parse(textwrap.dedent(source))):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            owner = getattr(node.func.value, "id", "")
+            if node.func.attr == "claim_vision_call":
+                claims.append(node.lineno)
+            if node.func.attr == "verify" and owner == "scene_vision":
+                verifies.append(node.lineno)
+    assert verifies, "no scene_vision.verify dispatch found in _one_shot"
+    for line in verifies:
+        assert any(claim < line for claim in claims), (
+            f"scene_vision.verify at _one_shot+{line} has no budget claim before it")
 
 
 def test_query_rewriting_still_shares_the_shot_budget():

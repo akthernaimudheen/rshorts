@@ -183,7 +183,9 @@ Rules:
 - The requirement is not negotiable. Do not propose anything on the forbidden
   list, and do not propose something that satisfies the words while losing the
   subject, the action or the setting.
-- Prefer what stock libraries actually hold: everyday, filmable moments.
+- Prefer what stock libraries actually hold: everyday, filmable moments with concrete actions.
+  Prefer action-oriented queries (e.g. 'person opening shop door', 'employee entering spreadsheet data').
+  Never propose abstract emotions, 3D animations, cartoons, or metaphors.
   Abstract, branded, or rarely-filmed specifics do not exist as footage no
   matter how they are phrased.
 

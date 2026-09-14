@@ -222,11 +222,14 @@ def _close_attempt(session, job: Job, outcome: str, error_code=None,
 
 def succeed(session, *, job_id: str, quantity: float = 0.0) -> bool:
     """Terminal. Idempotent: replaying is a no-op, not a second settlement."""
-    job = session.get(Job, job_id)
+    try:
+        job = session.get(Job, job_id, execution_options={"populate_existing": True})
+    except Exception:
+        session.rollback()
+        job = session.get(Job, job_id, execution_options={"populate_existing": True})
     if job is not None:
         import entitlements
         entitlements._lock_user(session, job.user_id)
-        session.refresh(job)
     if job is None or job.status in TERMINAL_JOB_STATUSES:
         return False
     if job.cancel_requested_at is not None:

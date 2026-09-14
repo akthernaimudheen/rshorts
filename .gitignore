@@ -63,3 +63,10 @@ skills/*
 temp_*
 uploads/
 videos/
+
+# Recovery guard (takeover). `.env.save` was found untracked and unignored
+# holding live provider, OAuth and database credentials; a single `git add -A`
+# would have committed it. Every env-shaped file is ignored except the template.
+.env.*
+!.env.example
+db.sqlite3

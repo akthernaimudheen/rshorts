@@ -69,6 +69,23 @@ HOOK_ARCHETYPES = {
         "A common experience, and the strange reason behind it.",
     "impossible_event_explanation":
         "Something that sounds impossible, then the mechanism that allows it.",
+    # --- Viral hooks modelled on top-performing What If channels ---
+    "second_person_drop":
+        "Drop the viewer into the scenario in second person: 'If you were "
+        "dropped into [setting] right now, [shocking survival threat].' "
+        "Immediate personal stakes, present tense.",
+    "counter_intuitive_disaster":
+        "Subvert the obvious consequence: 'If [event] happened tomorrow, "
+        "the first thing to collapse isn\'t [obvious]\u2014it\'s [counter-intuitive "
+        "thing].' The surprise is what breaks FIRST.",
+    "paradoxical_good_news_bad_news":
+        "Deliver a paradox: 'The good news: [comforting fact]. The bad news: "
+        "[horrifying physical or social reality].' Two truths that should not "
+        "coexist.",
+    "scale_rupture":
+        "Take one everyday rule and stretch it until physics shatters: 'Every "
+        "time you [mundane action], [cosmic or bodily consequence at extreme "
+        "scale].' The gap between small and enormous IS the hook.",
 }
 
 # Visual scale rungs. The picture is expected to travel along these as the
@@ -357,7 +374,113 @@ CLASSIC = StyleProfile(
 )
 
 
-STYLES = {style.name: style for style in (CINEMATIC_CURIOSITY, CLASSIC)}
+# --------------------------------------------------------------------------- #
+# VIRAL_WHAT_IF — modelled on top-performing What If / curiosity channels
+# --------------------------------------------------------------------------- #
+#
+# The reference reels (What If Earth Was a Donut, What If Humans Stopped
+# Aging, One Week in Ancient Greece) share a shape that the cinematic style
+# does not have:
+#
+#   visceral personal hook → sensory reality → hidden twist → climax → loop
+#
+# Faster than cinematic (5 beats, ~50s), full-screen 9:16 borderless, short
+# punchy headline badge, and a delivery that leans forward rather than sitting
+# back. The hook archetypes include second-person immersion and paradoxical
+# setups that the academic archetypes cannot reach.
+
+VISCERAL_HOOK = "visceral_hook"
+SENSORY_REALITY = "sensory_reality"
+HIDDEN_TWIST = "hidden_twist"
+ESCALATING_CLIMAX = "escalating_climax"
+MIND_BENDER = "mind_bender"
+
+_VIRAL_ROLES_SEQ = (VISCERAL_HOOK, SENSORY_REALITY, HIDDEN_TWIST,
+                    ESCALATING_CLIMAX, MIND_BENDER)
+
+_VIRAL_ROLES = {
+    VISCERAL_HOOK: RoleProfile(
+        weight=0.55, pace=1.02, pause_after=0.35,
+        narration_intensity=0.45, visual_intensity=0.40,
+        music_intensity=0.25, caption_intensity=0.65,
+        scale_position=0.0, sfx="soft_whoosh",
+        intent="Immediate personal stakes in under 8 words. Drop the viewer "
+               "INTO the scenario — second person, present tense, one "
+               "shocking consequence or paradox. No preamble, no question, "
+               "no 'imagine'. Start inside the action."),
+    SENSORY_REALITY: RoleProfile(
+        weight=1.15, pace=1.0, pause_after=0.32,
+        narration_intensity=0.50, visual_intensity=0.55,
+        music_intensity=0.40, caption_intensity=0.60,
+        scale_position=0.25,
+        intent="Make the viewer FEEL the scenario. What does it look like, "
+               "smell like, feel like? Concrete sensory details of the "
+               "physical world this premise creates. One domino falls — name "
+               "the first visible consequence, but leave its cause for later."),
+    HIDDEN_TWIST: RoleProfile(
+        weight=1.05, pace=0.98, pause_after=0.40,
+        narration_intensity=0.68, visual_intensity=0.72,
+        music_intensity=0.58, caption_intensity=0.72,
+        scale_position=0.50, sfx="low_pulse",
+        intent="The consequence that 99%% of people never think about. Flip "
+               "the expected chain: the REAL danger or wonder is not where "
+               "the viewer is looking. Introduce a new layer of stakes that "
+               "makes the scenario stranger than the hook promised."),
+    ESCALATING_CLIMAX: RoleProfile(
+        weight=0.85, pace=0.95, pause_after=0.55,
+        narration_intensity=0.92, visual_intensity=0.95,
+        music_intensity=0.88, caption_intensity=0.95,
+        scale_position=0.80, sfx="deep_impact",
+        intent="The extreme limit. Push the scenario to its absolute peak — "
+               "the point where everything either collapses or transforms. "
+               "State it plainly and let the silence after it do the work. "
+               "This is the sentence the video exists to deliver."),
+    MIND_BENDER: RoleProfile(
+        weight=0.50, pace=0.96, pause_after=0.25,
+        narration_intensity=0.60, visual_intensity=0.65,
+        music_intensity=0.40, caption_intensity=0.70,
+        scale_position=1.0, sfx="shimmer",
+        intent="The philosophical twist or mind-bending reframe. Change what "
+               "the opening line MEANT. Loop back to the hook so the viewer "
+               "wants to watch again. Short, quotable, slightly unsettling."),
+}
+
+# Viral hooks include the classic set plus the four immersive viral archetypes.
+_VIRAL_HOOK_ARCHETYPES = (
+    "second_person_drop", "counter_intuitive_disaster",
+    "paradoxical_good_news_bad_news", "scale_rupture",
+    "thing_unexpected_consequence", "claim_contradiction",
+    "question_unexpected_answer", "impossible_event_explanation",
+)
+
+VIRAL_WHAT_IF = StyleProfile(
+    name="viral_what_if",
+    label="Viral What If",
+    description=("High-retention curiosity short modelled on top What If "
+                 "channels. Visceral hook, sensory immersion, hidden twist, "
+                 "escalating climax, mind-bending loop."),
+    target_seconds=52.0, minimum_seconds=42.0, maximum_seconds=58.0,
+    words_per_minute=185,
+    words_per_beat=(10, 38),
+    beats=5,
+    roles=_VIRAL_ROLES_SEQ,
+    role_profiles=_VIRAL_ROLES,
+    hook_archetypes=_VIRAL_HOOK_ARCHETYPES,
+    reveal_at=0.72,
+    headline_words=(2, 5),
+    retention_line=False,
+    caption_words=(2, 5),
+    music_mood="dark_cinematic",
+    layout="full",
+    delivery="energetic",
+    sfx_enabled=True,
+    band_top=0.0,
+    band_bottom=0.0,
+)
+
+
+STYLES = {style.name: style
+          for style in (VIRAL_WHAT_IF, CINEMATIC_CURIOSITY, CLASSIC)}
 
 # Two defaults, deliberately, because they answer two different questions.
 #
@@ -371,7 +494,7 @@ STYLES = {style.name: style for style in (CINEMATIC_CURIOSITY, CLASSIC)}
 # cinematic because the draft said so, not because the server happened to be
 # configured that way on the day it ran. Moving this moves new work only.
 DEFAULT_STYLE = CLASSIC.name
-NEW_DRAFT_STYLE = CINEMATIC_CURIOSITY.name
+NEW_DRAFT_STYLE = VIRAL_WHAT_IF.name
 
 
 def get(name: str | None) -> StyleProfile:
@@ -410,12 +533,29 @@ def plan_roles(style: StyleProfile, beats: int) -> list:
     if beats >= len(style.roles):
         roles = list(style.roles)
         # Extra beats extend the middle, where a story can take more steps.
+        mid_idx = None
+        for candidate in (ESCALATION, "escalating_climax", "escalation"):
+            if candidate in roles:
+                mid_idx = roles.index(candidate)
+                break
+        if mid_idx is None:
+            mid_idx = max(0, len(roles) // 2)
+        target_role = roles[mid_idx]
         while len(roles) < beats:
-            roles.insert(roles.index(ESCALATION) + 1, ESCALATION)
+            roles.insert(mid_idx + 1, target_role)
         return roles[:beats]
 
     # Fewer beats than roles: keep the spine and drop from the middle
     # outwards, in the order the story can most afford to lose them.
+    if style.name == "viral_what_if":
+        spine = list(style.roles)
+        droppable = ["hidden_twist", "sensory_reality"]
+        while len(spine) > beats and droppable:
+            candidate = droppable.pop(0)
+            if candidate in spine:
+                spine.remove(candidate)
+        return spine[:beats]
+
     spine = [HOOK, MECHANISM, ESCALATION, HIDDEN_LAYER, REVEAL, CONSEQUENCE,
              REFRAME]
     droppable = [HIDDEN_LAYER, CONSEQUENCE, ESCALATION, MECHANISM]

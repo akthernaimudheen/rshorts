@@ -55,7 +55,7 @@ log = logging.getLogger("scene_vision")
 
 # Bumped whenever the prompt or the verdict shape changes, because a cached
 # verdict from an older prompt answers a different question.
-PROMPT_VERSION = "2"
+PROMPT_VERSION = "3"
 
 # Pinned to a lite model rather than the "latest" alias. Classifying what is in
 # a frame does not need a frontier model; the alias routes to whatever is
@@ -79,8 +79,9 @@ UNSAFE_CROP = "unsafe_crop"                # correct, but lost by the 9:16 crop
 LOW_CONFIDENCE = "low_confidence"          # the model is guessing
 PROVIDER_FAILURE = "provider_failure"      # no key, no frames, call failed
 BUDGET_EXHAUSTED = "budget_exhausted"      # inspection allowance spent
+SEMANTIC_CONTRADICTION = "semantic_contradiction"  # contradicts required physical/semantic state
 REASONS = (CONTENT_MISMATCH, SETTING_MISMATCH, UNSAFE_CROP, LOW_CONFIDENCE,
-           PROVIDER_FAILURE, BUDGET_EXHAUSTED)
+           PROVIDER_FAILURE, BUDGET_EXHAUSTED, SEMANTIC_CONTRADICTION)
 
 
 # --------------------------------------------------------------------------- #
@@ -96,7 +97,12 @@ def _int(name: str, default: int, maximum: int) -> int:
 
 
 def enabled() -> bool:
-    return (os.environ.get("SCENE_VISION_ENABLED", "false").strip().lower()
+    val = os.environ.get("SCENE_VISION_ENABLED", "").strip().lower()
+    if val in {"1", "true", "yes", "on"}:
+        return True
+    if val in {"0", "false", "no", "off"}:
+        return False
+    return (os.environ.get("RENDER_VISUAL_INTELLIGENCE", "false").strip().lower()
             in {"1", "true", "yes", "on"})
 
 
@@ -220,6 +226,7 @@ class Verdict:
     shows_subject: bool = False     # the subject/action is present
     setting_ok: bool = True         # the world is right
     crop_safe: bool = True          # survives the 9:16 centre crop
+    contradicts: bool = False       # footage contradicts physical/semantic requirement
     start: float = 0.0
     end: float = 0.0
     # Served from the content-addressed verdict cache rather than the model.
@@ -233,7 +240,7 @@ class Verdict:
         return self.state in (VERIFIED, REJECTED)
 
     def usable(self) -> bool:
-        return self.state == VERIFIED
+        return self.state == VERIFIED and not self.contradicts
 
     def needs_review(self) -> bool:
         """Rejected or uninspected: either way nobody confirmed this scene.
@@ -370,6 +377,13 @@ confidence      0 to 1 for what you actually saw. Be strict. Below 0.5 when
 start, end      the seconds between which the required thing is visible, taken
                 from the frame labels. Give the widest range that stays true,
                 and leave the action room to complete.
+contradicts     true if the footage physically or semantically contradicts
+                the requirement or story context (e.g. showing liquid/beverage/drink
+                when solid/ice/freezing is required; showing terrestrial city
+                buildings/architecture when zero gravity/cosmic void/space is
+                required; showing sunny daylight when dark/night is required;
+                showing warm tropical/summer when subzero/freezing is required).
+                If contradicts is true, you MUST also set shows_subject to false.
 detail          one short sentence naming what you actually saw, including the
                 setting. If you answered false to anything, say which and why.
 """
@@ -384,6 +398,9 @@ def _schema():
             default=True,
             description="Right setting, and not an excluded substitute?")
         crop_safe: bool = Field(default=True)
+        contradicts: bool = Field(
+            default=False,
+            description="True if footage contradicts physical/semantic requirement")
         confidence: float = Field(description="0 to 1, strict.")
         start: float = Field(default=0.0)
         end: float = Field(default=0.0)
@@ -397,7 +414,7 @@ def _ask(frames: list, requirement: str, context: str, api_key: str) -> dict:
     from google import genai
     from google.genai import types as genai_types
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options=genai_types.HttpOptions(timeout=60000))
     parts = []
     for seconds, blob in frames:
         parts.append(genai_types.Part.from_text(text=f"t={seconds:.2f}s"))
@@ -569,11 +586,15 @@ def _judge(raw: dict, frames: list) -> Verdict:
     crop_safe = bool(raw.get("crop_safe", True))
     confidence = min(max(number("confidence", 0.0), 0.0), 1.0)
     detail = str(raw.get("detail") or "")[:300]
+    contradicts = bool(raw.get("contradicts", False))
 
     common = dict(detail=detail, confidence=confidence, shows_subject=shows,
                   setting_ok=setting_ok, crop_safe=crop_safe,
-                  start=round(start, 3), end=round(end, 3))
+                  start=round(start, 3), end=round(end, 3),
+                  contradicts=contradicts)
 
+    if contradicts:
+        return Verdict(state=REJECTED, reason=SEMANTIC_CONTRADICTION, **common)
     if not shows:
         return Verdict(state=REJECTED, reason=CONTENT_MISMATCH, **common)
     if not setting_ok:
@@ -586,6 +607,7 @@ def _judge(raw: dict, frames: list) -> Verdict:
 
 
 _LABELS = {
+    SEMANTIC_CONTRADICTION: "footage contradicts the physical/semantic requirement",
     CONTENT_MISMATCH: "does not show the required subject or action",
     SETTING_MISMATCH: "wrong setting for this story",
     UNSAFE_CROP: "subject would be lost by the vertical crop",

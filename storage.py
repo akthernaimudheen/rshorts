@@ -181,6 +181,11 @@ class StorageBackend:
     def delete(self, key: str) -> bool:
         raise NotImplementedError
 
+    def presigned_download_url(self, key: str, expires_in_seconds: int = 3600,
+                               display_name: str | None = None) -> str | None:
+        """Generate direct presigned download URL if supported by backend, else None."""
+        return None
+
 
 class LocalFilesystemBackend(StorageBackend):
     """Private directory on the API/worker host.
@@ -264,19 +269,168 @@ class LocalFilesystemBackend(StorageBackend):
 _backend: StorageBackend | None = None
 
 
+
+
+class S3StorageBackend(StorageBackend):
+    """S3-compatible private object storage (Cloudflare R2 / AWS S3).
+
+    Zero egress costs with Cloudflare R2. Media objects remain private and
+    are accessible either via authenticated streaming or short-lived presigned URLs.
+    """
+
+    def __init__(
+        self,
+        endpoint_url: str | None = None,
+        bucket: str | None = None,
+        access_key_id: str | None = None,
+        secret_access_key: str | None = None,
+        region: str | None = None,
+    ):
+        self.endpoint_url = endpoint_url or os.environ.get("S3_ENDPOINT_URL") or os.environ.get("AWS_S3_ENDPOINT_URL")
+        self.bucket = bucket or os.environ.get("S3_BUCKET") or os.environ.get("AWS_S3_BUCKET")
+        self.access_key_id = access_key_id or os.environ.get("S3_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY")
+        self.secret_access_key = secret_access_key or os.environ.get("S3_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_KEY")
+        self.region = region or os.environ.get("S3_REGION") or os.environ.get("AWS_REGION") or "auto"
+
+        if not self.bucket:
+            raise StorageError("S3 configuration error: S3_BUCKET is required when STORAGE_BACKEND=s3.")
+        if not self.access_key_id or not self.secret_access_key:
+            raise StorageError("S3 configuration error: S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY are required.")
+
+        try:
+            import boto3
+            from botocore.config import Config
+            from botocore.exceptions import ClientError
+        except ImportError as err:
+            raise StorageError("boto3 is required for S3StorageBackend.") from err
+
+        self.ClientError = ClientError
+        self.s3 = boto3.client(
+            "s3",
+            endpoint_url=self.endpoint_url,
+            aws_access_key_id=self.access_key_id,
+            aws_secret_access_key=self.secret_access_key,
+            region_name=self.region,
+            config=Config(signature_version="s3v4", retries={"max_attempts": 3, "mode": "standard"}),
+        )
+
+    def _validate_key(self, key: str):
+        if not key or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", key):
+            raise StorageError("Invalid storage key.")
+
+    def write_stream(self, key: str, chunks, content_type: str) -> StoredObject:
+        self._validate_key(key)
+        import tempfile
+        tmp = tempfile.NamedTemporaryFile(prefix="s3-upload-", delete=False)
+        total = 0
+        try:
+            for chunk in chunks:
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise UnsupportedMedia("Upload exceeds the size limit.")
+                tmp.write(chunk)
+            tmp.flush()
+            tmp.close()
+
+            self.s3.upload_file(
+                tmp.name,
+                self.bucket,
+                key,
+                ExtraArgs={"ContentType": content_type or "application/octet-stream"},
+            )
+        finally:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+
+        return StoredObject(key=key, size_bytes=total, content_type=content_type)
+
+    def import_file(self, key: str, source_path: str, content_type: str) -> StoredObject:
+        self._validate_key(key)
+        if not os.path.exists(source_path):
+            raise StorageError(f"Source file not found: {source_path}")
+        size = os.path.getsize(source_path)
+        self.s3.upload_file(
+            source_path,
+            self.bucket,
+            key,
+            ExtraArgs={"ContentType": content_type or "application/octet-stream"},
+        )
+        return StoredObject(key=key, size_bytes=size, content_type=content_type)
+
+    def open_stream(self, key: str):
+        self._validate_key(key)
+        try:
+            resp = self.s3.get_object(Bucket=self.bucket, Key=key)
+            return resp["Body"]
+        except self.ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code in ("NoSuchKey", "404"):
+                raise StorageError("Object not found.") from exc
+            raise StorageError(f"S3 get_object failed: {exc}") from exc
+
+    def local_path(self, key: str) -> str | None:
+        """Remote storage has no local path. Callers must stream or download."""
+        self._validate_key(key)
+        return None
+
+    def size(self, key: str) -> int:
+        self._validate_key(key)
+        try:
+            resp = self.s3.head_object(Bucket=self.bucket, Key=key)
+            return int(resp.get("ContentLength", 0))
+        except self.ClientError:
+            return 0
+
+    def exists(self, key: str) -> bool:
+        self._validate_key(key)
+        try:
+            self.s3.head_object(Bucket=self.bucket, Key=key)
+            return True
+        except self.ClientError:
+            return False
+
+    def delete(self, key: str) -> bool:
+        self._validate_key(key)
+        if not self.exists(key):
+            return False
+        try:
+            self.s3.delete_object(Bucket=self.bucket, Key=key)
+            return True
+        except self.ClientError:
+            return False
+
+    def presigned_download_url(self, key: str, expires_in_seconds: int = 3600,
+                               display_name: str | None = None) -> str | None:
+        self._validate_key(key)
+        params = {"Bucket": self.bucket, "Key": key}
+        if display_name:
+            safe = safe_display_name(display_name)
+            params["ResponseContentDisposition"] = f'attachment; filename="{safe}"'
+        try:
+            return self.s3.generate_presigned_url("get_object", Params=params, ExpiresIn=expires_in_seconds)
+        except Exception:
+            return None
+
+
+
 def backend() -> StorageBackend:
     global _backend
     if _backend is None:
         kind = os.environ.get("STORAGE_BACKEND", "local").strip().lower()
         if kind == "local":
             _backend = LocalFilesystemBackend()
+        elif kind == "s3":
+            _backend = S3StorageBackend()
         else:
             # Deliberately explicit: silently falling back to local storage in
             # production would scatter customer media across ephemeral disks.
             raise StorageError(
-                f"STORAGE_BACKEND={kind!r} is not implemented. The beta ships "
-                f"the local filesystem backend; add an S3 implementation of "
-                f"StorageBackend before setting this.")
+                f"STORAGE_BACKEND={kind!r} is not implemented. Set STORAGE_BACKEND=local "
+                f"or STORAGE_BACKEND=s3.")
     return _backend
 
 
