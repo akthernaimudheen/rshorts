@@ -6627,7 +6627,9 @@ if os.path.isdir(_DASHBOARD_DIST):
             desc = page_meta['desc']
             html = re.sub(r"<title>.*?</title>", lambda _: f"<title>{title}</title>", html, count=1)
             html = re.sub(r'content="PromptToShort \| Premium AI Video Generator"', f'content="{title}"', html)
-            html = re.sub(r'content="Turn Ideas and Prompts into Publish-Ready Shorts in Seconds."', f'content="{desc}"', html)
+            # Must match dashboard/index.html exactly, or every page silently keeps
+            # the home description (tests/test_seo_meta_contract.py holds the two together).
+            html = re.sub(r'content="Turn Ideas and Prompts into Publish-Ready Shorts\."', f'content="{desc}"', html)
 
         # Server-side SEO fallback: inject semantic content inside <div id="root">
         # so search engine crawlers without JS execution can index the page.
@@ -6649,12 +6651,12 @@ if os.path.isdir(_DASHBOARD_DIST):
         name = product_config.PRODUCT_NAME
         if path == "/":
             return (
-                f'<main><h1>Turn Ideas and Prompts into Publish-Ready Shorts in Seconds.</h1>'
+                f'<main><h1>Turn Ideas and Prompts into Publish-Ready Shorts.</h1>'
                 '<p>Generate complete 9:16 vertical videos with Deepgram Aura-2 neural narration, kinetic karaoke subtitles, beat-synced B-roll pacing, and multi-track NLE timeline export for DaVinci Resolve and Premiere Pro.</p>'
-                '<section><h2>How {name} Works</h2>'
+                f'<section><h2>How {name} Works</h2>'
                 '<ol><li><strong>Prompt &amp; Hook Synthesis</strong> — Our narrative LLM crafts a compelling hook.</li>'
-                '<li><strong>Cinematic Assets &amp; Audio</strong> — Native 9:16 vertical rendering, realistic voice clones, and dynamic background audio.</li>'
-                '<li><strong>Ready for Feed</strong> — Export your generated Shorts instantly or download the multi-track NLE timeline.</li></ol>'
+                '<li><strong>Cinematic Assets &amp; Audio</strong> — Native 9:16 vertical rendering, natural AI voiceovers, and dynamic background audio.</li>'
+                '<li><strong>Ready for Feed</strong> — Download your finished Short or the multi-track NLE timeline.</li></ol>'
                 '</section>'
                 '<section><h2>Engineered for Quality</h2>'
                 '<ul><li>Automatic cliffhanger structuring</li>'
@@ -6667,9 +6669,9 @@ if os.path.isdir(_DASHBOARD_DIST):
         if path == "/pricing":
             return (
                 f'<main><h1>Pricing — {name}</h1>'
-                '<p>Request access to the private beta to start creating AI-generated short videos.</p>'
-                '<section><h2>Private Beta</h2>'
-                '<p>Currently available by request. Beta users receive an initial credit allocation for evaluation.</p>'
+                '<p>Sign in with Google to start creating AI-generated short videos.</p>'
+                '<section><h2>Beta</h2>'
+                '<p>New accounts get free daily credits while we launch.</p>'
                 '<p><a href="/">Return to Home</a></p></section>'
                 '</main>'
             )
@@ -6688,9 +6690,8 @@ if os.path.isdir(_DASHBOARD_DIST):
         if path == "/video-to-shorts":
             return (
                 f'<main><h1>Video to Shorts Converter — {name}</h1>'
-                '<p>Transform long-form video into captioned vertical clips. '
-                'AI identifies key moments and reformats them for '
-                'YouTube Shorts, TikTok, and Reels.</p>'
+                '<p>Turning long-form video into vertical clips is not part of the '
+                'current launch, which focuses on faceless shorts.</p>'
                 '<section><h2>Repurpose Your Content</h2>'
                 '<ul><li>Smart scene detection</li>'
                 '<li>Auto-cropping for vertical formats</li>'
@@ -6705,7 +6706,7 @@ if os.path.isdir(_DASHBOARD_DIST):
                 'with AI voiceover, matching footage, and animated captions. '
                 'From words to watchable in minutes.</p>'
                 '<section><h2>Seamless Production</h2>'
-                '<ul><li>Instant voice generation</li>'
+                '<ul><li>AI voice narration</li>'
                 '<li>Visual pacing optimization</li>'
                 '<li>Learn <a href="/">how the platform works</a>.</li></ul>'
                 '</section></main>'
