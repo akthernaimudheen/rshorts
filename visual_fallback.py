@@ -402,12 +402,14 @@ def generate_ai_visual(
 
 
 
-DEFAULT_CLOUDFLARE_IMAGE_URL = "https://cold-limit-3c82.akthernaimudheen0.workers.dev/"
-
-
 def cloudflare_image_api_url() -> str:
-    """Read Cloudflare Worker image endpoint URL from environment."""
-    return os.environ.get("CLOUDFLARE_IMAGE_API_URL", DEFAULT_CLOUDFLARE_IMAGE_URL).strip() or DEFAULT_CLOUDFLARE_IMAGE_URL
+    """The Worker endpoint, from the environment only.
+
+    Deliberately no default. A URL written into the code sends generation to
+    whichever personal test Worker was committed, with this backend's key
+    attached, the moment the feature is switched on.
+    """
+    return os.environ.get("CLOUDFLARE_IMAGE_API_URL", "").strip()
 
 
 def cloudflare_image_api_key() -> str:
@@ -521,6 +523,14 @@ def generate_cloudflare_visual(
         meta.update({
             "status": STATUS_AI_DISABLED,
             "error": "CLOUDFLARE_IMAGE_API_KEY is not set",
+        })
+        _write_ai_debug_sidecar(debug_dir, spec, meta, 0.0, error_msg=meta["error"])
+        return None, meta
+
+    if not url:
+        meta.update({
+            "status": STATUS_AI_DISABLED,
+            "error": "CLOUDFLARE_IMAGE_API_URL is not set",
         })
         _write_ai_debug_sidecar(debug_dir, spec, meta, 0.0, error_msg=meta["error"])
         return None, meta
@@ -779,11 +789,9 @@ def get_default_generator() -> VisualGenerator:
         return CloudflareAIVisualGenerator()
     if provider == "gemini":
         return GeminiImageGenerator()
-    # Auto-detection when VISUAL_AI_PROVIDER is unset:
-    if cloudflare_image_api_key():
-        return CloudflareAIVisualGenerator()
-    if os.environ.get("GEMINI_API_KEY"):
-        return GeminiImageGenerator()
+    # Explicit selection only. Production holds credentials for providers it
+    # has not chosen (a Gemini key for vision and story, a Cloudflare key from
+    # testing), so the presence of a key must never pick a generator.
     return ProceduralSimulationGenerator()
 
 

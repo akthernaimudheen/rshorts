@@ -90,6 +90,17 @@ def sample_spec(sample_must_show, tmp_path):
 # ---------------------------------------------------------------------------
 # Requirement 1: Cloudflare request construction
 # ---------------------------------------------------------------------------
+TEST_WORKER_URL = "https://image-worker.example.test/generate"
+
+
+@pytest.fixture(autouse=True)
+def _explicit_cloudflare_provider(monkeypatch):
+    """Provider and endpoint are configuration, never inferred: every test
+    here names them, the way a real deployment has to."""
+    monkeypatch.setenv("VISUAL_AI_PROVIDER", "cloudflare")
+    monkeypatch.setenv("CLOUDFLARE_IMAGE_API_URL", TEST_WORKER_URL)
+
+
 def test_01_cloudflare_request_construction(sample_spec, monkeypatch):
     monkeypatch.setenv("CLOUDFLARE_IMAGE_API_KEY", "test_cf_key_123")
     captured_requests = []
@@ -105,7 +116,7 @@ def test_01_cloudflare_request_construction(sample_spec, monkeypatch):
     assert len(captured_requests) == 1
     req = captured_requests[0]
     assert req.method == "POST"
-    assert req.full_url == visual_fallback.DEFAULT_CLOUDFLARE_IMAGE_URL
+    assert req.full_url == TEST_WORKER_URL
     body = json.loads(req.data.decode("utf-8"))
     assert "prompt" in body
     prompt = body["prompt"]
@@ -599,3 +610,41 @@ def test_18_cloudflare_feature_flag_enabled(sample_spec, monkeypatch):
     assert visual_fallback.is_ai_enabled() is True
     monkeypatch.setenv("VISUAL_AI_ENABLED", "false")
     assert visual_fallback.is_ai_enabled() is False
+
+
+# ---------------------------------------------------------------------------
+# Explicit configuration: no committed endpoint, no selection by key presence
+# ---------------------------------------------------------------------------
+def test_no_endpoint_configured_fails_closed_without_a_request(sample_spec, monkeypatch):
+    monkeypatch.setenv("CLOUDFLARE_IMAGE_API_KEY", "key_abc")
+    monkeypatch.delenv("CLOUDFLARE_IMAGE_API_URL", raising=False)
+    calls = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: calls.append(a) or None)
+
+    path, meta = visual_fallback.CloudflareAIVisualGenerator().generate(sample_spec)
+
+    assert path is None
+    assert meta["status"] == visual_fallback.STATUS_AI_DISABLED
+    assert "CLOUDFLARE_IMAGE_API_URL is not set" in meta["error"]
+    assert calls == []
+
+
+def test_the_code_carries_no_worker_endpoint():
+    import inspect
+    source = inspect.getsource(visual_fallback)
+    assert "workers.dev" not in source
+    assert not hasattr(visual_fallback, "DEFAULT_CLOUDFLARE_IMAGE_URL")
+
+
+def test_a_present_key_never_selects_a_provider(monkeypatch):
+    monkeypatch.delenv("VISUAL_AI_PROVIDER", raising=False)
+    monkeypatch.setenv("CLOUDFLARE_IMAGE_API_KEY", "key_abc")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini_key_abc")
+    generator = visual_fallback.get_default_generator()
+    assert isinstance(generator, visual_fallback.ProceduralSimulationGenerator)
+
+
+def test_cloudflare_is_used_only_when_named(monkeypatch):
+    monkeypatch.setenv("VISUAL_AI_PROVIDER", "cloudflare")
+    assert isinstance(visual_fallback.get_default_generator(),
+                      visual_fallback.CloudflareAIVisualGenerator)

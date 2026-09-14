@@ -191,14 +191,20 @@ def test_the_route_is_registered_and_allow_listed():
     assert "GET /api/voices/{voice_id}/preview" in product_config.BETA_ALLOWED_ROUTES
 
 
-def test_the_route_requires_a_signed_in_user():
+def test_the_route_is_public_but_bounded():
+    """Previews are deliberately playable before sign-in (the landing page
+    offers them). That is only safe because each caller is rate-limited -
+    by account when signed in, by client IP otherwise - and synthesis has a
+    global ceiling, so an anonymous caller can never run up provider cost."""
     import inspect
 
     import api_beta
+    import voice_previews
     source = inspect.getsource(api_beta.voice_preview)
-    assert "require_user" in inspect.getsource(api_beta).split(
-        "def voice_preview")[0].rsplit("@router.get", 1)[-1] or \
-        "auth=Depends(current_session)" in source
+    assert "auth=Depends(current_session)" in source
+    assert "client_ip(request)" in source
+    assert 'check_rate_limit("voice_preview", identifier)' in source
+    assert "max_syntheses" in inspect.getsource(voice_previews)
 
 
 def test_the_route_is_rate_limited():
