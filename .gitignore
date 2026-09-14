@@ -70,3 +70,22 @@ videos/
 .env.*
 !.env.example
 db.sqlite3
+
+# Build/QA artifacts and one-off experiment scripts kept out of the checkpoint.
+dashboard/dist.prev/
+dashboard/dist.next/
+screenshots/
+assets/voice_previews/
+/run_clean_*_experiment.py
+/run_*_smoke_test.py
+/test_models*.py
+/test_vision_model.py
+/test_imagen_key.py
+/check_clip.py
+/check_status.py
+/get_clip_info.py
+/assemble_treatment_e.py
+/locked_sun_script.json
+/debug_*.png
+/test_frame.png
+/local/test_phase5.py
