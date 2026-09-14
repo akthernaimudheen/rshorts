@@ -59,7 +59,7 @@ export default function FeatureBento() {
                 Kinetic Subtitle Styles
               </h3>
               <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-                Word-by-word karaoke highlighting, custom fonts, auto-animated emojis, and sound-effect pops.
+                Word-by-word karaoke highlighting, custom fonts, and sound-effect pops.
               </p>
             </div>
 
@@ -84,10 +84,10 @@ export default function FeatureBento() {
                 <Mic size={20} />
               </div>
               <h3 className="text-xl font-bold text-white mb-2 font-display">
-                50+ Ultra-Realistic Voices
+                Natural Narration Voices
               </h3>
               <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-                Human-like breathing, micro-pauses, emotion modulation, and accents across 28+ international languages.
+                Deepgram Aura-2 voices with natural pacing and micro-pauses. English narration today.
               </p>
             </div>
 
@@ -129,21 +129,21 @@ export default function FeatureBento() {
                 <Repeat size={20} />
               </div>
               <h3 className="text-xl font-bold text-white mb-2 font-display">
-                Faceless Channel Batching
+                Built for Faceless Channels
               </h3>
               <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-                Input 30 prompts or a CSV spreadsheet. PromptToShort schedules a full month of viral video posts in a single batch.
+                Make a short from a topic, review every scene, and download the MP4 to post on your own schedule.
               </p>
             </div>
 
             <div className="mt-6 flex flex-col gap-2 text-xs">
               <div className="flex items-center gap-2 text-zinc-300">
                 <Check size={14} className="text-emerald-400 flex-shrink-0" />
-                <span>30 Shorts generated in &lt; 15 mins</span>
+                <span>One short at a time, reviewed scene by scene</span>
               </div>
               <div className="flex items-center gap-2 text-zinc-300">
                 <Check size={14} className="text-emerald-400 flex-shrink-0" />
-                <span>Direct YouTube & TikTok API dispatch</span>
+                <span>Download the MP4 and post it yourself</span>
               </div>
               <div className="flex items-center gap-2 text-zinc-300">
                 <Check size={14} className="text-emerald-400 flex-shrink-0" />

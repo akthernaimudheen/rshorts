@@ -1264,7 +1264,7 @@ function LaunchPlanCard({ launch, config }) {
         <div className="launch-plan__tier launch-plan__tier--paid">
           <span className="launch-plan__kicker">Launch offer</span>
           <p className="launch-plan__price"><strong>${price}</strong>/month</p>
-          <p>Unlimited faceless shorts while we launch. The price is locked for early creators — comparable tools charge $19–29/mo.</p>
+          <p>The launch price is locked for early creators.</p>
           {support && (
             <a className="launch-plan__cta"
                href={`mailto:${support}?subject=${encodeURIComponent(`Launch plan — $${price}/mo`)}`}>

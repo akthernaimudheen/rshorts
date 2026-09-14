@@ -95,7 +95,7 @@ export default function HowItWorks() {
             How PromptToShort Works
           </h2>
           <p className="text-zinc-400 text-sm sm:text-base lg:text-lg">
-            A production studio in a single click. Go from an unformed prompt to a published vertical video in under 45 seconds.
+            A production studio in a single click. Go from an unformed prompt to a finished vertical video, typically in 5 to 15 minutes.
           </p>
         </div>
 

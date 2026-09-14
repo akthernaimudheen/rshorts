@@ -315,7 +315,7 @@ export default function Hero() {
         >
           <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
           <span className="font-mono-label tracking-wide uppercase text-[11px]">
-            Prompt To Production In Seconds
+            Prompt To Production
           </span>
           <span className="text-white/20">|</span>
           <span className="text-zinc-300 hidden sm:inline">Deepgram Aura-2 + Auto-Editor</span>
@@ -331,8 +331,7 @@ export default function Hero() {
           Turn Ideas and Prompts into{' '}
           <span className="bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-300 bg-clip-text text-transparent">
             Publish-Ready Shorts
-          </span>{' '}
-          in Seconds.
+          </span>.
         </motion.h1>
 
         {/* ─── Subtitle ─────────────────────────────────────────────────── */}
@@ -385,7 +384,7 @@ export default function Hero() {
           <span className="text-white/10 hidden sm:inline">•</span>
           <div className="flex items-center gap-1.5">
             <Check size={14} className="text-emerald-400" />
-            <span>Deepgram Aura-2 48kHz Voice</span>
+            <span>Deepgram Aura-2 Voice</span>
           </div>
           <span className="text-white/10 hidden sm:inline">•</span>
           <div className="flex items-center gap-1.5">
@@ -546,7 +545,7 @@ export default function Hero() {
                     <span>Deepgram Aura-2 Voices (Real Audio Preview)</span>
                   </span>
                   <span className="text-[11px] text-emerald-400 font-mono-label">
-                    48kHz Native
+                    24kHz narration
                   </span>
                 </div>
 

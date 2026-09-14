@@ -33,10 +33,10 @@ export default function PricingPlans() {
 
         {/* Private Beta Access Block */}
         <div className="w-full max-w-3xl mx-auto p-8 sm:p-12 mt-12 rounded-3xl border border-blue-500/30 bg-gradient-to-br from-zinc-950 via-blue-950/10 to-black shadow-[0_0_40px_rgba(37,99,235,0.15)] text-center">
-          <h3 className="text-2xl font-bold text-white mb-4">PromptToShort is Currently in Private Beta</h3>
+          <h3 className="text-2xl font-bold text-white mb-4">PromptToShort is Currently in Beta</h3>
           <p className="text-zinc-400 mb-8 leading-relaxed">
             We are currently onboarding creators and agencies in limited cohorts to ensure the highest quality generation and reliability. 
-            All early access entitlements are admin-granted. There are no paid tiers or public signups during this phase.
+            Sign in with Google to start. New accounts get free daily credits while we launch.
           </p>
           <button
             type="button"
@@ -62,9 +62,9 @@ export default function PricingPlans() {
                 <Cpu size={16} />
               </div>
               <div>
-                <strong className="text-white block text-sm mb-1">NVIDIA GPU Acceleration</strong>
+                <strong className="text-white block text-sm mb-1">Rendered on Our Servers</strong>
                 <p className="text-zinc-400 leading-relaxed">
-                  Fast video rendering and face tracking in under 50 seconds instead of slow CPU scrubbing.
+                  Your video renders server-side, so you can close the tab and come back to the finished MP4.
                 </p>
               </div>
             </div>
@@ -86,9 +86,9 @@ export default function PricingPlans() {
                 <Bot size={16} />
               </div>
               <div>
-                <strong className="text-white block text-sm mb-1">MCP & Agent Automations</strong>
+                <strong className="text-white block text-sm mb-1">Scene Checks</strong>
                 <p className="text-zinc-400 leading-relaxed">
-                  Connect Claude, ChatGPT, or custom n8n pipelines directly via our standardized MCP server.
+                  Footage is checked against the narration, and scenes we cannot confirm are flagged before you download.
                 </p>
               </div>
             </div>

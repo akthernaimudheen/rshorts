@@ -184,7 +184,7 @@ export default function EarlyAccess() {
                     <span>•</span>
                     <span>Cancel anytime</span>
                     <span>•</span>
-                    <span>Instant render</span>
+                    <span>Renders in minutes</span>
                   </div>
                 </motion.form>
               )}

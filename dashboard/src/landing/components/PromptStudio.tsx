@@ -128,12 +128,12 @@ export default function PromptStudio() {
         <div className="text-center max-w-3xl mx-auto mb-16 flex flex-col items-center">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-blue-500/30 bg-blue-500/10 text-blue-400 text-xs font-mono uppercase tracking-wider mb-5">
             <Sparkles size={14} className="animate-spin-slow" />
-            Interactive Studio Playground
+            Interactive Demo
           </div>
           <h2 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white mb-5 font-display leading-tight">
             Type one sentence. <br />
             <span className="bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-300 bg-clip-text text-transparent">
-              Export viral 9:16 Shorts in seconds.
+              Export 9:16 Shorts.
             </span>
           </h2>
           <p className="text-zinc-400 text-sm sm:text-base lg:text-lg leading-relaxed max-w-2xl mx-auto">
