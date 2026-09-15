@@ -16,6 +16,7 @@ import os
 import ipaddress
 import re
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -1258,6 +1259,71 @@ def release_clip(used: set[str], provenance: dict) -> None:
             used.discard(key)
 
 
+def claims_snapshot(used: set[str]) -> list[str]:
+    """A stable copy of a render's claims, safe while other shots are adding."""
+    with _CLAIM_LOCK:
+        return list(used)
+
+
+# A frame whose 90th-percentile luma is this dark reads as a black screen on a
+# phone. Calibrated on production clips (2026-09-15): a clip that shipped as a
+# black shot measured 26 throughout; a starfield measured 44 and a planet limb
+# 43, and both read as footage. Black itself is 16 in limited-range video.
+BLANK_HIGH_LUMA = 30
+BLANK_AVG_LUMA = 30
+BLANK_SCAN_SECONDS = 10.0
+
+
+def _frame_luma(path: str, at: float) -> tuple[float, float] | None:
+    """(mean luma, 90th-percentile luma) of the frame at `at` seconds, or None."""
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{max(0.0, at):.2f}", "-i", path,
+             "-frames:v", "1", "-vf", "signalstats,metadata=print:file=-", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    values = dict(re.findall(r"lavfi\.signalstats\.(YAVG|YHIGH)=([0-9.]+)", out))
+    if "YAVG" not in values or "YHIGH" not in values:
+        return None
+    return float(values["YAVG"]), float(values["YHIGH"])
+
+
+def _blank(sample) -> bool:
+    return sample is not None and sample[0] <= BLANK_AVG_LUMA and sample[1] <= BLANK_HIGH_LUMA
+
+
+def visible_start(path: str, required_seconds: float) -> float | None:
+    """Where a clip has something to see, for a shot of `required_seconds`.
+
+    0.0 when its opening is visible - or cannot be measured, which keeps the
+    old behaviour. A later offset when it opens on black. None when it stays
+    black for the whole scanned window: shipping it is shipping a black shot.
+    Only used for clips nobody inspected; the vision check sees this itself.
+    """
+    try:
+        duration = float(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=20).stdout.strip() or 0)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 0.0
+    if duration <= 0:
+        return 0.0
+    span = max(0.5, min(float(required_seconds or 0), duration))
+    opening = [_frame_luma(path, t) for t in (0.3, span / 2, max(0.3, span - 0.3))]
+    if all(sample is None for sample in opening):
+        return 0.0
+    if sum(1 for sample in opening if _blank(sample)) < 2:
+        return 0.0
+    latest = min(duration - span, BLANK_SCAN_SECONDS)
+    at = 1.0
+    while at <= latest:
+        if not _blank(_frame_luma(path, at)) and not _blank(_frame_luma(path, at + span / 2)):
+            return round(at, 2)
+        at += 1.0
+    return None
+
+
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
           log=print, *, exclude: set[str] | None = None, inspect=None,
           inspect_budget: int = 0, shot_index: int = 0,
@@ -1448,7 +1514,17 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                             rejected.append((hit[0], hit[1], index, verdict, None))
                             continue
                     if not safe_fallback:
-                        selected = _finish(hit[0], _with_verdict(hit[1], _unlooked(inspect, inspected_count)), "cache", index)
+                        # Nobody looked at this clip, so at least make sure
+                        # there is something to look at.
+                        start = visible_start(hit[0], required_seconds)
+                        if start is None:
+                            log(f"   cached '{query}' clip is black throughout; trying the next candidate")
+                            rejected_assets.add(asset_key)
+                            continue
+                        unseen = _with_verdict(hit[1], _unlooked(inspect, inspected_count))
+                        if start:
+                            unseen["sourceStart"] = start
+                        selected = _finish(hit[0], unseen, "cache", index)
                         if selected:
                             return selected
                         continue
@@ -1586,6 +1662,17 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
 
             if inspect is None:
                 if not safe_fallback:
+                    # Unchecked footage still has to show something: skip a
+                    # black opening, and skip a clip that never stops being black.
+                    start = visible_start(path, required_seconds) if asset.media_type == "video" else 0.0
+                    if start is None:
+                        log(f"   {provider} clip for '{query}' is black throughout; trying the next candidate")
+                        rejected_assets.add(asset_key)
+                        if best_ranked is not None and best_ranked[3] is asset:
+                            best_ranked = None
+                        continue
+                    if start:
+                        provenance["sourceStart"] = start
                     provenance["candidateState"] = STATE_UNSEEN
                     diagnostics["selected"] = True
                     provenance["retrievalDiagnostics"] = diagnostics

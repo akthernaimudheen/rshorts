@@ -31,7 +31,7 @@ from abc import ABC, abstractmethod
 import concurrent.futures
 import io
 from PIL import Image
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 import job_budget
@@ -112,6 +112,19 @@ AI_RESCUE_MAX_BYTES = 20 * 1024 * 1024
 AI_RESCUE_MIN_SIDE = 256
 AI_RESCUE_MAX_SIDE = 8192
 AI_RESCUE_FORMATS = frozenset({"PNG", "JPEG", "WEBP"})
+# Camera framings rotated across a render's rescue shots. Shots in one beat
+# share one requirement, so without this they got near-identical prompts and
+# near-identical images (export 3ece1c42, scenes 2:1 and 2:2).
+AI_RESCUE_FRAMINGS = (
+    "wide establishing shot",
+    "close-up detail shot",
+    "low-angle dramatic shot",
+    "high aerial view",
+    "medium shot at eye level",
+)
+# Perceptual (difference-hash) distance at or below which two images read as
+# the same picture. Out of 64 bits.
+AI_RESCUE_NEAR_DUPLICATE_BITS = 10
 
 
 def is_visual_fallback_enabled() -> bool:
@@ -873,6 +886,57 @@ def validate_generated_image(path: str) -> tuple[dict | None, str]:
             "sha256": hashlib.sha256(data).hexdigest()}, ""
 
 
+def _image_dhash(path: str) -> int:
+    """64-bit difference hash: survives re-encoding and small changes, so two
+    renders of the same picture compare as equal where their bytes do not."""
+    with Image.open(path) as image:
+        small = image.convert("L").resize((9, 8), Image.LANCZOS)
+    pixels = list(small.tobytes())          # mode L: one byte per pixel
+    bits = 0
+    for row in range(8):
+        for col in range(8):
+            bits = (bits << 1) | int(pixels[row * 9 + col] > pixels[row * 9 + col + 1])
+    return bits
+
+
+def _near_duplicate(used: set[str], digest: int) -> bool:
+    """Whether an AI image already in this render looks like `digest`."""
+    for key in stock_media.claims_snapshot(used):
+        if key.startswith("aihash:"):
+            other = int(key.split(":", 1)[1], 16)
+            if bin(other ^ digest).count("1") <= AI_RESCUE_NEAR_DUPLICATE_BITS:
+                return True
+    return False
+
+
+def compose_vertical_video(image_path: str, duration: float, out_video_path: str,
+                           width: int, height: int) -> str:
+    """A 1080x1920 segment from a generated still, keeping the whole picture.
+
+    A near-9:16 image is filled as before. Anything wider - Cloudflare returns
+    1024x1024 whatever size is asked for - is centred over a blurred, dimmed
+    copy of itself instead of being centre-cropped, which cut away almost half
+    of a square image. The bands fall where the headline and captions sit.
+    """
+    if height and abs(width / height - 9 / 16) <= 0.05:
+        return convert_image_to_video(image_path, duration, out_video_path)
+    dur = max(2.0, duration)
+    graph = (
+        "[0:v]split=2[fill][pic];"
+        "[fill]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+        "boxblur=40:2,eq=brightness=-0.12[bg];"
+        "[pic]scale=1080:1920:force_original_aspect_ratio=decrease[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2,"
+        f"zoompan=z='min(zoom+0.0008,1.06)':d={int(dur * 30)}:s=1080x1920:fps=30,format=yuv420p[v]"
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-loop", "1", "-i", image_path,
+         "-filter_complex", graph, "-map", "[v]", "-t", f"{dur:.3f}",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", out_video_path],
+        check=True, timeout=180)
+    return out_video_path
+
+
 def rescue_shot_unverified(
     *,
     span: float,
@@ -907,20 +971,14 @@ def rescue_shot_unverified(
 
     generator = generator or CloudflareAIVisualGenerator()
     narration = getattr(beat, "narration", "") or ""
-    spec = VisualGenerationSpec(
-        narration=narration,
-        must_show=must_show,
-        ai_spec=visual_intelligence.build_ai_visual_spec(
-            must_show=must_show, query=query, narration=narration),
-        evidence_type="DIRECT",
-        duration=span,
-        out_dir=out_dir,
-        # Unique per shot of the render: artifact file names are built from it.
-        shot_index=beat_index * 100 + shot_index,
-    )
+    base_spec = visual_intelligence.build_ai_visual_spec(
+        must_show=must_show, query=query, narration=narration)
+    # The shot's own search leads. build_ai_visual_spec takes the subject from
+    # the BEAT's requirement, which every shot of the beat shares.
+    subject = (query or "").strip() or base_spec.subject
     if trace is not None:
         trace.ai_generation_attempted = True
-        trace.ai_generation_attempts = 1
+        trace.ai_generation_attempts = 0
         trace.ai_provider = "cloudflare"
 
     def _failed(status: str, reason: str):
@@ -933,31 +991,69 @@ def rescue_shot_unverified(
         log(f"   🧪 {label}: AI rescue failed ({status}: {reason[:120]}); keeping the gradient card")
         return None
 
-    started = time.monotonic()
-    try:
-        still, meta = generator.generate(spec)
-    except Exception as exc:                # noqa: BLE001 - a provider must never fail the render
-        still, meta = None, {"status": STATUS_AI_FAILED, "error": type(exc).__name__}
-    took = round(time.monotonic() - started, 3)
+    took = 0.0
+    near_duplicate_retry = False
+    near_duplicate = False
+    for attempt in (1, 2):
+        framing = AI_RESCUE_FRAMINGS[(beat_index + shot_index + attempt - 1) % len(AI_RESCUE_FRAMINGS)]
+        spec = VisualGenerationSpec(
+            narration=narration,
+            must_show=must_show,
+            ai_spec=replace(
+                base_spec,
+                subject=subject,
+                spatial_relationship=f"{subject}, set in {base_spec.environment}",
+                composition=(f"{framing}, vertical 9:16 frame, cinematic photorealistic, "
+                             "subject clearly visible, no text")),
+            evidence_type="DIRECT",
+            duration=span,
+            out_dir=out_dir,
+            # Unique per shot of the render: artifact file names are built from it.
+            shot_index=beat_index * 100 + shot_index,
+            attempt_index=attempt,
+            feedback_rejection=("the same viewpoint and composition as an earlier scene in this video"
+                                if attempt > 1 else ""),
+        )
+        if trace is not None:
+            trace.ai_generation_attempts = attempt
+        started = time.monotonic()
+        try:
+            still, meta = generator.generate(spec)
+        except Exception as exc:            # noqa: BLE001 - a provider must never fail the render
+            still, meta = None, {"status": STATUS_AI_FAILED, "error": type(exc).__name__}
+        took = round(took + time.monotonic() - started, 3)
+        if budget is not None:
+            budget.note_ai_generation()
+        status = meta.get("status") or (STATUS_AI_SUCCEEDED if still else STATUS_AI_FAILED)
+        if not still or status != STATUS_AI_SUCCEEDED or not os.path.isfile(still):
+            if trace is not None:
+                trace.ai_generation_seconds += took
+            return _failed(status if status != STATUS_AI_SUCCEEDED else STATUS_AI_OUTPUT_MISSING,
+                           str(meta.get("error") or "no image returned"))
+
+        info, problem = validate_generated_image(still)
+        if info is None:
+            if trace is not None:
+                trace.ai_generation_seconds += took
+            return _failed(STATUS_AI_OUTPUT_INVALID, problem)
+
+        digest = _image_dhash(still)
+        near_duplicate = _near_duplicate(used, digest)
+        if near_duplicate and attempt == 1:
+            near_duplicate_retry = True
+            log(f"   🧪 {label}: AI image looks like an earlier scene; asking once for a different view")
+            continue
+        break
     if trace is not None:
         trace.ai_generation_seconds += took
-    if budget is not None:
-        budget.note_ai_generation()
-    status = meta.get("status") or (STATUS_AI_SUCCEEDED if still else STATUS_AI_FAILED)
-    if not still or status != STATUS_AI_SUCCEEDED or not os.path.isfile(still):
-        return _failed(status if status != STATUS_AI_SUCCEEDED else STATUS_AI_OUTPUT_MISSING,
-                       str(meta.get("error") or "no image returned"))
-
-    info, problem = validate_generated_image(still)
-    if info is None:
-        return _failed(STATUS_AI_OUTPUT_INVALID, problem)
 
     identity = {"provider": "cloudflare", "asset_id": f"cf-{info['sha256'][:16]}"}
     if not stock_media.claim_clip(used, identity):
         return _failed(STATUS_AI_OUTPUT_INVALID, "an identical image is already in this short")
+    stock_media.claim_clip(used, {"provider": "aihash", "asset_id": f"{digest:016x}"})
     video = os.path.join(out_dir, f"ai_unverified_{beat_index:02d}_{shot_index}.mp4")
     try:
-        convert_image_to_video(still, span, video)
+        compose_vertical_video(still, span, video, info["width"], info["height"])
     except (subprocess.SubprocessError, OSError) as exc:
         stock_media.release_clip(used, identity)
         return _failed(STATUS_AI_FAILED, f"could not turn the image into video ({type(exc).__name__})")
@@ -998,7 +1094,10 @@ def rescue_shot_unverified(
             "source": meta.get("source"),
             "prompt": meta.get("prompt"),
             "promptHash": meta.get("prompt_hash"),
-            "attempts": 1,
+            "attempts": attempt,
+            "framing": framing,
+            "nearDuplicateRetry": near_duplicate_retry,
+            "nearDuplicate": near_duplicate,
             "generationSeconds": took,
             "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "stockFailureCategory": failure_category,

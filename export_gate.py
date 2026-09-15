@@ -171,6 +171,34 @@ def unresolved_count(meta) -> int:
     return len(meta.get("unresolvedScenes") or [])
 
 
+def visual_summary(meta) -> dict:
+    """What the scenes of this video are made of, as counts the owner can read.
+
+    The beta ships scenes nobody checked, so the honest thing to tell a
+    creator is what kind of visual each one is - not which model looked or
+    what it thought. Counts only; no provider or diagnostic detail.
+    """
+    entries = (meta.get("attribution") or []) if isinstance(meta, dict) else []
+    summary = {"scenes": 0, "footage": 0, "aiImages": 0, "titleCards": 0, "checked": 0}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        summary["scenes"] += 1
+        provider = entry.get("provider")
+        ai_image = (entry.get("provenance_state") in ("AI_UNVERIFIED", "VERIFIED_AI")
+                    or (entry.get("media_type") == "generated"
+                        and provider not in (None, "rshorts-generated")))
+        if ai_image:
+            summary["aiImages"] += 1
+        elif provider == "rshorts-generated":
+            summary["titleCards"] += 1
+        else:
+            summary["footage"] += 1
+        if entry.get("verificationStatus") == "verified":
+            summary["checked"] += 1
+    return summary
+
+
 def explain(meta) -> str:
     """What to tell the owner. Never the model's raw reasoning.
 

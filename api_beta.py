@@ -378,6 +378,10 @@ def _clip_json(clip: Asset, user=None):
         # facts about how we work, not about this customer's video, and none
         # of them is actionable by the person reading it.
         "unresolvedSceneCount": export_gate.unresolved_count(meta),
+        # What the scenes are made of (footage / AI images / title cards), as
+        # counts. Lets the interface describe a beta video honestly without
+        # exposing how any scene was judged.
+        "visuals": export_gate.visual_summary(meta),
         "held": is_held,
         "heldReason": export_gate.explain(meta) if is_held else None,
         "sceneReviewReleasedAt": meta.get(export_gate.RELEASED_AT),

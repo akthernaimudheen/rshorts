@@ -650,7 +650,9 @@ function ClipCard({ clip, onChanged, onInspectScenes, sceneEditingEnabled }) {
             <ol>
               {clip.attribution.map((item, index) => (
                 <li key={`${item.provider}-${item.asset_id}-${index}`}>
-                  <strong>{item.provider === 'rshorts-generated' ? 'Generated visual' : item.provider}</strong>
+                  <strong>{item.provider === 'rshorts-generated'
+                    ? 'Generated visual'
+                    : item.provider === 'cloudflare' ? 'AI-generated image (beta)' : item.provider}</strong>
                   {item.author && <span> by {item.author}</span>}
                   {item.license && <small>{item.license}</small>}
                   {item.changes && <small>{item.changes}</small>}

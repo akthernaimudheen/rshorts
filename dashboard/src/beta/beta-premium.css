@@ -2558,6 +2558,61 @@ input::placeholder, textarea::placeholder {
    SCENE INSPECTOR & SCENE REVIEW (PHASE 6.2)
    ========================================================================== */
 
+.scene-review {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--studio-cream, #F8FAFC);
+}
+
+.scene-review svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.scene-review strong {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+}
+
+.scene-review p {
+  margin: 0;
+}
+
+.scene-review .scene-review__note {
+  margin-top: 6px;
+  font-size: 12px;
+  opacity: 0.72;
+}
+
+.scene-review--beta {
+  background: rgba(36, 87, 255, 0.1);
+  border: 1px solid rgba(36, 87, 255, 0.28);
+}
+
+.scene-review--held {
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
+
+.scene-review--rejected {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+}
+
+.scene-review--released {
+  align-items: center;
+  padding: 0;
+  font-size: 12px;
+  opacity: 0.8;
+}
+
 .scene-review__actions {
   display: flex;
   align-items: center;

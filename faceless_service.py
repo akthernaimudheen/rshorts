@@ -134,7 +134,15 @@ def describe_capability() -> dict:
     elif not script_ok:
         reason = "provider"
 
+    # Read at request time, so the creation screen describes the visuals this
+    # server will actually produce: checked scenes or not, and whether a shot
+    # with no footage gets an AI image or a title card.
+    import scene_vision
+    import visual_fallback
+
     return {
+        "sceneChecks": scene_vision.enabled(),
+        "aiSceneFill": visual_fallback.is_ai_unverified_rescue_enabled(),
         "available": (bool(usable) or deepgram_ready) and script_ok,
         "narrationProvider": "auto" if deepgram_ready else "piper",
         "premiumNarrationIncluded": deepgram_ready,

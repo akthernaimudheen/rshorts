@@ -1053,7 +1053,9 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
         is_ver = (credit.get("verificationStatus") == "verified" or credit.get("candidateState") == stock_media.STATE_VISION_VERIFIED)
         if is_ver or not safe_fallback:
             credit = {**credit, "beat": beat_index + 1, "shot": shot_index + 1,
-                      "sourceStart": float(vision.get("start") or 0.0),
+                      # Where the action was seen, else where the picture
+                      # stops being black (stock_media.visible_start), else 0.
+                      "sourceStart": float(vision.get("start") or credit.get("sourceStart") or 0.0),
                       "verified": is_ver,
                       "fallback": not is_ver,
                       "fallback_reason": None if is_ver else (credit.get("fallback_reason") or "no_verified_candidate")}
@@ -1673,12 +1675,33 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
     # narration beat without the narration or the captions changing at all -
     # the total picture length is identical either way.
     if shot_list:
-        for i, shot in enumerate(shot_list):
-            seg = os.path.join(out_dir, f"seg_{i:02d}.mp4")
-            _segment(shot["path"], float(shot["seconds"]), seg,
+        segs = [os.path.join(out_dir, f"seg_{i:02d}.mp4") for i in range(len(shot_list))]
+
+        def _build(i: int):
+            shot = shot_list[i]
+            _segment(shot["path"], float(shot["seconds"]), segs[i],
                      push_in=(i % 2 == 0),
                      start=max(0.0, float(shot.get("start") or 0.0)))
-            segs.append(seg)
+
+        # Segments are independent encodes, and they were the bulk of the wait
+        # once most shots became real footage: 16 of them, one after another.
+        # Two at a time measured 45.7s -> 26.9s for 8 segments on the 4-core
+        # host; three was slower again. FACELESS_SEGMENT_CONCURRENCY=1 restores
+        # the sequential build. A segment that fails in parallel (an encoder
+        # session refused, say) is rebuilt on its own before the render gives up.
+        workers = min(_stage_workers("FACELESS_SEGMENT_CONCURRENCY", 2), len(shot_list))
+        failed = list(range(len(shot_list)))
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {pool.submit(_build, i): i for i in failed}
+                failed = []
+                for future in as_completed(futures):
+                    if future.exception() is not None:
+                        failed.append(futures[future])
+            if failed:
+                log(f"   ⚠️ {len(failed)} segment(s) failed in parallel; rebuilding them one at a time")
+        for i in sorted(failed):
+            _build(i)
         return _finish_assembly(script, segs, vo_wav, out_dir, log, music,
                                 durations, timeline=timeline, style=style)
 

@@ -1,4 +1,41 @@
-import { ShieldAlert, ShieldCheck, ShieldX, Film } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, ShieldX, Film, Sparkles } from 'lucide-react';
+
+function plural(count, one, many) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/*
+ * What a delivered beta video is made of, in plain words. Shown instead of
+ * the hold card when the server did NOT hold the export: the video is already
+ * downloadable and paid for, so "waiting on a review" and "Take it anyway"
+ * would both be untrue.
+ */
+function BetaVisualsNote({ clip }) {
+  const visuals = clip.visuals || {};
+  const parts = [];
+  if (visuals.footage) parts.push(plural(visuals.footage, 'stock clip', 'stock clips'));
+  if (visuals.aiImages) parts.push(plural(visuals.aiImages, 'AI-generated image', 'AI-generated images'));
+  if (visuals.titleCards) parts.push(plural(visuals.titleCards, 'title card', 'title cards'));
+  const made = parts.length
+    ? `This video uses ${parts.join(', ').replace(/, ([^,]*)$/, ' and $1')}.`
+    : 'The scenes in this video were picked automatically.';
+  return (
+    <div className="scene-review scene-review--beta" role="note">
+      <Sparkles size={15} aria-hidden="true" />
+      <div>
+        <strong>Beta: scenes picked automatically</strong>
+        <p>
+          {made}{' '}
+          {visuals.aiImages ? 'AI images fill lines where no stock footage fit. ' : ''}
+          Scenes are not yet checked one by one against the narration, so a few may not match exactly.
+        </p>
+        <p className="scene-review__note">
+          Coming next: automatic checks that every scene matches its line, and swapping any scene yourself.
+        </p>
+      </div>
+    </div>
+  );
+}
 
 /*
  * What the owner is told about a scene review.
@@ -40,6 +77,12 @@ export default function SceneReviewNotice({ clip, onRelease, busy, onInspectScen
         </div>
       </div>
     );
+  }
+
+  // Flagged but not held: the server delivered it (holds are off), so this is
+  // information about a finished video, not a gate in front of one.
+  if (!clip.held && clip.downloadPath) {
+    return <BetaVisualsNote clip={clip} />;
   }
 
   const count = clip.unresolvedSceneCount || 0;

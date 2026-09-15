@@ -143,7 +143,11 @@ export default function CreationPanel({ kind, capability, entitlements, activeJo
             <li>Render a private MP4</li>
           </ul>
           {faceless && <p className="creation-hint">{capability?.stockFootage
-            ? 'Stock footage is requested where available. Missing matches use generated cards.'
+            ? `Footage is picked automatically from stock libraries. ${capability?.aiSceneFill
+              ? 'Where no footage fits a line, an AI-generated image is used.'
+              : 'Where no footage fits a line, a title card is used.'}${capability?.sceneChecks
+              ? ''
+              : ' Beta: scenes are not yet checked one by one against the narration.'}`
             : 'No stock provider is connected. This test uses generated visual cards, not stock footage.'}</p>}
           <div className="retention-note"><ShieldCheck size={16} /><p>Owner-only downloads<br />Kept for {entitlements?.retentionHours || 24} hours</p></div>
         </aside>
