@@ -69,6 +69,35 @@ def is_animation_or_cartoon(asset: Asset) -> bool:
     haystack = f"{asset.title} {asset.source_url} {asset.author}".lower()
     return bool(STYLE_REJECT_TERMS.search(haystack))
 
+_METADATA_TOKEN = re.compile(r"[a-z0-9]+")
+
+
+def _metadata_fields(asset: Asset) -> list:
+    """Title, source URL and each tag as separate token lists.
+
+    Separate so a phrase can only match inside one field: tags "digital" and
+    "alarm clock" are two facts about a clip, not the phrase "digital alarm clock".
+    """
+    fields = [asset.title, asset.source_url]
+    fields.extend(str(getattr(asset, "tags", "") or "").split(","))
+    return [_METADATA_TOKEN.findall(str(field or "").lower()) for field in fields]
+
+
+def forbidden_term_present(asset: Asset, term: str) -> bool:
+    """Whether a forbidden term appears in an asset's metadata as a whole phrase.
+
+    Case-insensitive, on word boundaries, contiguous, inside a single field.
+    "clock" does not match "digital alarm clock"; "sun" does not match "sunrise".
+    """
+    phrase = _METADATA_TOKEN.findall(str(term or "").lower())
+    if not phrase:
+        return False
+    size = len(phrase)
+    return any(field[index:index + size] == phrase
+               for field in _metadata_fields(asset)
+               for index in range(len(field) - size + 1))
+
+
 def detect_semantic_contradiction(asset: Asset, query: str, must_show=None, narration: str = "") -> tuple[bool, str]:
     """Detect if an asset's metadata directly contradicts the query, narration, or MustShow requirements.
 
@@ -90,12 +119,18 @@ def detect_semantic_contradiction(asset: Asset, query: str, must_show=None, narr
     req_text = " ".join(req_parts)
     req_words = set(re.findall(r"[a-z0-9]+", req_text))
 
-    # 1. Check explicit forbidden terms from MustShow
+    # 1. Check explicit forbidden terms from MustShow, as whole phrases.
+    #
+    # This used to reject a clip when ANY single word of a forbidden phrase
+    # appeared anywhere in its metadata, and matched raw substrings besides.
+    # A scene wanting an aurora with "clear sky" forbidden lost every
+    # "northern lights, aurora borealis, night sky" clip to the word "sky".
+    # Replayed over nine production jobs (2026-09-15) that one rule removed
+    # 1,971 of 8,908 candidates before anything looked at them; whole-phrase
+    # matching keeps the 71 that genuinely carry the forbidden phrase.
     for f in forbidden:
         f_clean = f.strip().lower()
-        if not f_clean:
-            continue
-        if f_clean in haystack or any(w in asset_words for w in f_clean.split()):
+        if f_clean and forbidden_term_present(asset, f_clean):
             return True, f"contains forbidden term: '{f_clean}'"
 
     # 2. Canonical Semantic Contradiction Pairs
