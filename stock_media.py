@@ -17,6 +17,7 @@ import ipaddress
 import re
 import socket
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -1217,6 +1218,46 @@ def _unlooked(inspect, inspected_count: int):
         f"{inspected_count} candidates were inspected before this one")
 
 
+# One lock for every render's `used` set. A claim is a test and an add, and
+# concurrent shots of one render (FACELESS_FETCH_CONCURRENCY) share a set:
+# without the lock two shots both see a clip as free and both ship it.
+_CLAIM_LOCK = threading.Lock()
+
+
+def clip_key(provenance: dict) -> str | None:
+    """`provider:asset_id` for a selected clip, or None when it has no identity."""
+    asset_id = (provenance or {}).get("asset_id")
+    if not asset_id:
+        return None
+    return f"{provenance.get('provider')}:{asset_id}"
+
+
+def claim_clip(used: set[str], provenance: dict) -> bool:
+    """Reserve a clip for one shot. False when another shot already holds it.
+
+    Reserving at selection, not after the shot finishes, is the point: shots
+    running in parallel rank the same pool, and a reservation made later lets
+    all of them pick the top clip - the repeat is then found by the render's
+    post-pass and replaced with a gradient card.
+    """
+    key = clip_key(provenance)
+    if key is None:
+        return True
+    with _CLAIM_LOCK:
+        if key in used:
+            return False
+        used.add(key)
+        return True
+
+
+def release_clip(used: set[str], provenance: dict) -> None:
+    """Give back a claim whose clip the shot decided not to use."""
+    key = clip_key(provenance)
+    if key is not None:
+        with _CLAIM_LOCK:
+            used.discard(key)
+
+
 def fetch(queries: list[str], required_seconds: float, cache_dir: str,
           log=print, *, exclude: set[str] | None = None, inspect=None,
           inspect_budget: int = 0, shot_index: int = 0,
@@ -1239,7 +1280,9 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     if safe_fallback is None:
         safe_fallback = (os.environ.get("RENDER_VISUAL_INTELLIGENCE", "false").strip().lower() in {"1", "true", "yes", "on"} or scene_vision.enabled())
 
-    used = exclude or set()
+    # `exclude or set()` swapped an EMPTY shared set - every render's first
+    # shots - for a private one, so those shots neither saw nor made claims.
+    used = exclude if exclude is not None else set()
     clean_queries = []
     seen_q = set()
     _unhelpful_terms = re.compile(
@@ -1312,7 +1355,17 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
     best_ranked = None
     rejected_assets: set[str] = set()
 
+    def _taken(provenance) -> bool:
+        # A cheap look before downloading; the claim in _finish decides.
+        key = clip_key(provenance)
+        return key is not None and key in used
+
     def _finish(path, provenance, source, index):
+        """The one exit for a selected clip. Returns None when a concurrent
+        shot claimed the clip first; the caller moves on to its next candidate."""
+        if not claim_clip(used, provenance):
+            log(f"   {clip_key(provenance)} was just taken by another shot; trying the next candidate")
+            return None
         match_level = match_tier(index)
         final_prov = {**provenance, "match": match_level}
         if "retrievalDiagnostics" not in final_prov:
@@ -1385,14 +1438,20 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                                 diagnostics["vision_verified"] += 1
                                 diagnostics["selected"] = True
                                 hit[1]["retrievalDiagnostics"] = diagnostics
-                                return _finish(hit[0], _with_verdict(hit[1], verdict), "cache", index)
+                                selected = _finish(hit[0], _with_verdict(hit[1], verdict), "cache", index)
+                                if selected:
+                                    return selected
+                                continue
                             log(f"   rejected cached '{query}': {scene_vision.explain(verdict)}")
                             rejected_assets.add(asset_key)
                             diagnostics["vision_rejected"] += 1
                             rejected.append((hit[0], hit[1], index, verdict, None))
                             continue
                     if not safe_fallback:
-                        return _finish(hit[0], _with_verdict(hit[1], _unlooked(inspect, inspected_count)), "cache", index)
+                        selected = _finish(hit[0], _with_verdict(hit[1], _unlooked(inspect, inspected_count)), "cache", index)
+                        if selected:
+                            return selected
+                        continue
                 images.append((None, query, hit, index))
 
     # 2. Gather candidates across all live providers for all ensemble queries
@@ -1493,8 +1552,11 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
             asset_key = f"{asset.provider}:{asset.asset_id}"
             if asset_key in rejected_assets:
                 continue
+            if asset_key in used:
+                # Claimed by a concurrent shot after this pool was gathered.
+                continue
 
-            want_preview = bool(inspect is not None and asset.preview_url and asset.preview_url != asset.download_url and shot_inspected_count < 5)
+            want_preview =bool(inspect is not None and asset.preview_url and asset.preview_url != asset.download_url and shot_inspected_count < 5)
             try:
                 path, provenance = download_cached(asset, query, cache_dir, variant="preview" if want_preview else "full")
             except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
@@ -1515,7 +1577,11 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     path, provenance = _ship_full(chosen, path, provenance, clean_queries[best_index], cache_dir, log)
                     verdict = scene_vision.uninspected(scene_vision.BUDGET_EXHAUSTED)
                     log(f"   budget exhausted ({inspected_count}/{inspect_budget} checks); keeping best ranked clip unseen")
-                    return _finish(path, _with_verdict(provenance, verdict), "network", best_index)
+                    selected = _finish(path, _with_verdict(provenance, verdict), "network", best_index)
+                    if selected:
+                        return selected
+                    best_ranked = None
+                    continue
                 break
 
             if inspect is None:
@@ -1523,7 +1589,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     provenance["candidateState"] = STATE_UNSEEN
                     diagnostics["selected"] = True
                     provenance["retrievalDiagnostics"] = diagnostics
-                    return _finish(path, _with_verdict(provenance, scene_vision.NOT_INSPECTED), "network", index)
+                    selected = _finish(path, _with_verdict(provenance, scene_vision.NOT_INSPECTED), "network", index)
+                    if selected:
+                        return selected
+                    continue
                 log("   safe_fallback mode active but inspection is None; skipping selection of unverified candidate")
                 break
 
@@ -1549,7 +1618,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     diagnostics["vision_verified"] += 1
                     diagnostics["selected"] = True
                     provenance["retrievalDiagnostics"] = diagnostics
-                    return _finish(path, _with_verdict(provenance, verdict), "network", index)
+                    selected = _finish(path, _with_verdict(provenance, verdict), "network", index)
+                    if selected:
+                        return selected
+                    continue
 
                 same_length, same_shape = _renditions_agree(path, full_path)
                 if not same_length or not same_shape:
@@ -1573,7 +1645,11 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                     path, provenance, best_index, chosen = best_ranked
                     path, provenance = _ship_full(chosen, path, provenance, clean_queries[best_index], cache_dir, log)
                     log(f"   inspection failed ({scene_vision.explain(verdict)}); keeping best ranked clip unchecked")
-                    return _finish(path, _with_verdict(provenance, verdict), "network", best_index)
+                    selected = _finish(path, _with_verdict(provenance, verdict), "network", best_index)
+                    if selected:
+                        return selected
+                    best_ranked = None
+                    continue
                 log(f"   inspection failed ({scene_vision.explain(verdict)}); skipping unverified candidate")
                 continue
 
@@ -1585,7 +1661,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                 diagnostics["vision_verified"] += 1
                 diagnostics["selected"] = True
                 provenance["retrievalDiagnostics"] = diagnostics
-                return _finish(path, _with_verdict(provenance, verdict), "network", index)
+                selected = _finish(path, _with_verdict(provenance, verdict), "network", index)
+                if selected:
+                    return selected
+                continue
 
             log(f"   rejected '{query}': {scene_vision.explain(verdict)}")
             rejected_assets.add(asset_key)
@@ -1608,7 +1687,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                 diagnostics["fallback_reason"] = "still_image_fallback"
                 diagnostics["selected"] = True
                 hit[1]["retrievalDiagnostics"] = diagnostics
-                return _finish(hit[0], _with_verdict(hit[1], unlooked), "cache", index)
+                selected = _finish(hit[0], _with_verdict(hit[1], unlooked), "cache", index)
+                if selected:
+                    return selected
+                continue
             try:
                 path, provenance = download_cached(asset, query, cache_dir)
                 provenance["candidateState"] = STATE_FALLBACK_UNVERIFIED
@@ -1619,12 +1701,14 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                 diagnostics["fallback_reason"] = "still_image_fallback"
                 diagnostics["selected"] = True
                 provenance["retrievalDiagnostics"] = diagnostics
-                return _finish(path, _with_verdict(provenance, unlooked), "network", index)
+                selected = _finish(path, _with_verdict(provenance, unlooked), "network", index)
+                if selected:
+                    return selected
             except (OSError, ValueError, urllib.error.URLError):
                 log("   Still-image download unavailable; trying next licensed asset")
 
     if not safe_fallback:
-        if best_ranked is not None:
+        if best_ranked is not None and not _taken(best_ranked[1]):
             path, provenance, index, chosen = best_ranked
             note = next((item[3] for item in rejected if item[0] == path), None)
             path, provenance = _ship_full(chosen, path, provenance, clean_queries[index], cache_dir, log)
@@ -1632,15 +1716,21 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
             verdict = note or scene_vision.uninspected(
                 scene_vision.BUDGET_EXHAUSTED,
                 "no candidate was verified to show the required action")
-            return _finish(path, _with_verdict(provenance, verdict), "network", index)
+            selected = _finish(path, _with_verdict(provenance, verdict), "network", index)
+            if selected:
+                return selected
 
         if rejected:
             rejected.sort(key=lambda item: (item[2], -item[3].confidence))
-            path, provenance, index, verdict, chosen = rejected[0]
-            if chosen is not None:
-                path, provenance = _ship_full(chosen, path, provenance, clean_queries[index], cache_dir, log)
-            log("   no candidate showed the required action; using closest and marking for review")
-            return _finish(path, _with_verdict(provenance, verdict), "network", index)
+            for path, provenance, index, verdict, chosen in rejected:
+                if _taken(provenance):
+                    continue
+                if chosen is not None:
+                    path, provenance = _ship_full(chosen, path, provenance, clean_queries[index], cache_dir, log)
+                log("   no candidate showed the required action; using closest and marking for review")
+                selected = _finish(path, _with_verdict(provenance, verdict), "network", index)
+                if selected:
+                    return selected
 
     # In safe_fallback mode: classify failure category and return explicit None
     failure_cat = classify_failure(diagnostics, len(rejected), raw_retrieved_count, len(global_candidates), budget_exhausted)

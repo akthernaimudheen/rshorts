@@ -993,6 +993,11 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
                 narration=getattr(beat, "narration", ""),
                 diagnostics_out=shot_diag)
             chosen = _better_of(found, second, attempt)
+            # Each fetch claimed its clip; the one not kept goes back to the pool.
+            kept = stock_media.clip_key(chosen[1]) if chosen is not None else None
+            for result in (found, second):
+                if result is not None and stock_media.clip_key(result[1]) != kept:
+                    stock_media.release_clip(used, result[1])
             trace.rewrite_accepted = bool(
                 chosen is not None and chosen is not found
                 and (chosen[1] or {}).get("rewritten"))
@@ -1066,6 +1071,7 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
                             "start": credit["sourceStart"], "provenance": credit},
                            credit)
         else:
+            stock_media.release_clip(used, credit)
             log(f"   🛡️ {label}: unverified candidate rejected under safe fallback; routing to visual fallback engine")
 
     if visual_fallback.is_visual_fallback_enabled():
@@ -1315,10 +1321,10 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
     if pending:
         # Shots are independent provider round-trips (search, download,
         # vision), so they run concurrently: the stage stops being
-        # shots x latency. The shared `used` exclusion set only ever sees
-        # membership tests and single adds here — both atomic in CPython — and
-        # a race costs one alternate query from the existing ladder, never a
-        # reused clip.
+        # shots x latency. The shared `used` set is claimed atomically when a
+        # clip is selected (stock_media.claim_clip), so two concurrent shots
+        # can no longer both pick the same top-ranked clip; the loser takes its
+        # next candidate. The dedup post-pass below stays as a safety net.
         def _work(index: int):
             beat_i, beat, span, ordered, shot_index, shot_n, must_shows_map, evidence_types_map, chosen_interp = pending[index]
             entry = _one_shot(beat, span, ordered, used, out_dir,
