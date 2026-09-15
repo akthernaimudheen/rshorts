@@ -1,0 +1,48 @@
+{
+  "_comment": "Synthetic. Same shape as a render_inputs.save payload (inputs.json); no customer content. Timing mirrors a real 5-beat, 8-shot export measured 2026-09-15.",
+  "jobId": "0b1f0000-0000-4000-8000-00000000b002",
+  "savedAt": "2026-09-15T10:00:00+0000",
+  "script": {
+    "title": "Synthetic export",
+    "hook": "A synthetic hook.",
+    "story_context": "a synthetic test world",
+    "beats": [
+      {"narration": "Synthetic beat one."},
+      {"narration": "Synthetic beat two."},
+      {"narration": "Synthetic beat three. It has two sentences."},
+      {"narration": "Synthetic beat four. It also has two."},
+      {"narration": "Synthetic beat five. The last one."}
+    ]
+  },
+  "durations": [3.32, 4.32, 5.44, 5.52, 7.08],
+  "shots": [
+    {"path": "/synthetic/stock_cache/0001.mp4", "seconds": 3.32, "start": 0.0,
+     "provenance": {"beat": 1, "shot": 1, "provider": "pexels", "asset_id": "900001", "query": "synthetic query one",
+                    "source_url": "https://example.invalid/clip/900001", "license": "synthetic",
+                    "verificationState": "verified", "verification": {"confidence": 0.91, "detail": "synthetic"}}},
+    {"path": "/synthetic/job/card_01.mp4", "seconds": 4.32, "start": 0.0,
+     "provenance": {"beat": 2, "shot": 1, "provider": "rshorts-generated", "asset_id": "gradient-2-1",
+                    "query": "synthetic query two", "source_url": "", "needsReview": true,
+                    "verificationState": "uninspected"}},
+    {"path": "/synthetic/stock_cache/0003.mp4", "seconds": 2.72, "start": 0.0,
+     "provenance": {"beat": 3, "shot": 1, "provider": "pixabay", "asset_id": "900003", "query": "synthetic query three",
+                    "source_url": "https://example.invalid/clip/900003", "verificationState": "verified"}},
+    {"path": "/synthetic/stock_cache/0004.mp4", "seconds": 2.72, "start": 0.0,
+     "provenance": {"beat": 3, "shot": 2, "provider": "pexels", "asset_id": "900004", "query": "synthetic query four",
+                    "source_url": "https://example.invalid/clip/900004", "needsReview": true,
+                    "verificationState": "rejected"}},
+    {"path": "/synthetic/stock_cache/0005.mp4", "seconds": 2.76, "start": 0.0,
+     "provenance": {"beat": 4, "shot": 1, "provider": "pexels", "asset_id": "900005", "query": "synthetic query five",
+                    "source_url": "https://example.invalid/clip/900005"}},
+    {"path": "/synthetic/stock_cache/0006.jpg", "seconds": 2.76, "start": 0.0,
+     "provenance": {"beat": 4, "shot": 2, "provider": "wikimedia", "asset_id": "900006", "query": "synthetic query six",
+                    "source_url": "https://example.invalid/image/900006", "verificationState": "verified"}},
+    {"path": "/synthetic/stock_cache/0007.mp4", "seconds": 3.54, "start": 1.84,
+     "provenance": {"beat": 5, "shot": 1, "provider": "pexels", "asset_id": "900007", "query": "synthetic query seven",
+                    "source_url": "https://example.invalid/clip/900007", "sourceStart": 1.84,
+                    "verificationState": "verified"}},
+    {"path": "/synthetic/stock_cache/0008.mp4", "seconds": 3.54, "start": 0.0,
+     "provenance": {"beat": 5, "shot": 2, "provider": "pixabay", "asset_id": "900008", "query": "synthetic query eight",
+                    "source_url": "https://example.invalid/clip/900008", "verificationState": "verified"}}
+  ]
+}
