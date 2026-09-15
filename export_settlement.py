@@ -100,6 +100,15 @@ def _decide(session, clip, actor, *, to: str, reason: str = ""):
                                  code="not_held")
 
     before = reservation_state(session, clip.job_id)
+    if to == export_gate.REJECTED and _delivered_and_charged(current, before):
+        # Refused, not "rejected with a stranded charge": with holds off the
+        # owner already has this video and paid for it at render time. Taking
+        # it back while keeping the charge is the one outcome nobody wants.
+        # A refund, if one is due, is a deliberate credit grant.
+        raise SettlementConflict(
+            "That export was already delivered and charged, so rejecting it would "
+            "take the video away and keep the charge. Grant credits deliberately "
+            "if a refund is due.", code="delivered_and_charged")
     if to == export_gate.RELEASED:
         clip.meta = export_gate.release(clip.meta, actor)
         session.flush()
@@ -134,6 +143,31 @@ def _decide(session, clip, actor, *, to: str, reason: str = ""):
         pass
     return {"state": to, "changed": True, "reservation": after,
             "refunded": refunded, "chargeStranded": stranded}
+
+
+def _delivered_and_charged(review_state: str, reservation: str) -> bool:
+    """A flagged export that holds did not gate and that has been paid for."""
+    return (review_state == export_gate.NEEDS_REVIEW
+            and not export_gate.enabled()
+            and reservation == "committed")
+
+
+def commercial_state(session, clip) -> str:
+    """The export's state as an operator must act on it.
+
+    `export_gate.state` plus the money. With holds on this is exactly
+    `export_gate.state`. With holds off, a flagged, undecided export whose
+    charge is already committed is DELIVERED_UNCHECKED: the owner has it and
+    paid for it, so it is not waiting on anyone. A flagged export whose
+    reservation is still only held keeps NEEDS_REVIEW - it has not been paid
+    for, whatever the flag says about delivery.
+    """
+    current = export_gate.state(clip.meta)
+    if current != export_gate.NEEDS_REVIEW or export_gate.enabled():
+        return current                  # no reservation lookup needed
+    if _delivered_and_charged(current, reservation_state(session, clip.job_id)):
+        return export_gate.DELIVERED_UNCHECKED
+    return current
 
 
 def release(session, clip, actor):

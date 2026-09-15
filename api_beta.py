@@ -1597,9 +1597,14 @@ def held_clips(admin=Depends(require_admin), db=Depends(get_db)):
     rows = db.execute(
         select(Asset).where(Asset.kind == AssetKind.clip)
         .order_by(Asset.created_at.asc()).limit(200)).scalars().all()
-    waiting = [row for row in rows
-               if export_gate.state(row.meta) == export_gate.NEEDS_REVIEW]
-    return {"clips": [_admin_clip_json(db, row) for row in waiting]}
+    # Genuine holds only. With holds off, a flagged export whose charge is
+    # already committed has been delivered and paid for: it is counted, so the
+    # operator knows unchecked videos exist, but it is not an actionable row.
+    states = {row.id: export_settlement.commercial_state(db, row) for row in rows}
+    waiting = [row for row in rows if states[row.id] == export_gate.NEEDS_REVIEW]
+    return {"clips": [_admin_clip_json(db, row) for row in waiting],
+            "deliveredUnchecked": sum(1 for value in states.values()
+                                      if value == export_gate.DELIVERED_UNCHECKED)}
 
 
 def _admin_clip_json(db, clip: Asset) -> dict:
@@ -1616,7 +1621,10 @@ def _admin_clip_json(db, clip: Asset) -> dict:
         "userId": clip.user_id,
         "name": clip.display_name,
         "title": meta.get("title"),
-        "state": export_gate.state(meta),
+        # needs_review / delivered_unchecked / released / rejected / verified.
+        # The operator view includes the money, so a delivered-and-charged
+        # export is never presented as a hold.
+        "state": export_settlement.commercial_state(db, clip),
         "unresolvedSceneCount": export_gate.unresolved_count(meta),
         "unresolvedScenes": meta.get("unresolvedScenes") or [],
         "attribution": meta.get("attribution") or [],

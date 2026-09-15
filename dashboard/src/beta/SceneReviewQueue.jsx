@@ -78,6 +78,9 @@ function Scene({ clip, shot, onAccept, onReplace, busy }) {
 
 export default function SceneReviewQueue() {
   const [clips, setClips] = useState([]);
+  // Delivered and already charged, with scenes nobody checked (holds off).
+  // Counted for the operator, never listed as something to act on.
+  const [deliveredUnchecked, setDeliveredUnchecked] = useState(0);
   const [openId, setOpenId] = useState(null);
   const [detail, setDetail] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -95,6 +98,7 @@ export default function SceneReviewQueue() {
     try {
       const out = await api.heldClips();
       setClips(out.clips || []);
+      setDeliveredUnchecked(out.deliveredUnchecked || 0);
       setPermitted(true);
     } catch (err) {
       // The server refuses an admin surface with a deliberately bare message,
@@ -158,6 +162,14 @@ export default function SceneReviewQueue() {
       {permitted && clips.length === 0 && (
         <p className="scene-queue__empty">Nothing is waiting.</p>
       )}
+      {permitted && deliveredUnchecked > 0 && (
+        <p className="scene-queue__notice" role="status">
+          {deliveredUnchecked} delivered video{deliveredUnchecked === 1 ? ' has' : 's have'} unchecked
+          scenes. {deliveredUnchecked === 1 ? 'It was' : 'They were'} delivered and charged
+          (holds are off), so {deliveredUnchecked === 1 ? 'it is' : 'they are'} not waiting here
+          and cannot be rejected.
+        </p>
+      )}
 
       <ul className="scene-queue__list">
         {clips.map((row) => (
@@ -218,7 +230,12 @@ export default function SceneReviewQueue() {
                           })}>
                     Release
                   </button>
-                  <button type="button" className="scene-queue__reject" disabled={busy}
+                  <button type="button" className="scene-queue__reject"
+                          disabled={busy || clip.state === 'delivered_unchecked'}
+                          title={clip.state === 'delivered_unchecked'
+                            ? 'Already delivered and charged. Rejecting would take the video '
+                              + 'away and keep the charge; grant credits if a refund is due.'
+                            : 'Withhold the video and return the credits'}
                           onClick={() => run(async () => {
                             await api.rejectClip(clip.id, 'footage did not match the narration');
                             setNotice('Rejected. The owner keeps their credits.');

@@ -78,6 +78,17 @@ STATES = (VERIFIED, NEEDS_REVIEW, RELEASED, REJECTED)
 # The two an operator can move an export to, and only from NEEDS_REVIEW.
 TERMINAL_DECISIONS = (RELEASED, REJECTED)
 
+# Flagged, but NOT held: holds are off (BETA_HOLD_FLAGGED_EXPORTS=false) and
+# the charge was committed when the render succeeded. The owner already has
+# the video and has paid for it, so the flag is quality information, not a
+# gate - it is never an actionable hold and cannot be rejected, because a
+# rejection would take the video back and keep the charge.
+#
+# Not returned by `state(meta)`: it depends on the reservation, which lives in
+# the database. `export_settlement.commercial_state` derives it for the
+# operator surface. The owner-facing state is unchanged.
+DELIVERED_UNCHECKED = "delivered_unchecked"
+
 RELEASED_AT = "sceneReviewReleasedAt"
 RELEASED_BY = "sceneReviewReleasedBy"
 REJECTED_AT = "sceneReviewRejectedAt"
