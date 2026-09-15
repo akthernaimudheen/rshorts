@@ -1137,6 +1137,21 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
 
         return _finish({"path": res.path, "seconds": span, "start": 0.0, "provenance": prov}, prov)
 
+    # TEMPORARY BETA (VISUAL_AI_UNVERIFIED_RESCUE): stock found nothing usable,
+    # so try one Cloudflare image before the gradient card. It ships
+    # AI_UNVERIFIED + needsReview and never passes through the vision verifier.
+    rescued = visual_fallback.rescue_shot_unverified(
+        span=span, beat=beat, beat_index=beat_index, shot_index=shot_index,
+        must_show=cur_must_show or default_must_show, query=q_primary,
+        failure_category=shot_diag.get("failure_category"), used=used,
+        out_dir=out_dir, log=log, budget=budget, trace=trace)
+    if rescued is not None:
+        credit = {**rescued["provenance"],
+                  "retrievalDiagnostics": dict(shot_diag),
+                  "failure_category": shot_diag.get("failure_category")}
+        return _finish({"path": rescued["path"], "seconds": span, "start": 0.0,
+                        "provenance": credit}, credit)
+
     card = os.path.join(out_dir, f"card_{beat_index:02d}_{shot_index}.mp4")
     _gradient_card(beat.visual_query, card, span, beat_index)
     log(f"   🎨 {label}: gradient card (no verified footage matched)")

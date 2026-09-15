@@ -93,10 +93,35 @@ STATE_GENERATED_REJECTED = "generated_rejected"       # NEVER RENDER
 STATE_GENERATED_VERIFIED = "generated_verified"       # MAY RENDER
 STATE_REAL_SOURCE_VERIFIED = "real_source_verified"   # MAY RENDER
 
+# TEMPORARY BETA (2026-09): a Cloudflare image shipped WITHOUT vision
+# verification, for a shot where stock genuinely found nothing. It is not in
+# RENDERABLE_PROVENANCE_STATES and never becomes VERIFIED_AI; it reaches a
+# render only through rescue_shot_unverified(), behind
+# VISUAL_AI_UNVERIFIED_RESCUE. Turning the flag off restores gradient cards.
+AI_UNVERIFIED = "AI_UNVERIFIED"
+
+# Stock failures that mean "no usable footage exists for this shot". A vision
+# rejection or a spent vision budget means footage WAS found, so they never
+# qualify: the rescue must not stand in for a stock candidate.
+AI_RESCUE_FAILURE_CATEGORIES = frozenset({
+    "TRUE_STOCK_SCARCITY", "QUERY_FAILURE", "FILTER_FAILURE",
+    "CANDIDATE_POOL_SHORTAGE", "PROVIDER_FAILURE",
+})
+AI_RESCUE_MIN_BYTES = 2 * 1024
+AI_RESCUE_MAX_BYTES = 20 * 1024 * 1024
+AI_RESCUE_MIN_SIDE = 256
+AI_RESCUE_MAX_SIDE = 8192
+AI_RESCUE_FORMATS = frozenset({"PNG", "JPEG", "WEBP"})
+
 
 def is_visual_fallback_enabled() -> bool:
     """Directive 1: Feature-gate. Default false until validated."""
     return os.environ.get("VISUAL_FALLBACK_ENGINE", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def is_ai_unverified_rescue_enabled() -> bool:
+    """TEMPORARY BETA flag. Off by default; off means gradient cards as before."""
+    return os.environ.get("VISUAL_AI_UNVERIFIED_RESCUE", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def is_real_source_enabled() -> bool:
@@ -812,6 +837,184 @@ def convert_image_to_video(image_path: str, duration: float, out_video_path: str
     ]
     subprocess.run(cmd, check=True)
     return out_video_path
+
+
+# ---------------------------------------------------------------------------
+# TEMPORARY BETA: unverified Cloudflare rescue for shots stock could not fill
+# ---------------------------------------------------------------------------
+def validate_generated_image(path: str) -> tuple[dict | None, str]:
+    """Technical checks only: a whole, sane image. Says nothing about what it shows.
+
+    Returns (info, "") or (None, reason).
+    """
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        return None, f"unreadable image file: {type(exc).__name__}"
+    if not AI_RESCUE_MIN_BYTES <= size <= AI_RESCUE_MAX_BYTES:
+        return None, f"image is {size} bytes, outside {AI_RESCUE_MIN_BYTES}..{AI_RESCUE_MAX_BYTES}"
+    try:
+        with Image.open(io.BytesIO(data)) as probe:
+            probe.verify()
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()                    # a full decode: a truncated body fails here
+            image_format, (width, height) = image.format, image.size
+    except Exception as exc:                # noqa: BLE001 - any decoder error means unusable
+        return None, f"not a decodable image ({type(exc).__name__})"
+    if image_format not in AI_RESCUE_FORMATS:
+        return None, f"unexpected image format {image_format!r}"
+    if not (AI_RESCUE_MIN_SIDE <= min(width, height) and max(width, height) <= AI_RESCUE_MAX_SIDE):
+        return None, f"image is {width}x{height}, outside {AI_RESCUE_MIN_SIDE}..{AI_RESCUE_MAX_SIDE} px"
+    if max(width, height) > 4 * min(width, height):
+        return None, f"image aspect {width}x{height} is not a usable frame"
+    return {"format": image_format, "width": width, "height": height, "bytes": size,
+            "sha256": hashlib.sha256(data).hexdigest()}, ""
+
+
+def rescue_shot_unverified(
+    *,
+    span: float,
+    beat: Any,
+    beat_index: int,
+    shot_index: int,
+    must_show: scene_vision.MustShow,
+    query: str,
+    failure_category: str | None,
+    used: set[str],
+    out_dir: str,
+    log: Callable[[str], None],
+    budget: Any = None,
+    generator: VisualGenerator | None = None,
+    trace: Any = None,
+) -> dict | None:
+    """TEMPORARY BETA: one Cloudflare image, NOT vision-verified, for a shot whose
+    stock search genuinely found nothing.
+
+    Returns {"path", "provenance"} with provenance_state AI_UNVERIFIED and
+    needsReview, or None - the caller then keeps its gradient card. Never
+    calls the vision verifier and never produces a VERIFIED_* state.
+    """
+    if not is_ai_unverified_rescue_enabled():
+        return None
+    if failure_category not in AI_RESCUE_FAILURE_CATEGORIES:
+        return None
+    label = f"beat {beat_index + 1} shot {shot_index + 1}"
+    if budget is not None and not budget.claim_ai_shot():
+        log(f"   🧪 {label}: AI rescue skipped - the job's AI shot ceiling is reached")
+        return None
+
+    generator = generator or CloudflareAIVisualGenerator()
+    narration = getattr(beat, "narration", "") or ""
+    spec = VisualGenerationSpec(
+        narration=narration,
+        must_show=must_show,
+        ai_spec=visual_intelligence.build_ai_visual_spec(
+            must_show=must_show, query=query, narration=narration),
+        evidence_type="DIRECT",
+        duration=span,
+        out_dir=out_dir,
+        # Unique per shot of the render: artifact file names are built from it.
+        shot_index=beat_index * 100 + shot_index,
+    )
+    if trace is not None:
+        trace.ai_generation_attempted = True
+        trace.ai_generation_attempts = 1
+        trace.ai_provider = "cloudflare"
+
+    def _failed(status: str, reason: str):
+        if budget is not None:
+            budget.note_ai_failure()
+        if trace is not None:
+            trace.ai_generation_status = status
+            trace.ai_generation_success = False
+            trace.ai_rejection_reason = reason[:160]
+        log(f"   🧪 {label}: AI rescue failed ({status}: {reason[:120]}); keeping the gradient card")
+        return None
+
+    started = time.monotonic()
+    try:
+        still, meta = generator.generate(spec)
+    except Exception as exc:                # noqa: BLE001 - a provider must never fail the render
+        still, meta = None, {"status": STATUS_AI_FAILED, "error": type(exc).__name__}
+    took = round(time.monotonic() - started, 3)
+    if trace is not None:
+        trace.ai_generation_seconds += took
+    if budget is not None:
+        budget.note_ai_generation()
+    status = meta.get("status") or (STATUS_AI_SUCCEEDED if still else STATUS_AI_FAILED)
+    if not still or status != STATUS_AI_SUCCEEDED or not os.path.isfile(still):
+        return _failed(status if status != STATUS_AI_SUCCEEDED else STATUS_AI_OUTPUT_MISSING,
+                       str(meta.get("error") or "no image returned"))
+
+    info, problem = validate_generated_image(still)
+    if info is None:
+        return _failed(STATUS_AI_OUTPUT_INVALID, problem)
+
+    identity = {"provider": "cloudflare", "asset_id": f"cf-{info['sha256'][:16]}"}
+    if not stock_media.claim_clip(used, identity):
+        return _failed(STATUS_AI_OUTPUT_INVALID, "an identical image is already in this short")
+    video = os.path.join(out_dir, f"ai_unverified_{beat_index:02d}_{shot_index}.mp4")
+    try:
+        convert_image_to_video(still, span, video)
+    except (subprocess.SubprocessError, OSError) as exc:
+        stock_media.release_clip(used, identity)
+        return _failed(STATUS_AI_FAILED, f"could not turn the image into video ({type(exc).__name__})")
+
+    provenance = {
+        "beat": beat_index + 1,
+        "shot": shot_index + 1,
+        "sceneId": f"{beat_index + 1}:{shot_index + 1}",
+        "provider": identity["provider"],
+        "asset_id": identity["asset_id"],
+        "author": "rshorts (AI-generated)",
+        "license": "First-party AI-generated image via Cloudflare Workers AI (unverified beta)",
+        "source_url": "",
+        "attribution_url": "",
+        "media_type": "generated",
+        "source_type": SOURCE_AI_STILL,
+        "query": query,
+        "match": "none",
+        "sourceStart": 0.0,
+        "retrieval_date": time.strftime("%Y-%m-%d"),
+        "provenance_state": AI_UNVERIFIED,
+        "verification_state": AI_UNVERIFIED,
+        "verified": False,
+        "fallback": True,
+        "fallback_reason": "ai_unverified_rescue",
+        "candidateState": STATE_FALLBACK_UNVERIFIED,
+        "verificationState": scene_vision.UNINSPECTED,
+        "verificationStatus": "fallback_unverified",
+        "verificationReason": "ai_unverified_rescue",
+        "needsReview": True,
+        "reviewReason": ("AI-generated image (Cloudflare), not checked by vision: stock had "
+                         "no usable footage for this line (beta)"),
+        "aiRescue": {
+            "flag": "VISUAL_AI_UNVERIFIED_RESCUE",
+            "visionVerified": False,
+            "generator": meta.get("generator"),
+            "model": meta.get("model"),
+            "source": meta.get("source"),
+            "prompt": meta.get("prompt"),
+            "promptHash": meta.get("prompt_hash"),
+            "attempts": 1,
+            "generationSeconds": took,
+            "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "stockFailureCategory": failure_category,
+            "image": info,
+        },
+    }
+    if budget is not None:
+        budget.note_ai_success()
+    if trace is not None:
+        trace.ai_generation_status = STATUS_AI_SUCCEEDED
+        trace.ai_generation_success = True
+        trace.ai_generation_verified = False
+        trace.final_source = SOURCE_AI_STILL
+        trace.final_provenance = AI_UNVERIFIED
+    log(f"   🧪 {label}: AI rescue image (Cloudflare, UNVERIFIED beta) for '{query}'")
+    return {"path": video, "provenance": provenance}
 
 
 # ---------------------------------------------------------------------------

@@ -442,9 +442,14 @@ def determine_provenance(entry: dict) -> str:
       VERIFIED_REAL_SOURCE
       VERIFIED_AI
       VERIFIED_PROCEDURAL
+      AI_UNVERIFIED  (temporary beta: Cloudflare image never vision-checked)
       UNVERIFIED
     """
     raw_state = entry.get("provenance_state") or entry.get("verification_state")
+    if raw_state == "AI_UNVERIFIED":
+        # Checked first: such a shot is also a fallback, and the fallback rule
+        # below would otherwise report it as VERIFIED_PROCEDURAL.
+        return "AI_UNVERIFIED"
     if raw_state in (
         "VERIFIED_STOCK",
         "VERIFIED_REAL_SOURCE",
