@@ -1451,7 +1451,12 @@ def _segment(src: str, seconds: float, out: str, push_in: bool,
     zoom_speed = 0.0012 if seconds <= 2.5 else 0.0008
     z_expr = (f"min(1+{zoom_speed}*on,1.15)" if push_in
               else f"if(lte(on,1),1.15,max(1.15-{zoom_speed}*on,1))")
+    # Resample by TIMESTAMP to the output rate first. zoompan emits one frame
+    # per input frame, so without this a 24 fps clip played 1.25x too fast and
+    # a 60 fps clip at half speed - the "frame rate issue" viewers saw in the
+    # middle of videos, wherever a non-30 fps stock clip landed.
     vf = (
+        f"fps={FPS},"
         f"scale={math.ceil(W*1.25)}:{math.ceil(H*1.25)}:"
         f"force_original_aspect_ratio=increase,"
         f"crop={math.ceil(W*1.25)}:{math.ceil(H*1.25)},"
