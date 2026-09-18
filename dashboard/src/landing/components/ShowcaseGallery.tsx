@@ -1,3 +1,4 @@
+import Reveal from './Reveal';
 import { useState } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
 import { Play, Sparkles, Filter } from 'lucide-react'
@@ -43,10 +44,26 @@ const ITEMS: ShowcaseItem[] = [
     prompt: 'Luxury matte obsidian perfume bottle, neon cyan water splashes in slow-motion, ASMR sound, viral aesthetic',
     badge: 'Example concept',
     image: '/assets/product/shorts/product.jpg'
+  },
+  {
+    id: 'cyberpunk',
+    title: 'Neon Tokyo: The Last Analog City',
+    category: 'Cyberpunk',
+    prompt: 'Lone hooded figure above a neon megacity, holographic billboards, rain-slick reflections, synthwave score',
+    badge: 'Example concept',
+    image: '/assets/product/cyberpunk-city.webp'
+  },
+  {
+    id: 'abyss',
+    title: 'The Sunken Cathedral of the Deep',
+    category: 'Ocean Mystery',
+    prompt: 'Scuba diver descending into drowned ruins, cathedral light shafts through blue water, distant shark silhouette',
+    badge: 'Example concept',
+    image: '/assets/product/underwater-ruins.webp'
   }
 ]
 
-const CATEGORIES = ['All Stories', 'Anime Story', 'Sci-Fi Lore', 'Mystery Doc', 'E-Commerce UGC']
+const CATEGORIES = ['All Stories', 'Anime Story', 'Sci-Fi Lore', 'Mystery Doc', 'E-Commerce UGC', 'Cyberpunk', 'Ocean Mystery']
 
 export default function ShowcaseGallery() {
   const [selectedCategory, setSelectedCategory] = useState<string>('All Stories')
@@ -62,6 +79,7 @@ export default function ShowcaseGallery() {
       <div className="absolute top-1/3 left-1/2 -translate-x-1/2 w-[700px] max-w-full h-[500px] bg-blue-600/10 blur-[170px] rounded-full pointer-events-none" />
 
       <div className="w-full max-w-[1280px] mx-auto relative z-10 flex flex-col items-center">
+        <Reveal className="w-full">
         {/* Section Header */}
         <div className="text-center max-w-2xl mx-auto mb-14 flex flex-col items-center">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-400 text-xs font-mono uppercase tracking-wider mb-4">
@@ -216,6 +234,7 @@ export default function ShowcaseGallery() {
             </div>
           </div>
         )}
+              </Reveal>
       </div>
     </section>
   )

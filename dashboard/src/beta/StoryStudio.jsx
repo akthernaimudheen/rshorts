@@ -49,6 +49,13 @@ function scoreTone(value) {
   return 'weak';
 }
 
+const COMPOSING_STAGES = [
+  'Reading your brief',
+  'Structuring the hook',
+  'Writing scene beats',
+  'Polishing pacing',
+];
+
 export default function StoryStudio({ capability, entitlements, activeJobs, busy, onCreate, onBack }) {
   const [step, setStep] = useState('brief');
   const [topic, setTopic] = useState('');
@@ -60,6 +67,7 @@ export default function StoryStudio({ capability, entitlements, activeJobs, busy
   const [acknowledged, setAcknowledged] = useState(false);
   const [story, setStory] = useState(null);
   const [working, setWorking] = useState('');
+  const [composingStage, setComposingStage] = useState(0);
   const [error, setError] = useState(null);
   const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState({});
@@ -138,6 +146,15 @@ export default function StoryStudio({ capability, entitlements, activeJobs, busy
   };
 
   const pending = Boolean(working);
+
+  // Cycle the composing stages while the script request is in flight.
+  useEffect(() => {
+    if (!pending || working === 'saving') { setComposingStage(0); return undefined; }
+    const t = setInterval(() => {
+      setComposingStage((s) => Math.min(s + 1, COMPOSING_STAGES.length - 1));
+    }, 2600);
+    return () => clearInterval(t);
+    }, [pending, working]);
 
   async function writeStory(direction = '') {
     setError(null);
@@ -251,6 +268,42 @@ export default function StoryStudio({ capability, entitlements, activeJobs, busy
           </p>
 
           {error && <p className="notice notice--error" role="alert">{error}</p>}
+
+          <AnimatePresence>
+            {pending && working !== 'saving' && (
+              <motion.div
+                key="composing"
+                className="composing"
+                initial={{ opacity: 0, y: 10, height: 0 }}
+                animate={{ opacity: 1, y: 0, height: 'auto' }}
+                exit={{ opacity: 0, y: -6, height: 0 }}
+                transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                role="status"
+              >
+                <div className="composing__orbits" aria-hidden="true">
+                  <span /><span /><span />
+                </div>
+                <div className="composing__body">
+                  <p className="composing__title">
+                    {working && working !== 'writing'
+                      ? `Rewriting with direction: ${working}…`
+                      : 'Writing your script…'}
+                  </p>
+                  <ul className="composing__stages">
+                    {COMPOSING_STAGES.map((s, i) => (
+                      <li
+                        key={s}
+                        className={`composing__stage${i <= composingStage ? ' is-done' : ''}${i === composingStage ? ' is-active' : ''}`}
+                      >
+                        {i < composingStage ? <Check size={13} aria-hidden="true" /> : <Sparkles size={13} aria-hidden="true" />}
+                        {s}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <AnimatePresence mode="wait">
             {step === 'brief' && (

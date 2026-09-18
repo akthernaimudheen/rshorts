@@ -1,4 +1,5 @@
 import Nav from './components/Nav'
+import ScrollProgress from './components/ScrollProgress'
 import Hero from './components/Hero'
 import PositioningStrip from './components/PositioningStrip'
 import PromptStudio from './components/PromptStudio'
@@ -42,6 +43,7 @@ export default function LandingPage({
           Skip to main content
         </a>
 
+        <ScrollProgress />
         <Nav />
 
         <main id="main" tabIndex={-1} className="w-full flex-1 flex flex-col items-center outline-none">

@@ -18,6 +18,7 @@ import {
   Zap
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import { useTilt } from '../lib/useTilt'
 
 interface Beat {
   time: number
@@ -189,6 +190,7 @@ export default function Hero() {
 
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const benchTilt = useTilt(7)
 
   // Clean up audio on unmount
   useEffect(() => {
@@ -302,7 +304,17 @@ export default function Hero() {
 
   return (
     <section id="hero" className="relative w-full overflow-hidden pt-28 pb-20 sm:pt-36 sm:pb-28 hero-grid-bg">
-      {/* Ambient background glow */}
+      {/* Living aurora field + ambient glow */}
+      <div
+        className="absolute inset-0 pointer-events-none bg-cover bg-center opacity-25"
+        style={{ backgroundImage: "url('/assets/product/aurora-plate-2.webp')" }}
+        aria-hidden="true"
+      />
+      <div className="aurora-field" aria-hidden="true">
+        <div className="aurora-blob aurora-blob--1" />
+        <div className="aurora-blob aurora-blob--2" />
+        <div className="aurora-blob aurora-blob--3" />
+      </div>
       <div className="hero-glow-radial absolute inset-0 pointer-events-none z-0" aria-hidden="true" />
 
       <div className="container-landing relative z-10 flex flex-col items-center">
@@ -329,7 +341,7 @@ export default function Hero() {
           className="font-display max-w-4xl text-center text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white leading-[1.12]"
         >
           Turn Ideas and Prompts into{' '}
-          <span className="bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-300 bg-clip-text text-transparent">
+          <span className="hero-title-shimmer">
             Publish-Ready Shorts
           </span>.
         </motion.h1>
@@ -404,7 +416,10 @@ export default function Hero() {
           initial={{ opacity: 0, y: 30 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.5 }}
-          className="mt-14 w-full max-w-5xl rounded-2xl border border-white/10 bg-[#0B0D12]/95 backdrop-blur-2xl shadow-2xl overflow-hidden"
+          ref={benchTilt.ref}
+          onMouseMove={benchTilt.onMouseMove}
+          onMouseLeave={benchTilt.onMouseLeave}
+          className="tilt-3d mt-14 w-full max-w-5xl rounded-2xl border border-white/10 bg-[#0B0D12]/95 backdrop-blur-2xl shadow-2xl overflow-hidden"
         >
           {/* Workbench Chrome Bar */}
           <div className="px-4 py-3 bg-[#10131A] border-b border-white/[0.08] flex items-center justify-between gap-4 flex-wrap">

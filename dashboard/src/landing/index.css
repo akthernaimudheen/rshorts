@@ -171,6 +171,7 @@ body::before {
   background-color: rgba(244, 244, 242, 0.04);
 }
 
+
 /* ─── Reduced motion ───────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

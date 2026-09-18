@@ -1,3 +1,4 @@
+import Reveal from './Reveal';
 import { useState } from 'react'
 import { ChevronDown, HelpCircle } from 'lucide-react'
 
@@ -43,6 +44,7 @@ export default function FAQSection() {
   return (
     <section id="faq" className="w-full py-28 sm:py-36 px-4 sm:px-6 lg:px-8 bg-[#06080D] border-t border-white/[0.08] overflow-hidden flex flex-col items-center">
       <div className="w-full max-w-[840px] mx-auto relative z-10 flex flex-col items-center">
+        <Reveal className="w-full">
         {/* Section Header */}
         <div className="text-center mb-16 flex flex-col items-center">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-400 text-xs font-mono uppercase tracking-wider mb-4">
@@ -106,6 +108,7 @@ export default function FAQSection() {
             Contact Creator Support
           </a>
         </div>
+              </Reveal>
       </div>
     </section>
   )

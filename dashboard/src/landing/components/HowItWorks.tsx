@@ -1,3 +1,4 @@
+import Reveal from './Reveal';
 import { useState } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
 import { Wand2, Film, Share2, Sparkles, ArrowRight, ShieldCheck, Zap, Radio } from 'lucide-react'
@@ -85,6 +86,7 @@ export default function HowItWorks() {
       {/* Clean Background */}
 
       <div className="w-full max-w-[1280px] mx-auto relative z-10 flex flex-col items-center">
+        <Reveal className="w-full">
         {/* Section Header */}
         <div className="text-center max-w-2xl mx-auto mb-16 flex flex-col items-center">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-400 text-xs font-mono uppercase tracking-wider mb-4">
@@ -235,6 +237,7 @@ export default function HowItWorks() {
             </motion.div>
           </AnimatePresence>
         </div>
+              </Reveal>
       </div>
     </section>
   )

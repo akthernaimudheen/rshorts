@@ -1,3 +1,4 @@
+import Reveal from './Reveal';
 import { 
   Flame, 
   Type, 
@@ -15,6 +16,7 @@ export default function FeatureBento() {
       {/* Clean Background */}
 
       <div className="w-full max-w-[1280px] mx-auto relative z-10 flex flex-col items-center">
+        <Reveal className="w-full">
         {/* Section Header */}
         <div className="text-center max-w-2xl mx-auto mb-16 flex flex-col items-center">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-400 text-xs font-mono uppercase tracking-wider mb-4">
@@ -136,22 +138,28 @@ export default function FeatureBento() {
               </p>
             </div>
 
-            <div className="mt-6 flex flex-col gap-2 text-xs">
-              <div className="flex items-center gap-2 text-zinc-300">
-                <Check size={14} className="text-emerald-400 flex-shrink-0" />
-                <span>One short at a time, reviewed scene by scene</span>
+            <div className="mt-6 flex items-center gap-4">
+              <div className="flex flex-col gap-2 text-xs flex-1 min-w-0">
+                <div className="flex items-center gap-2 text-zinc-300">
+                  <Check size={14} className="text-emerald-400 flex-shrink-0" />
+                  <span>Reviewed scene by scene</span>
+                </div>
+                <div className="flex items-center gap-2 text-zinc-300">
+                  <Check size={14} className="text-emerald-400 flex-shrink-0" />
+                  <span>Download the MP4 and post it yourself</span>
+                </div>
               </div>
-              <div className="flex items-center gap-2 text-zinc-300">
-                <Check size={14} className="text-emerald-400 flex-shrink-0" />
-                <span>Download the MP4 and post it yourself</span>
-              </div>
-              <div className="flex items-center gap-2 text-zinc-300">
-                <Check size={14} className="text-emerald-400 flex-shrink-0" />
-                <span>Unique visual frames per render</span>
-              </div>
+              <img
+                src="/assets/product/phone-mockup.webp"
+                alt="PromptToShort player on a phone"
+                loading="lazy"
+                decoding="async"
+                className="w-20 h-auto flex-shrink-0 rounded-lg -rotate-6 drop-shadow-[0_8px_20px_rgba(37,99,235,0.35)]"
+              />
             </div>
           </div>
         </div>
+              </Reveal>
       </div>
     </section>
   )

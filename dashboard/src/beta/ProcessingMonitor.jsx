@@ -11,7 +11,7 @@ const STAGES = [
   { id: 'voice', label: 'Voiceover', desc: 'Synthesizing studio voice with Deepgram Aura', minProgress: 20, icon: Mic },
   { id: 'visuals', label: 'Footage Match', desc: 'Matching contextual high-definition scenes', minProgress: 40, icon: Film },
   { id: 'captions', label: 'Dynamic Captions', desc: 'Styling kinetic word-level subtitles', minProgress: 65, icon: Type },
-  { id: 'render', label: 'Final Composition', desc: 'Encoding 9:16 vertical short', minProgress: 85, icon: Zap },
+  { id: 'render', label: 'Final Composition', desc: 'Encoding 9:16 vertical short — typically 4–8 min total', minProgress: 85, icon: Zap },
 ];
 
 export default function ProcessingMonitor({ activeJob, recentFailedJob, onCancel, onRetry, onDismiss }) {

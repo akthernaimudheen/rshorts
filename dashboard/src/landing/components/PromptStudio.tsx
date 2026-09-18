@@ -1,3 +1,4 @@
+import Reveal from './Reveal';
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
 import { Sparkles, Play, Pause, RefreshCw, Volume2, Flame, Layers, Download, CheckCircle2 } from 'lucide-react'
@@ -124,6 +125,7 @@ export default function PromptStudio() {
       <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] max-w-full h-[500px] bg-blue-600/10 blur-[150px] rounded-full pointer-events-none" />
 
       <div className="w-full max-w-[1280px] mx-auto relative z-10 flex flex-col items-center">
+        <Reveal className="w-full">
         {/* Section Header */}
         <div className="text-center max-w-3xl mx-auto mb-16 flex flex-col items-center">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-blue-500/30 bg-blue-500/10 text-blue-400 text-xs font-mono uppercase tracking-wider mb-5">
@@ -388,6 +390,7 @@ export default function PromptStudio() {
             </div>
           </div>
         </div>
+              </Reveal>
       </div>
     </section>
   )

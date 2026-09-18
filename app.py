@@ -6714,7 +6714,13 @@ if os.path.isdir(_DASHBOARD_DIST):
         return ""
 
     def _page(path: str = "/") -> HTMLResponse:
-        return HTMLResponse(_index_html(path))
+        # The SPA shell references content-hashed assets that vanish on every
+        # rebuild; a cached shell would 404 its own CSS and render unstyled.
+        # no-cache (store-but-revalidate) keeps every shell glued to disk.
+        return HTMLResponse(
+            _index_html(path),
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def _home_page():

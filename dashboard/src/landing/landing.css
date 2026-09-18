@@ -183,3 +183,59 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ─── Aurora Glass (Phase A) ─────────────────────────────────────────── */
+.aurora-field {
+  position: absolute;
+  inset: -20% -10%;
+  z-index: 0;
+  pointer-events: none;
+  filter: blur(60px);
+  opacity: 0.9;
+}
+.aurora-blob {
+  position: absolute;
+  border-radius: 9999px;
+  will-change: transform;
+  mix-blend-mode: screen;
+}
+.aurora-blob--1 {
+  width: 55vw; height: 55vw; left: -12%; top: -18%;
+  background: radial-gradient(circle at 35% 35%, rgba(37,99,235,0.55), rgba(37,99,235,0.12) 55%, transparent 72%);
+  animation: aurora-drift-1 26s ease-in-out infinite alternate;
+}
+.aurora-blob--2 {
+  width: 42vw; height: 42vw; right: -10%; top: -6%;
+  background: radial-gradient(circle at 60% 40%, rgba(0,229,255,0.38), rgba(0,229,255,0.08) 55%, transparent 72%);
+  animation: aurora-drift-2 32s ease-in-out infinite alternate;
+}
+.aurora-blob--3 {
+  width: 46vw; height: 46vw; left: 28%; bottom: -34%;
+  background: radial-gradient(circle at 50% 50%, rgba(99,102,241,0.34), rgba(99,102,241,0.07) 55%, transparent 72%);
+  animation: aurora-drift-3 38s ease-in-out infinite alternate;
+}
+@keyframes aurora-drift-1 { from { transform: translate(0,0) scale(1); } to { transform: translate(9vw,7vh) scale(1.15); } }
+@keyframes aurora-drift-2 { from { transform: translate(0,0) scale(1.08); } to { transform: translate(-8vw,9vh) scale(0.94); } }
+@keyframes aurora-drift-3 { from { transform: translate(0,0) scale(0.95); } to { transform: translate(-6vw,-8vh) scale(1.12); } }
+
+.hero-title-shimmer {
+  background: linear-gradient(100deg, #60a5fa 0%, #7dd3fc 22%, #a5b4fc 45%, #60a5fa 70%, #7dd3fc 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer-pan 9s ease-in-out infinite;
+}
+@keyframes shimmer-pan { 0%,100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+
+.tilt-3d {
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tilt-3d-inner { transform: translateZ(24px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora-blob { animation: none !important; }
+  .hero-title-shimmer { animation: none !important; }
+}
