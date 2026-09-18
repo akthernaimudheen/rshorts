@@ -186,9 +186,37 @@ def _collect_word_blocks(transcript, clip_start, clip_end, max_chars=20, max_dur
             continue
 
         current_text_len = sum(len(w['word']) + 1 for w in current_block)
-        duration = word['end'] - block_start
+        # 'proposed_duration' is what the block's length WOULD be if we appended this word
+        proposed_duration = word['end'] - block_start
+        # 'current_duration' is what the block's length IS currently
+        current_duration = current_block[-1]['end'] - block_start
 
-        if current_text_len + len(word['word']) > max_chars or duration > max_duration:
+        last_word_text = current_block[-1]['word']
+        is_phrase_boundary = any(last_word_text.endswith(p) for p in ('.', '!', '?', ',', ':', ';'))
+        next_word_is_conjunction = word['word'].lower() in {"and", "or", "but", "so", "because"}
+        if next_word_is_conjunction:
+            is_phrase_boundary = True
+
+        exceeds_soft_chars = (current_text_len + len(word['word']) > max_chars)
+        # Allow up to max_chars + 6 for a natural boundary
+        exceeds_extended_chars = (current_text_len + len(word['word']) > max_chars + 6)
+        exceeds_hard_chars = (current_text_len + len(word['word']) > 32)
+        meets_min_duration = (current_duration >= 1.35)
+
+        should_break = False
+        if proposed_duration > max_duration:
+            should_break = True
+        elif exceeds_hard_chars:
+            should_break = True
+        elif exceeds_soft_chars:
+            if is_phrase_boundary:
+                should_break = True
+            elif meets_min_duration:
+                should_break = True
+            else:
+                should_break = False
+
+        if should_break:
             blocks.append(current_block)
             current_block = [word]
             block_start = word['start']
@@ -403,11 +431,16 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
 
     events = []
     for block in blocks:
+        # Pre-calculate event times to enforce minimum highlight duration
+        event_times = []
         for i, word in enumerate(block):
-            # Event runs until the next word starts (no flicker in gaps);
-            # the last word holds until the block ends.
-            ev_start = block[0]['start'] if i == 0 else word['start']
-            ev_end = block[i + 1]['start'] if i < len(block) - 1 else block[-1]['end']
+            event_times.append(block[0]['start'] if i == 0 else word['start'])
+        event_times.append(block[-1]['end'])
+        
+        # Text measurement for safe area enforcement
+        for i, word in enumerate(block):
+            ev_start = event_times[i]
+            ev_end = event_times[i+1]
             if ev_end <= ev_start:
                 continue
 

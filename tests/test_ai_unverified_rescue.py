@@ -295,6 +295,7 @@ def test_ai_unverified_is_not_a_verified_or_renderable_state(tmp_path, worker, c
 def test_existing_verified_states_are_unchanged():
     assert visual_fallback.RENDERABLE_PROVENANCE_STATES == {
         "VERIFIED_STOCK", "VERIFIED_REAL_SOURCE", "VERIFIED_AI", "VERIFIED_PROCEDURAL"}
+    assert visual_fallback.PLACEHOLDER_PROVENANCE_STATES == {"PROCEDURAL_UNVERIFIED"}
     assert scene_review.determine_provenance({"provenance_state": "VERIFIED_AI"}) == "VERIFIED_AI"
     assert scene_review.determine_provenance(
         {"provider": "cloudflare", "verificationStatus": "verified"}) == "VERIFIED_AI"

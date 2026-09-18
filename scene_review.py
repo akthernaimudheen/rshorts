@@ -45,6 +45,7 @@ import export_gate
 import render_inputs
 import scene_vision
 import stock_media
+import visual_fallback
 
 DECISIONS_KEY = "sceneDecisions"
 
@@ -84,10 +85,20 @@ def flagged_scenes(meta) -> list:
 
 
 def outstanding(meta) -> list:
-    """Flagged scenes with no decision yet."""
+    """Flagged scenes without a verified replacement or explicit acceptance."""
     made = decisions(meta)
-    return [scene for scene in flagged_scenes(meta)
-            if _key(scene.get("beat") or 0, scene.get("shot") or 1) not in made]
+    rows = []
+    for scene in flagged_scenes(meta):
+        decision = made.get(_key(scene.get("beat") or 0, scene.get("shot") or 1))
+        if not decision:
+            rows.append(scene)
+            continue
+        if decision.get("decision") == ACCEPTED:
+            continue
+        if decision.get("decision") == REPLACED and decision.get("verified") is True:
+            continue
+        rows.append(scene)
+    return rows
 
 
 def all_resolved(meta) -> bool:
@@ -259,19 +270,33 @@ def replace_scene(clip, *, beat: int, shot: int, query: str, actor) -> dict:
                 "message": "Nothing usable came back for that search."}
 
     path, credit, _source = found
-    verified = not credit.get("needsReview")
+    verified = (
+        (credit.get("verificationStatus") == "verified"
+         or credit.get("verificationState") == scene_vision.VERIFIED)
+        and not credit.get("needsReview")
+    )
     from db import utcnow
+    replacement_credit = dict(credit)
+    if not verified:
+        replacement_credit.update({
+            "verified": False,
+            "needsReview": True,
+            "verificationStatus": replacement_credit.get(
+                "verificationStatus", "unverified_not_inspected"),
+            "reviewReason": replacement_credit.get(
+                "reviewReason", "replacement was not verified"),
+        })
     proposal = {
         "path": path,
         "query": wanted,
-        "provider": credit.get("provider"),
-        "assetId": credit.get("asset_id"),
-        "sourceUrl": credit.get("source_url"),
-        "status": credit.get("verificationStatus", "unverified_not_inspected"),
-        "saw": ((credit.get("verification") or {}).get("detail") or "")[:300],
-        "confidence": (credit.get("verification") or {}).get("confidence"),
+        "provider": replacement_credit.get("provider"),
+        "assetId": replacement_credit.get("asset_id"),
+        "sourceUrl": replacement_credit.get("source_url"),
+        "status": replacement_credit.get("verificationStatus", "unverified_not_inspected"),
+        "saw": ((replacement_credit.get("verification") or {}).get("detail") or "")[:300],
+        "confidence": (replacement_credit.get("verification") or {}).get("confidence"),
         "verified": verified,
-        "credit": credit,
+        "credit": replacement_credit,
     }
     clip.meta = _record(meta, beat, shot, {
         "decision": REPLACED,
@@ -279,11 +304,11 @@ def replace_scene(clip, *, beat: int, shot: int, query: str, actor) -> dict:
         "at": utcnow().isoformat(),
         "query": wanted,
         "verified": verified,
-        "provider": credit.get("provider"),
-        "assetId": credit.get("asset_id"),
+        "provider": replacement_credit.get("provider"),
+        "assetId": replacement_credit.get("asset_id"),
         # The new clip's own provenance, so the rebuild has everything it
         # needs and the attribution file stays correct.
-        "replacement": {k: v for k, v in credit.items() if k != "vision"},
+        "replacement": {k: v for k, v in replacement_credit.items() if k != "vision"},
         "path": path,
         "applied": False,
     })
@@ -350,6 +375,13 @@ def rerender(db, clip, *, actor) -> dict:
             # rebuild, so the scene is regenerated as a card and reported.
             missing.append(key)
             path = None
+            credit = visual_fallback.procedural_fallback_provenance(
+                beat=credit.get("beat") or 0,
+                shot=credit.get("shot", 1),
+                query=str(credit.get("query") or "scene"),
+                reason="missing_source",
+                review_reason="the original visual source was unavailable during rebuild",
+            )
         shot_list.append({"path": path, "seconds": candidate.get("seconds"),
                           "start": credit.get("sourceStart", 0.0),
                           "provenance": credit})
@@ -442,6 +474,7 @@ def determine_provenance(entry: dict) -> str:
       VERIFIED_REAL_SOURCE
       VERIFIED_AI
       VERIFIED_PROCEDURAL
+      PROCEDURAL_UNVERIFIED (generated placeholder requiring review)
       AI_UNVERIFIED  (temporary beta: Cloudflare image never vision-checked)
       UNVERIFIED
     """
@@ -450,6 +483,8 @@ def determine_provenance(entry: dict) -> str:
         # Checked first: such a shot is also a fallback, and the fallback rule
         # below would otherwise report it as VERIFIED_PROCEDURAL.
         return "AI_UNVERIFIED"
+    if raw_state == "PROCEDURAL_UNVERIFIED":
+        return "PROCEDURAL_UNVERIFIED"
     if raw_state in (
         "VERIFIED_STOCK",
         "VERIFIED_REAL_SOURCE",
@@ -459,6 +494,10 @@ def determine_provenance(entry: dict) -> str:
         return raw_state
 
     provider = str(entry.get("provider") or "").lower()
+    if (entry.get("verificationStatus") == "fallback_unverified"
+            or entry.get("needsReview") is True):
+        if provider in ("rshorts-generated", "procedural", "card"):
+            return "PROCEDURAL_UNVERIFIED"
     if provider in ("rshorts-generated", "procedural", "card"):
         return "VERIFIED_PROCEDURAL"
 
@@ -482,10 +521,12 @@ def _safe_status(entry: dict, made_decision: dict | None = None) -> str:
         if dec == ACCEPTED:
             return "accepted_override"
         if dec == REPLACED:
-            return "replaced"
+            return "replaced" if made_decision.get("verified") is True else "needs_review"
     if entry.get("needsReview"):
         return "needs_review"
     prov = determine_provenance(entry)
+    if prov == "PROCEDURAL_UNVERIFIED":
+        return "needs_review"
     if prov == "VERIFIED_PROCEDURAL":
         return "card_fallback"
     if entry.get("verificationStatus") == "verified" or entry.get("verificationState") == "verified":

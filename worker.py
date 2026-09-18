@@ -204,13 +204,17 @@ def pulse_long_pipeline(db, job_id: str, started: float) -> None:
     """
     job = db.get(Job, job_id)
     if job is None:
+        db.rollback()
         return
     elapsed = max(0.0, time.monotonic() - started)
     target = min(64, 45 + int(elapsed // 45))
     if target > (job.progress or 0):
         job.progress = target
         job.heartbeat_at = utcnow()
-        db.commit()
+    
+    # Always commit to return the connection to the pool, preventing connection
+    # exhaustion during long pipeline processes (e.g. ffmpeg encoding).
+    db.commit()
 
 
 def check_cancelled(db, job_id: str) -> None:
@@ -230,6 +234,10 @@ def check_cancelled(db, job_id: str) -> None:
         raise Cancelled(exc.detail) from None
     if job.cancel_requested_at is not None or job.status is JobStatus.cancelled:
         raise Cancelled("cancelled by owner")
+    
+    # Ensure the transaction is closed after reading so the connection is
+    # released back to the pool during the polling loop.
+    db.commit()
 
 
 # --------------------------------------------------------------------------- #

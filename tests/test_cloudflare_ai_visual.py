@@ -378,9 +378,10 @@ def test_10_cloudflare_must_show_rejection(sample_spec, monkeypatch, tmp_path):
 
     # Must NOT be VERIFIED_AI! Must escalate to procedural fallback
     assert res.source_type == visual_fallback.SOURCE_PROCEDURAL
-    assert res.provenance.get("provenance_state") == visual_fallback.VERIFIED_PROCEDURAL
+    assert res.provenance.get("provenance_state") == visual_fallback.PROCEDURAL_UNVERIFIED
+    assert res.provenance.get("needsReview") is True
     assert trace.ai_generation_verified is False
-    assert trace.final_provenance == visual_fallback.VERIFIED_PROCEDURAL
+    assert trace.final_provenance == visual_fallback.PROCEDURAL_UNVERIFIED
 
 
 # ---------------------------------------------------------------------------
@@ -599,10 +600,11 @@ def test_17_cloudflare_feature_flag_disabled(sample_spec, monkeypatch, tmp_path)
 
     # Immediately returns procedural fallback without attempting AI
     assert res.source_type == visual_fallback.SOURCE_PROCEDURAL
-    assert res.provenance.get("provenance_state") == visual_fallback.VERIFIED_PROCEDURAL
+    assert res.provenance.get("provenance_state") == visual_fallback.PROCEDURAL_UNVERIFIED
+    assert res.provenance.get("needsReview") is True
 
 
-# ---------------------------------------------------------------------------
+# --------------------------------------------------------------------------- #
 # Requirement 18: Feature flag enabled
 # ---------------------------------------------------------------------------
 def test_18_cloudflare_feature_flag_enabled(sample_spec, monkeypatch):

@@ -635,4 +635,69 @@ def test_backward_compatibility_fallback_card(tmp_path):
     assert res.path == card_path
     assert res.provenance["candidateState"] == stock_media.STATE_FALLBACK_UNVERIFIED
     assert res.provenance["fallback_reason"] == "true_stock_scarcity"
+    assert res.provenance["verified"] is False
+    assert res.provenance["fallback"] is True
+    assert res.provenance["verificationStatus"] == "fallback_unverified"
+    assert res.provenance["needsReview"] is True
+    assert res.provenance["provenance_state"] == visual_fallback.PROCEDURAL_UNVERIFIED
     assert os.path.exists(card_path)
+
+
+def test_procedural_fallback_is_review_required_end_to_end(tmp_path, monkeypatch):
+    """A generated card is renderable media, never verified scene evidence."""
+    monkeypatch.setenv("VISUAL_FALLBACK_ENGINE", "true")
+    beat = DummyBeat()
+    interp = VisualInterpretation(
+        query="sun disappearing",
+        must_show=MustShow(subject="sun", action="disappearing", setting="space"),
+        visual_feasibility=FEASIBILITY_SCIENTIFIC,
+    )
+    result = resolve_visual_for_shot(
+        span=3.0, beat=beat, shot_index=0, beat_index=0,
+        chosen_interp=interp, used=set(), cache_dir=str(tmp_path),
+        out_dir=str(tmp_path), log=lambda _: None, stock_result=None,
+    )
+    credit = {**result.provenance, "beat": 1, "shot": 1}
+    import faceless_service
+    import export_gate
+    unresolved = faceless_service._unresolved_scene_metadata([credit])
+    export_meta = {
+        "attribution": [credit],
+        "unresolvedScenes": unresolved,
+        "needsSceneReview": bool(unresolved),
+    }
+    assert result.status == "FAILED"
+    assert credit["needsReview"] is True
+    assert len(export_meta["unresolvedScenes"]) == 1
+    assert export_meta["unresolvedScenes"][0]["status"] == "fallback_unverified"
+    assert export_gate.state(export_meta) == export_gate.NEEDS_REVIEW
+
+
+def test_one_shot_safety_guard_keeps_unverified_card_review_required(
+        tmp_path, monkeypatch):
+    import faceless_local
+
+    monkeypatch.setenv("VISUAL_FALLBACK_ENGINE", "true")
+    monkeypatch.setattr(stock_media, "fetch", lambda *args, **kwargs: None)
+    invalid = visual_fallback.VisualFallbackResult(
+        source_type=SOURCE_PROCEDURAL,
+        status="FAILED",
+        path=None,
+        provenance={"provenance_state": "generated_unverified"},
+        verification=scene_vision.uninspected(scene_vision.PROVIDER_FAILURE, "test"),
+    )
+    monkeypatch.setattr(visual_fallback, "resolve_visual_for_shot",
+                        lambda *args, **kwargs: invalid)
+    beat = DummyBeat()
+    result = faceless_local._one_shot(
+        beat, 3.0, ["sun disappearing"], set(), str(tmp_path), 0, 0, 1,
+        lambda _: None, chosen_interp=VisualInterpretation(
+            query="sun disappearing",
+            must_show=MustShow(subject="sun", action="disappearing", setting="space"),
+            visual_feasibility=FEASIBILITY_SCIENTIFIC),
+    )
+    credit = result["provenance"]
+    assert credit["verified"] is False
+    assert credit["fallback"] is True
+    assert credit["verificationStatus"] == "fallback_unverified"
+    assert credit["needsReview"] is True

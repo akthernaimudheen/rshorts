@@ -1060,18 +1060,22 @@ FRAME_MATCH_TOLERANCE = 12.0
 FRAME_PROBE_POINTS = (0.25, 0.5, 0.75)
 
 
-def _thumbprint(path: str, at_seconds: float):
-    """One frame reduced to 16x16 greyscale bytes, or None."""
+def _thumbprints(path: str, times: list[float]) -> list[bytes]:
+    """Frames reduced to 16x16 greyscale bytes."""
     import subprocess
+    if not times:
+        return []
+    frame_indices = [int(t * 10) for t in times]
+    select_expr = "+".join(f"eq(n\\,{n})" for n in frame_indices)
     try:
-        out = subprocess.run(
-            ["ffmpeg", "-v", "error", "-ss", f"{at_seconds:.3f}", "-i", path,
-             "-frames:v", "1", "-vf", "scale=16:16", "-f", "rawvideo",
-             "-pix_fmt", "gray", "-"],
-            capture_output=True, timeout=60).stdout
-        return out if len(out) == 256 else None
+        out = subprocess.check_output(
+            ["ffmpeg", "-nostdin", "-v", "error", "-i", path,
+             "-vf", f"fps=10,select={select_expr},scale=16:16,format=gray",
+             "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+            timeout=15)
     except (OSError, subprocess.SubprocessError):
-        return None
+        return []
+    return [out[i:i+256] for i in range(0, len(out), 256)]
 
 
 def _frames_match(preview_path: str, full_path: str, duration: float) -> bool:
@@ -1087,14 +1091,19 @@ def _frames_match(preview_path: str, full_path: str, duration: float) -> bool:
     """
     if duration <= 0:
         return False
-    for fraction in FRAME_PROBE_POINTS:
-        at = duration * fraction
-        left, right = _thumbprint(preview_path, at), _thumbprint(full_path, at)
-        if left is None or right is None:
-            return False
+        
+    times = [duration * fraction for fraction in FRAME_PROBE_POINTS]
+    left_batch = _thumbprints(preview_path, times)
+    right_batch = _thumbprints(full_path, times)
+    
+    if len(left_batch) != len(times) or len(right_batch) != len(times):
+        return False
+        
+    for left, right in zip(left_batch, right_batch):
         difference = sum(abs(a - b) for a, b in zip(left, right)) / len(left)
         if difference > FRAME_MATCH_TOLERANCE:
             return False
+            
     return True
 
 
@@ -1274,19 +1283,36 @@ BLANK_AVG_LUMA = 30
 BLANK_SCAN_SECONDS = 10.0
 
 
-def _frame_luma(path: str, at: float) -> tuple[float, float] | None:
-    """(mean luma, 90th-percentile luma) of the frame at `at` seconds, or None."""
+def _frames_luma(path: str, times: list[float]) -> dict[float, tuple[float, float] | None]:
+    """(mean luma, 90th-percentile luma) for each frame at the requested seconds."""
+    if not times:
+        return {}
+        
+    frame_indices = [int(t * 10) for t in times]
+    select_expr = "+".join(f"eq(n\\,{n})" for n in frame_indices)
+    
     try:
         out = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{max(0.0, at):.2f}", "-i", path,
-             "-frames:v", "1", "-vf", "signalstats,metadata=print:file=-", "-f", "null", "-"],
+            ["ffmpeg", "-nostdin", "-v", "error", "-i", path,
+             "-vf", f"fps=10,select={select_expr},signalstats,metadata=print:file=-",
+             "-fps_mode", "passthrough", "-f", "null", "-"],
             capture_output=True, text=True, timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
-        return None
-    values = dict(re.findall(r"lavfi\.signalstats\.(YAVG|YHIGH)=([0-9.]+)", out))
-    if "YAVG" not in values or "YHIGH" not in values:
-        return None
-    return float(values["YAVG"]), float(values["YHIGH"])
+        return {t: None for t in times}
+        
+    values = re.findall(r"lavfi\.signalstats\.(YAVG|YHIGH)=([0-9.]+)", out)
+    
+    results = {}
+    v_idx = 0
+    for t in times:
+        if v_idx + 1 < len(values):
+            yavg = float(values[v_idx][1])
+            yhigh = float(values[v_idx+1][1])
+            results[t] = (yavg, yhigh)
+            v_idx += 2
+        else:
+            results[t] = None
+    return results
 
 
 def _blank(sample) -> bool:
@@ -1310,17 +1336,32 @@ def visible_start(path: str, required_seconds: float) -> float | None:
     if duration <= 0:
         return 0.0
     span = max(0.5, min(float(required_seconds or 0), duration))
-    opening = [_frame_luma(path, t) for t in (0.3, span / 2, max(0.3, span - 0.3))]
+    
+    opening_times = [0.3, span / 2, max(0.3, span - 0.3)]
+    opening_lumas = _frames_luma(path, opening_times)
+    opening = [opening_lumas.get(t) for t in opening_times]
+    
     if all(sample is None for sample in opening):
         return 0.0
     if sum(1 for sample in opening if _blank(sample)) < 2:
         return 0.0
+        
     latest = min(duration - span, BLANK_SCAN_SECONDS)
+    scan_times = []
     at = 1.0
     while at <= latest:
-        if not _blank(_frame_luma(path, at)) and not _blank(_frame_luma(path, at + span / 2)):
-            return round(at, 2)
+        scan_times.append(at)
+        scan_times.append(at + span / 2)
         at += 1.0
+        
+    if scan_times:
+        scan_lumas = _frames_luma(path, scan_times)
+        at = 1.0
+        while at <= latest:
+            if not _blank(scan_lumas.get(at)) and not _blank(scan_lumas.get(at + span / 2)):
+                return round(at, 2)
+            at += 1.0
+            
     return None
 
 
@@ -1612,92 +1653,180 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
 
     shot_inspected_count = 0
     budget_exhausted = False
+    
+    import concurrent.futures
+    concurrency = int(os.environ.get("FACELESS_CANDIDATE_VERIFY_CONCURRENCY", "3"))
 
-    for batch_name, candidate_batch in inspection_plan:
-        if shot_inspected_count >= 5:
-            break
-        if batch_name.startswith("Batch 2") and not rejected:
-            break
-        if batch_name.startswith("Batch 2"):
-            log(f"   {batch_name}: inspecting up to {len(candidate_batch)} additional candidates...")
+    def _verify_candidate(args):
+        asset, query, index, want_preview = args
+        res = {"asset": asset, "query": query, "index": index}
+        try:
+            path, provenance = download_cached(asset, query, cache_dir, variant="preview" if want_preview else "full")
+            res["path"] = path
+            res["provenance"] = provenance
+        except Exception as exc:
+            res["error"] = exc
+            return res
+            
+        if inspect is None:
+            res["start"] = visible_start(path, required_seconds) if asset.media_type == "video" else 0.0
+            return res
+            
+        verdict = inspect(path, provenance)
+        if verdict is None:
+            verdict = scene_vision.uninspected(scene_vision.PROVIDER_FAILURE)
+        res["verdict"] = verdict
+        
+        if verdict.usable() and provenance.get("variant") == "preview":
+            try:
+                full_path, full_prov = download_cached(asset, query, cache_dir, variant="full")
+                same_length, same_shape = _renditions_agree(path, full_path)
+                res["full_path"] = full_path
+                res["full_prov"] = full_prov
+                if not same_length or not same_shape:
+                    res["mismatch"] = ("length" if not same_length else "shape")
+                    res["full_verdict"] = inspect(full_path, full_prov) or scene_vision.uninspected(scene_vision.PROVIDER_FAILURE)
+            except Exception as exc:
+                res["full_error"] = exc
+                
+        return res
 
-        for asset, query, index in candidate_batch:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as executor:
+        for batch_name, candidate_batch in inspection_plan:
             if shot_inspected_count >= 5:
                 break
-            provider = asset.provider
-            asset_key = f"{asset.provider}:{asset.asset_id}"
-            if asset_key in rejected_assets:
-                continue
-            if asset_key in used:
-                # Claimed by a concurrent shot after this pool was gathered.
-                continue
-
-            want_preview =bool(inspect is not None and asset.preview_url and asset.preview_url != asset.download_url and shot_inspected_count < 5)
-            try:
-                path, provenance = download_cached(asset, query, cache_dir, variant="preview" if want_preview else "full")
-            except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
-                if _is_timeout(exc):
-                    diagnostics["timeout_count"] += 1
-                    diagnostics["provider_timeouts"][asset.provider] = "download_timeout"
-                    diagnostics["provider_errors"][asset.provider] = "download_timeout"
-                log(f"   {provider} asset skipped: {type(exc).__name__}")
-                continue
-
-            if best_ranked is None and asset_key not in rejected_assets:
-                best_ranked = (path, provenance, index, asset)
-
-            if inspect is not None and inspect_budget is not None and isinstance(inspect_budget, int) and inspected_count >= inspect_budget:
-                budget_exhausted = True
-                if not safe_fallback and best_ranked is not None:
-                    path, provenance, best_index, chosen = best_ranked
-                    path, provenance = _ship_full(chosen, path, provenance, clean_queries[best_index], cache_dir, log)
-                    verdict = scene_vision.uninspected(scene_vision.BUDGET_EXHAUSTED)
-                    log(f"   budget exhausted ({inspected_count}/{inspect_budget} checks); keeping best ranked clip unseen")
-                    selected = _finish(path, _with_verdict(provenance, verdict), "network", best_index)
-                    if selected:
-                        return selected
-                    best_ranked = None
-                    continue
+            if batch_name.startswith("Batch 2") and not rejected:
                 break
+            if batch_name.startswith("Batch 2"):
+                log(f"   {batch_name}: inspecting up to {len(candidate_batch)} additional candidates...")
 
-            if inspect is None:
-                if not safe_fallback:
-                    # Unchecked footage still has to show something: skip a
-                    # black opening, and skip a clip that never stops being black.
-                    start = visible_start(path, required_seconds) if asset.media_type == "video" else 0.0
-                    if start is None:
-                        log(f"   {provider} clip for '{query}' is black throughout; trying the next candidate")
-                        rejected_assets.add(asset_key)
-                        if best_ranked is not None and best_ranked[3] is asset:
-                            best_ranked = None
+            valid_jobs = []
+            for asset, query, index in candidate_batch:
+                if shot_inspected_count >= 5:
+                    break
+                asset_key = f"{asset.provider}:{asset.asset_id}"
+                if asset_key in rejected_assets or asset_key in used:
+                    continue
+                want_preview = bool(inspect is not None and asset.preview_url and asset.preview_url != asset.download_url and shot_inspected_count < 5)
+                valid_jobs.append((asset, query, index, want_preview))
+
+            for res in executor.map(_verify_candidate, valid_jobs):
+                if shot_inspected_count >= 5:
+                    break
+                    
+                asset = res["asset"]
+                query = res["query"]
+                index = res["index"]
+                provider = asset.provider
+                asset_key = f"{asset.provider}:{asset.asset_id}"
+                
+                if "error" in res:
+                    exc = res["error"]
+                    if _is_timeout(exc):
+                        diagnostics["timeout_count"] += 1
+                        diagnostics["provider_timeouts"][asset.provider] = "download_timeout"
+                        diagnostics["provider_errors"][asset.provider] = "download_timeout"
+                    log(f"   {provider} asset skipped: {type(exc).__name__}")
+                    continue
+
+                path = res["path"]
+                provenance = res["provenance"]
+
+                if best_ranked is None and asset_key not in rejected_assets:
+                    best_ranked = (path, provenance, index, asset)
+
+                if inspect is not None and inspect_budget is not None and isinstance(inspect_budget, int) and inspected_count >= inspect_budget:
+                    budget_exhausted = True
+                    if not safe_fallback and best_ranked is not None:
+                        path, provenance, best_index, chosen = best_ranked
+                        path, provenance = _ship_full(chosen, path, provenance, clean_queries[best_index], cache_dir, log)
+                        verdict = scene_vision.uninspected(scene_vision.BUDGET_EXHAUSTED)
+                        log(f"   budget exhausted ({inspected_count}/{inspect_budget} checks); keeping best ranked clip unseen")
+                        selected = _finish(path, _with_verdict(provenance, verdict), "network", best_index)
+                        if selected:
+                            return selected
+                        best_ranked = None
                         continue
-                    if start:
-                        provenance["sourceStart"] = start
-                    provenance["candidateState"] = STATE_UNSEEN
-                    diagnostics["selected"] = True
-                    provenance["retrievalDiagnostics"] = diagnostics
-                    selected = _finish(path, _with_verdict(provenance, scene_vision.NOT_INSPECTED), "network", index)
-                    if selected:
-                        return selected
+                    break
+
+                if inspect is None:
+                    start = res["start"]
+                    if not safe_fallback:
+                        if start is None:
+                            log(f"   {provider} clip for '{query}' is black throughout; trying the next candidate")
+                            rejected_assets.add(asset_key)
+                            if best_ranked is not None and best_ranked[3] is asset:
+                                best_ranked = None
+                            continue
+                        if start:
+                            provenance["sourceStart"] = start
+                        provenance["candidateState"] = STATE_UNSEEN
+                        diagnostics["selected"] = True
+                        provenance["retrievalDiagnostics"] = diagnostics
+                        selected = _finish(path, _with_verdict(provenance, scene_vision.NOT_INSPECTED), "network", index)
+                        if selected:
+                            return selected
+                        continue
+                    log("   safe_fallback mode active but inspection is None; skipping selection of unverified candidate")
+                    break
+
+                shot_inspected_count += 1
+                inspected_count += 1
+                diagnostics["vision_inspected"] += 1
+                verdict = res["verdict"]
+
+                if verdict.reason == scene_vision.BUDGET_EXHAUSTED:
+                    budget_exhausted = True
+
+                if verdict.usable() and provenance.get("variant") == "preview":
+                    if "full_error" in res:
+                        exc = res["full_error"]
+                        log(f"   {provider}: preview passed but full file failed ({type(exc).__name__}); keeping preview")
+                        provenance["candidateState"] = STATE_VISION_VERIFIED
+                        provenance["verified"] = True
+                        provenance["fallback"] = False
+                        diagnostics["verified_candidates"] += 1
+                        diagnostics["vision_verified"] += 1
+                        diagnostics["selected"] = True
+                        provenance["retrievalDiagnostics"] = diagnostics
+                        selected = _finish(path, _with_verdict(provenance, verdict), "network", index)
+                        if selected:
+                            return selected
+                        continue
+
+                    full_path = res["full_path"]
+                    full_prov = res["full_prov"]
+                    
+                    if "mismatch" in res:
+                        mismatch = res["mismatch"]
+                        log(f"   {provider}: preview and full rendition disagree on {mismatch}; re-checking full file")
+                        verdict = res["full_verdict"]
+                        shot_inspected_count += 1
+                        inspected_count += 1
+                        diagnostics["vision_inspected"] += 1
+
+                    path, provenance = full_path, full_prov
+                    if not verdict.usable():
+                        log(f"   rejected on full rendition: {scene_vision.explain(verdict)}")
+                        rejected_assets.add(asset_key)
+                        diagnostics["vision_rejected"] += 1
+                        rejected.append((path, provenance, index, verdict, asset))
+                        continue
+
+                if not verdict.inspected:
+                    if not safe_fallback:
+                        path, provenance, best_index, chosen = best_ranked
+                        path, provenance = _ship_full(chosen, path, provenance, clean_queries[best_index], cache_dir, log)
+                        log(f"   inspection failed ({scene_vision.explain(verdict)}); keeping best ranked clip unchecked")
+                        selected = _finish(path, _with_verdict(provenance, verdict), "network", best_index)
+                        if selected:
+                            return selected
+                        best_ranked = None
+                        continue
+                    log(f"   inspection failed ({scene_vision.explain(verdict)}); skipping unverified candidate")
                     continue
-                log("   safe_fallback mode active but inspection is None; skipping selection of unverified candidate")
-                break
 
-            shot_inspected_count += 1
-            inspected_count += 1
-            diagnostics["vision_inspected"] += 1
-            verdict = inspect(path, provenance)
-            if verdict is None:
-                verdict = scene_vision.uninspected(scene_vision.PROVIDER_FAILURE)
-
-            if verdict.reason == scene_vision.BUDGET_EXHAUSTED:
-                budget_exhausted = True
-
-            if verdict.usable() and provenance.get("variant") == "preview":
-                try:
-                    full_path, full_prov = download_cached(asset, query, cache_dir, variant="full")
-                except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
-                    log(f"   {provider}: preview passed but full file failed ({type(exc).__name__}); keeping preview")
+                if verdict.usable():
                     provenance["candidateState"] = STATE_VISION_VERIFIED
                     provenance["verified"] = True
                     provenance["fallback"] = False
@@ -1710,53 +1839,10 @@ def fetch(queries: list[str], required_seconds: float, cache_dir: str,
                         return selected
                     continue
 
-                same_length, same_shape = _renditions_agree(path, full_path)
-                if not same_length or not same_shape:
-                    mismatch = ("length" if not same_length else "shape")
-                    log(f"   {provider}: preview and full rendition disagree on {mismatch}; re-checking full file")
-                    verdict = inspect(full_path, full_prov) or scene_vision.uninspected(scene_vision.PROVIDER_FAILURE)
-                    shot_inspected_count += 1
-                    inspected_count += 1
-                    diagnostics["vision_inspected"] += 1
-
-                path, provenance = full_path, full_prov
-                if not verdict.usable():
-                    log(f"   rejected on full rendition: {scene_vision.explain(verdict)}")
-                    rejected_assets.add(asset_key)
-                    diagnostics["vision_rejected"] += 1
-                    rejected.append((path, provenance, index, verdict, asset))
-                    continue
-
-            if not verdict.inspected:
-                if not safe_fallback:
-                    path, provenance, best_index, chosen = best_ranked
-                    path, provenance = _ship_full(chosen, path, provenance, clean_queries[best_index], cache_dir, log)
-                    log(f"   inspection failed ({scene_vision.explain(verdict)}); keeping best ranked clip unchecked")
-                    selected = _finish(path, _with_verdict(provenance, verdict), "network", best_index)
-                    if selected:
-                        return selected
-                    best_ranked = None
-                    continue
-                log(f"   inspection failed ({scene_vision.explain(verdict)}); skipping unverified candidate")
-                continue
-
-            if verdict.usable():
-                provenance["candidateState"] = STATE_VISION_VERIFIED
-                provenance["verified"] = True
-                provenance["fallback"] = False
-                diagnostics["verified_candidates"] += 1
-                diagnostics["vision_verified"] += 1
-                diagnostics["selected"] = True
-                provenance["retrievalDiagnostics"] = diagnostics
-                selected = _finish(path, _with_verdict(provenance, verdict), "network", index)
-                if selected:
-                    return selected
-                continue
-
-            log(f"   rejected '{query}': {scene_vision.explain(verdict)}")
-            rejected_assets.add(asset_key)
-            diagnostics["vision_rejected"] += 1
-            rejected.append((path, provenance, index, verdict, asset))
+                log(f"   rejected '{query}': {scene_vision.explain(verdict)}")
+                rejected_assets.add(asset_key)
+                diagnostics["vision_rejected"] += 1
+                rejected.append((path, provenance, index, verdict, asset))
 
     # Stills only once no provider had video for any rung (legacy mode only)
     if not safe_fallback:

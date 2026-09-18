@@ -70,6 +70,8 @@ VERIFIED_STOCK = "VERIFIED_STOCK"
 VERIFIED_REAL_SOURCE = "VERIFIED_REAL_SOURCE"
 VERIFIED_AI = "VERIFIED_AI"
 VERIFIED_PROCEDURAL = "VERIFIED_PROCEDURAL"
+# A generated card is a renderable placeholder, not semantic evidence.
+PROCEDURAL_UNVERIFIED = "PROCEDURAL_UNVERIFIED"
 
 
 # AI Generation Statuses (Explicit Taxonomy - Requirement 3)
@@ -87,6 +89,9 @@ RENDERABLE_PROVENANCE_STATES = {
     VERIFIED_AI,
     VERIFIED_PROCEDURAL,
 }
+# A safe placeholder may be included in the MP4, but it is never semantic
+# evidence and must remain review-required at export time.
+PLACEHOLDER_PROVENANCE_STATES = {PROCEDURAL_UNVERIFIED}
 
 STATE_GENERATED_UNVERIFIED = "generated_unverified"   # NEVER RENDER
 STATE_GENERATED_REJECTED = "generated_rejected"       # NEVER RENDER
@@ -1341,7 +1346,7 @@ def resolve_visual_for_shot(
             trace.fallback_pipeline = list(attempts)
             trace.source_attempts = list(attempts)
             trace.final_source = SOURCE_PROCEDURAL
-            trace.final_provenance = VERIFIED_PROCEDURAL
+            trace.final_provenance = PROCEDURAL_UNVERIFIED
             trace.total_shot_seconds = round(time.monotonic() - shot_start_t, 3)
         return res
 
@@ -1689,7 +1694,7 @@ def resolve_visual_for_shot(
         trace.fallback_pipeline = list(attempts)
         trace.source_attempts = list(attempts)
         trace.final_source = SOURCE_PROCEDURAL
-        trace.final_provenance = VERIFIED_PROCEDURAL
+        trace.final_provenance = PROCEDURAL_UNVERIFIED
         trace.total_shot_seconds = round(time.monotonic() - shot_start_t, 3)
     return res
 
@@ -1944,8 +1949,36 @@ def resolve_visual_for_shot(
         trace.fallback_pipeline = list(attempts)
         trace.source_attempts = list(attempts)
         trace.final_source = SOURCE_PROCEDURAL
-        trace.final_provenance = VERIFIED_PROCEDURAL
+        trace.final_provenance = PROCEDURAL_UNVERIFIED
     return res
+
+
+def procedural_fallback_provenance(*, beat: int, shot: int, query: str,
+                                    reason: str, review_reason: str,
+                                    diagnostics: dict | None = None,
+                                    attempts: list[str] | None = None) -> dict:
+    """Describe a generated card as renderable media, never verified evidence."""
+    return {
+        "beat": int(beat),
+        "shot": int(shot),
+        "source_type": SOURCE_PROCEDURAL,
+        "verification_state": PROCEDURAL_UNVERIFIED,
+        "provenance_state": PROCEDURAL_UNVERIFIED,
+        "provider": "rshorts-generated",
+        "asset_id": f"gradient-{int(beat)}-{int(shot)}",
+        "query": str(query or ""),
+        "verified": False,
+        "fallback": True,
+        "forcedFallback": True,
+        "fallback_reason": str(reason or "procedural_fallback").lower(),
+        "candidateState": STATE_FALLBACK_UNVERIFIED,
+        "verificationStatus": "fallback_unverified",
+        "needsReview": True,
+        "verificationReason": str(reason or "procedural_fallback").lower(),
+        "reviewReason": str(review_reason or "generated fallback requires review"),
+        "retrievalDiagnostics": dict(diagnostics or {}),
+        "attempts": list(attempts or []),
+    }
 
 
 def _procedural_fallback_result(
@@ -1967,21 +2000,15 @@ def _procedural_fallback_result(
         os.makedirs(card_dir, exist_ok=True)
     _gradient_card(query, card_path, span, beat_index)
 
-    prov = {
-        "source_type": SOURCE_PROCEDURAL,
-        "verification_state": VERIFIED_PROCEDURAL,
-        "provenance_state": VERIFIED_PROCEDURAL,
-        "provider": "rshorts-generated",
-        "asset_id": f"gradient-{beat_index + 1}-{shot_index + 1}",
-        "query": query,
-        "verified": False,
-        "fallback": True,
-        "fallback_reason": failure_cat.lower(),
-        "candidateState": STATE_FALLBACK_UNVERIFIED,
-        "verificationStatus": "fallback_unverified",
-        "retrievalDiagnostics": diagnostics,
-        "attempts": list(attempts),
-    }
+    prov = procedural_fallback_provenance(
+        beat=beat_index + 1,
+        shot=shot_index + 1,
+        query=query,
+        reason=failure_cat,
+        review_reason="no verified footage matched this line",
+        diagnostics=diagnostics,
+        attempts=attempts,
+    )
 
     return VisualFallbackResult(
         source_type=SOURCE_PROCEDURAL,

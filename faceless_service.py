@@ -45,6 +45,7 @@ import story_draft
 import story_style
 import story_timeline
 import storage
+import narrative_planner_adapter
 from db import JobKind
 
 log = logging.getLogger("faceless")
@@ -271,6 +272,10 @@ def validate_request(*, topic: str, beats, voice: str, style: str = "",
                                           for index in (stale_beats or [])))}
     else:
         extra = {"beats": clamp_beats(beats)}
+    # Snapshot the planner mode/version with the job. The default remains
+    # legacy, and queued jobs do not silently change when operators roll a new
+    # planner version later.
+    extra.update(narrative_planner_adapter.snapshot_params())
 
     if narration_provider.configured():
         # Paid narration: the voice is a key from the server-side catalogue,
@@ -301,6 +306,22 @@ def validate_request(*, topic: str, beats, voice: str, style: str = "",
             "style": chosen_style.name, "contentMode": mode, **extra}
 
 
+def _unresolved_scene_metadata(attribution: list[dict]) -> list[dict]:
+    """Serialize every review-required shot into the export contract."""
+    return [
+        {"beat": entry.get("beat"),
+         "shot": entry.get("shot", 1),
+         "query": entry.get("query"),
+         "state": entry.get("verificationState", "uninspected"),
+         "status": entry.get("verificationStatus", "unverified_not_inspected"),
+         "forcedFallback": bool(entry.get("forcedFallback")),
+         "rejectedBefore": entry.get("rejectedBefore", 0),
+         "reason": entry.get("verificationReason"),
+         "explanation": entry.get("reviewReason")}
+        for entry in attribution if entry.get("needsReview")
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # execution — called by the worker, never by the API
 # --------------------------------------------------------------------------- #
@@ -323,9 +344,9 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     # default exactly as they did before - the point of reading it from params
     # rather than resolving it here is that a queued job keeps the voice its
     # creator chose even if the default moves underneath it.
-    provider_voice = params.get("providerVoice")
-
     import faceless_local
+    import perf_timer
+    perf_timer.start("total")
 
     stage("validating")
     if not topic:
@@ -339,6 +360,7 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     style = story_style.get(params.get("style"))
     content_mode = str(params.get("contentMode") or "realistic")
 
+    perf_timer.start("script")
     stage("selecting")            # script generation
     # The text provider's free tier is a shared daily pool, and it had no
     # per-user accounting at all - so one account's renders took the whole
@@ -393,6 +415,8 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     if check_cancelled:
         check_cancelled()
 
+    perf_timer.end("script")
+    perf_timer.start("voice")
     stage("transcribing")         # narration synthesis
     narration = []
     context = None
@@ -427,6 +451,7 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     if check_cancelled:
         check_cancelled()
 
+    perf_timer.end("voice")
     stage("reframing")            # visuals
     # One ceiling for the whole render. Every limit before this was per shot,
     # and per-shot limits compose into no limit at all: the first production
@@ -436,8 +461,23 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     # unverified, because failing a job over a ceiling would throw away
     # everything already paid for.
     budget = job_budget.JobBudget.from_env()
+    planner_config = narrative_planner_adapter.config_from_params(params)
+    
+    # Transcription moved here from assemble to inform visual planning
+    _relay(stage)("   💬 timing captions (whisper ASR alignment)...")
+    transcript = None
+    try:
+        import transcribe_backends
+        asr_res = transcribe_backends.transcribe_media(vo_wav)
+        if asr_res and asr_res.get("segments") and any(s.get("words") for s in asr_res["segments"]):
+            transcript = asr_res
+            _relay(stage)("   ✅ whisper aligned exact word timestamps for voiceover")
+    except Exception as asr_err:
+        _relay(stage)(f"   ⚠️ Whisper alignment fallback ({asr_err})")
+
     shots = faceless_local.fetch_broll(
         script.beats, durations, workdir, log=_relay(stage), shots=True,
+        planner_config=planner_config, transcript=transcript,
         # The world the story lives in. Every clip is judged on whether it
         # BELONGS here, not only on whether it matches the words: a busy
         # airport is a genuine "crowded hallway" and has no place in a
@@ -470,6 +510,7 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     if check_cancelled:
         check_cancelled()
 
+    perf_timer.start("FFmpeg and encoding")
     stage("captioning")
     # Several shots may sit inside one narration beat, so the picture is
     # driven by the shot list rather than the per-beat durations. The total
@@ -482,6 +523,10 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     stage("encoding")
     if not final or not os.path.isfile(final):
         raise FacelessError("The narration could not be rendered.")
+        
+    perf_timer.end("FFmpeg and encoding")
+    perf_timer.end("total")
+    perf_timer.report(log_fn=_relay(stage))
 
     return [{
         "path": final,
@@ -527,11 +572,15 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
                       "rejectedBefore": entry.get("rejectedBefore", 0),
                       "reason": entry.get("verificationReason"),
                       "explanation": entry.get("reviewReason")}
-                     for entry in unresolved],
+                     for entry in attribution if entry.get("needsReview")],
                  # What this render actually spent. Kept with the export
                  # because the render directory is deleted and the question
                  # "what did that job cost" is asked afterwards, not during.
                  "renderBudget": budget.snapshot(),
+                 "narrativePlanner": {
+                     "mode": planner_config.mode,
+                     "version": planner_config.version,
+                 },
 
                  # --- story --------------------------------------------- #
                  "style": style.name,

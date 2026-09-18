@@ -20,6 +20,7 @@ import render_inputs
 import scene_review
 import scene_vision
 import stock_media
+import storage
 from test_api_beta_integration import (  # noqa: F401
     GOOD_PASSWORD, MP4, _admin, _signup, env)
 
@@ -138,7 +139,8 @@ def test_a_replacement_is_verified_by_the_same_checker(monkeypatch, tmp_path,
         seen["exclude"] = set(exclude or ())
         return ("/tmp/new.mp4",
                 {"query": queries[0], "provider": "pexels", "asset_id": "999",
-                 "needsReview": False, "verificationStatus": "verified",
+                 "needsReview": False, "verificationState": scene_vision.VERIFIED,
+                 "verificationStatus": "verified",
                  "verification": {"detail": "a bridge deck flexing",
                                   "confidence": 0.9}},
                 "network")
@@ -197,6 +199,36 @@ def test_an_unverified_replacement_is_offered_but_never_called_a_fix(
     result = scene_review.replace_scene(clip, beat=1, shot=1, query="x y",
                                         actor=_Admin())
     assert result["found"] is True and result["verified"] is False
+    assert clip.meta["sceneDecisions"]["1:1"]["replacement"]["needsReview"] is True
+    assert scene_review.outstanding(clip.meta)[0]["beat"] == 1
+    assert scene_review._safe_status(
+        clip.meta["attribution"][0], scene_review.decisions(clip.meta)["1:1"]
+    ) == "needs_review"
+
+
+def test_verified_replacement_resolves_the_flagged_scene(monkeypatch, tmp_path, env):
+    _admin(env)
+    client = _signup(env, "rep_verified@example.com")
+    user_id = client.get("/api/auth/me").json()["user"]["id"]
+    clip = _clip_with_inputs(env, user_id, tmp_path)
+
+    monkeypatch.setattr(stock_media, "fetch", lambda *a, **k: (
+        "/tmp/verified.mp4",
+        {"query": "bridge deck sway", "provider": "pexels", "asset_id": "6",
+         "needsReview": False, "verificationState": scene_vision.VERIFIED,
+         "verificationStatus": "verified",
+         "verification": {"detail": "a bridge deck flexing", "confidence": 0.9}},
+        "network"))
+
+    class _Admin:
+        id = "a"
+    result = scene_review.replace_scene(clip, beat=1, shot=1,
+                                        query="bridge deck sway", actor=_Admin())
+    assert result["verified"] is True
+    assert scene_review.outstanding(clip.meta) == []
+    assert scene_review._safe_status(
+        clip.meta["attribution"][0], scene_review.decisions(clip.meta)["1:1"]
+    ) == "replaced"
 
 
 def test_replacement_is_refused_when_the_inputs_were_not_retained(env,
@@ -310,6 +342,64 @@ def test_a_job_id_cannot_escape_the_inputs_directory(tmp_path, monkeypatch):
     place = render_inputs.directory("../../etc")
     assert os.path.realpath(place).startswith(
         os.path.realpath(str(tmp_path / "store")))
+
+
+def test_missing_source_rerender_replaces_stale_provenance_with_review_card(
+        env, tmp_path, monkeypatch):
+    _admin(env)
+    client = _signup(env, "rerender_missing@example.com")
+    user_id = client.get("/api/auth/me").json()["user"]["id"]
+    meta = json.loads(json.dumps(FLAGGED))
+    meta["attribution"][0].update({
+        "provider": "pexels", "asset_id": "old-verified",
+        "verificationState": "verified", "verificationStatus": "verified",
+        "needsReview": False, "query": "bridge deck vibrating",
+    })
+    meta["unresolvedScenes"] = []
+    meta["needsSceneReview"] = False
+    clip = _clip_with_inputs(env, user_id, tmp_path, meta=meta)
+    clip.meta["sceneDecisions"] = {
+        "1:1": {"decision": scene_review.REPLACED, "verified": True,
+                "path": "/gone/replacement.mp4", "applied": False}
+    }
+    clip.meta["attribution"][0]["provider"] = "pexels"
+    clip.meta["attribution"][0]["asset_id"] = "old-verified"
+    saved = render_inputs.load(clip.job_id)
+    saved["shots"][0]["provenance"] = {
+        "beat": 1, "shot": 1, "query": "bridge deck vibrating",
+        "provider": "pexels", "asset_id": "old-verified",
+        "verificationState": "verified", "verificationStatus": "verified",
+        "needsReview": False,
+    }
+    monkeypatch.setattr(render_inputs, "load", lambda _job_id: saved)
+
+    import faceless_local
+    monkeypatch.setattr(faceless_local, "assemble",
+                        lambda *args, **kwargs: str(tmp_path / "final.mp4"))
+    monkeypatch.setattr(
+        faceless_local, "_gradient_card",
+        lambda query, dest, seconds, index: open(dest, "wb").write(b"card"))
+    (tmp_path / "final.mp4").write_bytes(b"rendered")
+    monkeypatch.setattr(storage.backend(), "import_file",
+                        lambda key, source, content_type: type("Stored", (), {
+                            "size_bytes": os.path.getsize(source)})())
+
+    class _Admin:
+        id = "a"
+    class _DB:
+        def flush(self):
+            return None
+    result = scene_review.rerender(_DB(), clip, actor=_Admin())
+    entry = clip.meta["attribution"][0]
+    assert result["missingSources"] == ["1:1"]
+    assert entry["provider"] == "rshorts-generated"
+    assert entry["asset_id"] != "old-verified"
+    assert entry["verified"] is False
+    assert entry["needsReview"] is True
+    assert entry["verificationStatus"] == "fallback_unverified"
+    assert clip.meta["needsSceneReview"] is True
+    assert clip.meta["unresolvedScenes"][0]["status"] == "fallback_unverified"
+    assert export_gate.state(clip.meta) == export_gate.NEEDS_REVIEW
 
 
 def test_deciding_an_export_discards_its_retained_inputs(env, tmp_path,

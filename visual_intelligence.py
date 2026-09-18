@@ -359,10 +359,16 @@ def enabled() -> bool:
             in {"1", "true", "yes", "on"})
 
 
-def plan_script(script_context: str, beats_narration: list[str], max_tokens: int = 4000) -> list[list[VisualInterpretation]]:
+def plan_script(
+    script_context: str,
+    beats_narration: list[str],
+    max_tokens: int = 4000,
+    *,
+    enabled_override: bool = False,
+) -> list[list[VisualInterpretation]]:
     """Generates 3-5 visual interpretations for each beat in the script."""
     
-    if not enabled():
+    if not enabled() and not enabled_override:
         return []
 
     beats_text = "\n".join([f"Beat {i+1}: {narration}" for i, narration in enumerate(beats_narration)])

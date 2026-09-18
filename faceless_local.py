@@ -39,6 +39,8 @@ import scene_vision
 import stock_media
 import visual_intelligence
 import visual_fallback
+import narrative_planner_adapter
+import visual_planner_provider
 import subtitles as _subs
 from ffmpeg_utils import (METADATA_SCRUB, QUALITY, QUALITY_FAST, audio_encode_args,
                           escape_filter_value, video_encode_args)
@@ -743,26 +745,31 @@ def _gradient_card(query: str, dest: str, seconds: float, idx: int):
 # registers that something changed without taking in what it was, so the shot
 # costs attention and returns nothing. Long beats get more shots; short ones
 # stay whole rather than being chopped into flicker.
-MIN_SHOT_SECONDS = 1.4
-TARGET_SHOT_SECONDS = 3.4
-MAX_SHOTS_PER_BEAT = 3
+MIN_SHOT_SECONDS = 3.2
+TARGET_SHOT_SECONDS = 4.5
+MAX_SHOTS_PER_BEAT = 2
 
 
 def shot_plan(seconds: float, target_seconds: float = TARGET_SHOT_SECONDS,
               max_shots: int = MAX_SHOTS_PER_BEAT,
-              narration: str = "") -> list:
+              narration: str = "", transcript: dict | None = None,
+              beat_start_time: float = 0.0) -> list:
     """Split one beat's duration into shot lengths.
 
     If `narration` is provided and has sentences, shot durations are aligned
     with the sentence boundaries so visual cuts match spoken sentence transitions.
-    Returns a single-entry plan for anything too short to cut, so a terse beat
-    keeps one clean shot instead of two glimpses.
+    If `transcript` is provided, it uses the exact word timestamps from Whisper
+    rather than guessing based on character count.
     """
     if seconds <= 0:
         return []
+    effective_min_shot = MIN_SHOT_SECONDS
+    if beat_start_time < 1.0:
+        effective_min_shot = 1.8
+
     count = round(seconds / target_seconds)
     count = max(1, min(count, max_shots))
-    while count > 1 and seconds / count < MIN_SHOT_SECONDS:
+    while count > 1 and seconds / count < effective_min_shot:
         count -= 1
     if count == 1:
         return [round(seconds, 3)]
@@ -771,11 +778,55 @@ def shot_plan(seconds: float, target_seconds: float = TARGET_SHOT_SECONDS,
     if narration and count > 1:
         import re
         raw_sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', narration.strip()) if s.strip()]
+        
+        if transcript and transcript.get("segments"):
+            # Attempt exact time alignment based on Whisper words
+            sentence_durations = []
+            words = []
+            for seg in transcript["segments"]:
+                for w in seg.get("words", []):
+                    words.append(w)
+            
+            # Find the words belonging to this beat by filtering on beat_start_time and seconds
+            beat_end_time = beat_start_time + seconds
+            beat_words = [w for w in words if w["start"] >= beat_start_time - 0.5 and w["end"] <= beat_end_time + 0.5]
+            
+            if len(raw_sentences) == count and beat_words:
+                # We have exactly `count` sentences, we can find the split points!
+                # Simple heuristic: find the word that ends each sentence by matching punctuation.
+                # Actually, Whisper word dicts often include punctuation.
+                # Just divide the words proportionally by count? Or try to match strings.
+                # A safer approach for now: if we have beat_words, we can proportionalize by word count
+                # but using the EXACT times of those words.
+                words_per_sent = [max(1, len(s.split())) for s in raw_sentences]
+                
+                word_idx = 0
+                raw_durations = []
+                last_time = beat_start_time
+                for w_count in words_per_sent[:-1]:
+                    word_idx += w_count
+                    if word_idx - 1 < len(beat_words):
+                        split_time = beat_words[word_idx - 1]["end"]
+                        # Constrain the split time within the beat
+                        split_time = max(beat_start_time, min(beat_end_time, split_time))
+                        raw_durations.append(split_time - last_time)
+                        last_time = split_time
+                    else:
+                        break
+                
+                raw_durations.append(beat_end_time - last_time)
+                
+                if all(d >= effective_min_shot for d in raw_durations) and len(raw_durations) == count:
+                    rounded = [round(d, 3) for d in raw_durations[:-1]]
+                    rounded.append(round(seconds - sum(rounded), 3))
+                    return rounded
+
+        # Fallback to character/word count proportion if exact timing fails or transcript missing
         if len(raw_sentences) == count:
             words_per_sent = [max(1, len(s.split())) for s in raw_sentences]
             total_words = sum(words_per_sent)
             raw_durations = [(w / total_words) * seconds for w in words_per_sent]
-            if all(d >= MIN_SHOT_SECONDS for d in raw_durations):
+            if all(d >= effective_min_shot for d in raw_durations):
                 rounded = [round(d, 3) for d in raw_durations[:-1]]
                 rounded.append(round(seconds - sum(rounded), 3))
                 return rounded
@@ -794,7 +845,7 @@ def shot_plan(seconds: float, target_seconds: float = TARGET_SHOT_SECONDS,
                     curr_b += 1
                 buckets[curr_b] += w
             raw_durations = [(w / total_words) * seconds for w in buckets]
-            if all(d >= MIN_SHOT_SECONDS for d in raw_durations):
+            if all(d >= effective_min_shot for d in raw_durations):
                 rounded = [round(d, 3) for d in raw_durations[:-1]]
                 rounded.append(round(seconds - sum(rounded), 3))
                 return rounded
@@ -1019,6 +1070,13 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
             "setting": current_must_show.setting,
             "relationship": current_must_show.relationship,
             "forbidden": list(current_must_show.forbidden)})
+        credit.setdefault("plannerVersion", str(os.environ.get("NARRATIVE_PLANNER_VERSION", "legacy")))
+        if chosen_interp is not None:
+            credit.setdefault("visualIntent", {
+                "evidenceType": str(getattr(chosen_interp, "evidence_type", "DIRECT")),
+                "visualFeasibility": str(getattr(chosen_interp, "visual_feasibility", "")),
+                "preferredSource": str(getattr(chosen_interp, "preferred_source", "")),
+            })
         trace.elapsed_ms = watch.ms()
         trace.accepted_query = str(credit.get("query") or "")
         trace.accepted_candidate = (
@@ -1089,6 +1147,8 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
                 rationale="direct query",
                 _custom_queries=list(queries)
             )
+        import perf_timer
+        perf_timer.start("AI image")
         res = visual_fallback.resolve_visual_for_shot(
             span=span,
             beat=beat,
@@ -1105,6 +1165,7 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
             stock_diag=shot_diag,
             trace=trace
         )
+        perf_timer.end("AI image")
         prov = res.provenance
         prov.update({
             "beat": beat_index + 1,
@@ -1116,25 +1177,18 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
 
         # Phase 5.5 Safety Invariant: Renderer rejects any unverified AI or unbounded provenance state
         prov_state = prov.get("provenance_state") or prov.get("verification_state")
-        if prov_state not in visual_fallback.RENDERABLE_PROVENANCE_STATES:
+        if (prov_state not in visual_fallback.RENDERABLE_PROVENANCE_STATES
+                and prov_state not in visual_fallback.PLACEHOLDER_PROVENANCE_STATES):
             log(f"   🛡️ {label}: provenance state '{prov_state}' not in RENDERABLE_PROVENANCE_STATES; enforcing procedural card")
             card = os.path.join(out_dir, f"card_{beat_index:02d}_{shot_index}.mp4")
             _gradient_card(getattr(beat, "visual_query", "") or "cosmic scene", card, span, beat_index)
-            prov = {
-                "beat": beat_index + 1,
-                "shot": shot_index + 1,
-                "provider": "rshorts-generated",
-                "asset_id": f"gradient-{beat_index + 1}-{shot_index + 1}",
-                "source_type": visual_fallback.SOURCE_PROCEDURAL,
-                "provenance_state": visual_fallback.VERIFIED_PROCEDURAL,
-                "verification_state": visual_fallback.VERIFIED_PROCEDURAL,
-                "verified": False,
-                "fallback": True,
-                "fallback_reason": "unverified_safety_guardrail",
-                "candidateState": stock_media.STATE_FALLBACK_UNVERIFIED,
-                "verificationStatus": "fallback_unverified",
-                "query": getattr(beat, "visual_query", "") or "",
-            }
+            prov = visual_fallback.procedural_fallback_provenance(
+                beat=beat_index + 1,
+                shot=shot_index + 1,
+                query=getattr(beat, "visual_query", "") or "",
+                reason="unverified_safety_guardrail",
+                review_reason="no verified visual provenance was available",
+            )
             return _finish({"path": card, "seconds": span, "start": 0.0, "provenance": prov}, prov)
 
         return _finish({"path": res.path, "seconds": span, "start": 0.0, "provenance": prov}, prov)
@@ -1182,7 +1236,8 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
 
 def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=print,
                 *, return_provenance: bool = False, shots: bool = False,
-                context: str = "", budget=None, on_progress=None):
+                context: str = "", budget=None, on_progress=None,
+                planner_config: narrative_planner_adapter.PlannerConfig | None = None):
     """Footage for every beat, under one job-wide ceiling.
 
     `budget` is a `job_budget.JobBudget`. Passing None keeps the old
@@ -1212,10 +1267,54 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
     pending = []
     
     visual_plans = []
-    if visual_intelligence.enabled():
+    planner_config = planner_config or narrative_planner_adapter.config_from_params()
+    import perf_timer
+    perf_timer.start("planning")
+    if planner_config.enabled or visual_intelligence.enabled():
         beat_narrations = [getattr(b, "narration", "") for b in beats]
         log("   🧠 Generating Visual Scene Plan...")
-        visual_plans = visual_intelligence.plan_script(context, beat_narrations)
+        try:
+            provider = visual_planner_provider.get_provider(planner_config.provider)
+            visual_plans = provider.plan(
+                context,
+                beat_narrations,
+            )
+            valid, visual_plans, planner_errors = narrative_planner_adapter.validate_interpretations(
+                visual_plans, beat_count=len(beats))
+            if not valid:
+                log("   ⚠️ Visual planner contract rejected; using legacy queries: " + "; ".join(planner_errors[:3]))
+                visual_plans = []
+            elif planner_config.mode == "shadow":
+                shadow_proposals = narrative_planner_adapter.plan_shadow_beats(
+                    context, beats, durations, config=planner_config
+                )
+                metrics = narrative_planner_adapter.shadow_metrics(
+                    visual_plans, len(beats), planner_config.version,
+                    provider=provider.provider_id)
+                metrics["shadowProposals"] = [
+                    p.to_dict() if hasattr(p, "to_dict") else p for p in shadow_proposals
+                ]
+                log(json.dumps({"narrativePlanner": metrics}, sort_keys=True))
+                visual_plans = []
+            elif planner_config.mode == "active":
+                log(json.dumps({
+                    "narrativePlanner": {
+                        "mode": "active",
+                        "version": planner_config.version,
+                        "contractSha256": narrative_planner_adapter.contract_hash(visual_plans),
+                    }
+                }, sort_keys=True))
+        except visual_planner_provider.PlannerError as exc:
+            log(f"   ⚠️ Visual planner provider error; using legacy queries: {exc}")
+            visual_plans = []
+        except Exception as exc:
+            log(f"   ⚠️ Visual planner unavailable; using legacy queries ({type(exc).__name__})")
+            visual_plans = []
+            
+    perf_timer.end("planning")
+    perf_timer.start("visual acquisition")
+
+    beat_start_time = 0.0
     for i, (beat, dur) in enumerate(zip(beats, durations)):
         if shots:
             # Each shot is shorter than the beat, which also widens the pool:
@@ -1224,7 +1323,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
             if getattr(beat, "visual_shots", None) and len(beat.visual_shots) > 1:
                 target_sec = 2.8
                 max_s = min(5, max(len(beat.visual_shots), 3))
-                plan = shot_plan(dur, target_seconds=target_sec, max_shots=max_s, narration=getattr(beat, "narration", ""))
+                plan = shot_plan(dur, target_seconds=target_sec, max_shots=max_s, narration=getattr(beat, "narration", ""), transcript=transcript, beat_start_time=beat_start_time)
                 for shot_index, span in enumerate(plan):
                     if visual_plans and i < len(visual_plans) and visual_plans[i]:
                         interps = visual_plans[i]
@@ -1241,7 +1340,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                         chosen_interp = None
                     pending.append((i, beat, span, ensemble, shot_index, len(plan), must_shows_map, evidence_types_map, chosen_interp))
             else:
-                plan = shot_plan(dur, narration=getattr(beat, "narration", ""))
+                plan = shot_plan(dur, narration=getattr(beat, "narration", ""), transcript=transcript, beat_start_time=beat_start_time)
                 queries = beat.visual_queries()
                 for shot_index, span in enumerate(plan):
                     if visual_plans and i < len(visual_plans) and visual_plans[i]:
@@ -1258,6 +1357,7 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                         evidence_types_map = None
                         chosen_interp = None
                     pending.append((i, beat, span, ensemble, shot_index, len(plan), must_shows_map, evidence_types_map, chosen_interp))
+            beat_start_time += dur
             continue
         default_must_show = _requirement(beat)
         must_shows_map = None
@@ -1271,9 +1371,12 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
                     scene_vision.BUDGET_EXHAUSTED,
                     f"the job vision budget was spent ({_job.vision_calls} calls)")
             started = time.monotonic()
+            import perf_timer
+            perf_timer.start("verification")
             verdict = scene_vision.verify(path, _need, STOCK_CACHE,
                                           duration=_dur, log_fn=log,
                                           context=context)
+            perf_timer.end("verification")
             if _job is not None:
                 cached = bool(verdict is not None and verdict.cached)
                 _job.release_vision_call(
@@ -1549,7 +1652,7 @@ def _story_audio(vo_wav, out_dir, timeline, style, log):
 
 
 def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
-                     timeline=None, style=None):
+                     timeline=None, style=None, transcript=None):
     """Concatenate the shots, lay the voiceover over them and burn
     captions. Shared by the per-beat and per-shot paths, which differ
     only in how the segment list was built.
@@ -1564,9 +1667,12 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
         for s in segs:
             fh.write(f"file '{os.path.basename(s)}'\n")
     silent = os.path.join(out_dir, "silent.mp4")
+    import perf_timer
+    perf_timer.start("FFmpeg")
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
          "-i", concat_list, "-c", "copy", silent], check=True)
+    perf_timer.end("FFmpeg")
 
     total = _probe_duration(silent)
 
@@ -1574,10 +1680,13 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
     # the band is a scale-and-pad, so doing it here costs one encode instead
     # of re-encoding a muxed file. Captions are burned last, on top.
     if style is not None:
+        import perf_timer
+        perf_timer.start("HyperFrames")
         silent = story_overlay.apply(
             silent, os.path.join(out_dir, "framed.mp4"), style=style,
             headline=getattr(script, "headline", "") or "",
             retention=getattr(script, "retention_line", "") or "", log=log)
+        perf_timer.end("HyperFrames")
 
     # The story path mixes its own audio: one track, already carrying the bed
     # and the effects at the times the timeline says, already normalised.
@@ -1591,6 +1700,8 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
         bed = _music_bed(out_dir, total) if music else None
 
     voiced = os.path.join(out_dir, "voiced.mp4")
+    import perf_timer
+    perf_timer.start("FFmpeg")
     if bed:
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", silent, "-i", vo_wav,
@@ -1604,19 +1715,20 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
             ["ffmpeg", "-y", "-loglevel", "error", "-i", silent, "-i", vo_wav,
              "-map", "0:v", "-map", "1:a", "-shortest",
              *faceless_audio_args(), "-c:v", "copy", voiced], check=True)
+    perf_timer.end("FFmpeg")
 
-    # Align captions against the actual spoken audio using Whisper ASR for
-    # millisecond-accurate word timestamps. Falls back to estimated timings if ASR fails.
-    log("   💬 timing captions (whisper ASR alignment)...")
-    transcript = None
-    try:
-        import transcribe_backends
-        asr_res = transcribe_backends.transcribe_media(vo_wav)
-        if asr_res and asr_res.get("segments") and any(s.get("words") for s in asr_res["segments"]):
-            transcript = asr_res
-            log("   ✅ whisper aligned exact word timestamps for voiceover")
-    except Exception as asr_err:
-        log(f"   ⚠️ Whisper alignment fallback ({asr_err})")
+    # If the transcript was provided by the caller (who generated it earlier for
+    # visual planning), use it. Otherwise, generate it now or fallback.
+    if transcript is None:
+        log("   💬 timing captions (whisper ASR alignment)...")
+        try:
+            import transcribe_backends
+            asr_res = transcribe_backends.transcribe_media(vo_wav)
+            if asr_res and asr_res.get("segments") and any(s.get("words") for s in asr_res["segments"]):
+                transcript = asr_res
+                log("   ✅ whisper aligned exact word timestamps for voiceover")
+        except Exception as asr_err:
+            log(f"   ⚠️ Whisper alignment fallback ({asr_err})")
 
     if transcript is None:
         transcript = estimated_transcript(script.beats, durations)
@@ -1643,6 +1755,8 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
         uppercase=caption_style["uppercase"],
         margin_v=caption_style.get("margin_v"))
     if made:
+        import perf_timer
+        perf_timer.start("FFmpeg")
         _subs.burn_subtitles(
             voiced, ass, final,
             alignment=caption_style["alignment"],
@@ -1650,7 +1764,13 @@ def _finish_assembly(script, segs, vo_wav, out_dir, log, music, durations,
             font_name=caption_style["font_name"],
             font_color=caption_style["font_color"],
             border_color=caption_style["border_color"],
-            border_width=caption_style["border_width"])
+            border_width=caption_style["border_width"],
+            highlight_color=caption_style["highlight_color"],
+            effect=caption_style["effect"],
+            base_opacity=caption_style["base_opacity"],
+            uppercase=caption_style["uppercase"],
+            margin_v=caption_style.get("margin_v"))
+        perf_timer.end("FFmpeg")
     else:
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", voiced,
@@ -1671,7 +1791,7 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
              vo_wav: str, out_dir: str, log=print, music: bool = True,
              offsets: list[float] | None = None,
              shot_list: list | None = None,
-             timeline=None, style=None) -> str:
+             timeline=None, style=None, transcript=None) -> str:
     log("🎬 Assembling...")
     segs = []
 
@@ -1683,10 +1803,13 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
         segs = [os.path.join(out_dir, f"seg_{i:02d}.mp4") for i in range(len(shot_list))]
 
         def _build(i: int):
+            import perf_timer
+            perf_timer.start("Pshots")
             shot = shot_list[i]
             _segment(shot["path"], float(shot["seconds"]), segs[i],
                      push_in=(i % 2 == 0),
                      start=max(0.0, float(shot.get("start") or 0.0)))
+            perf_timer.end("Pshots")
 
         # Segments are independent encodes, and they were the bulk of the wait
         # once most shots became real footage: 16 of them, one after another.
@@ -1724,7 +1847,8 @@ def assemble(script: _Script, broll: list[str], durations: list[float],
         segs.append(seg)
 
     return _finish_assembly(script, segs, vo_wav, out_dir, log, music,
-                            durations, timeline=timeline, style=style)
+                            durations, timeline=timeline, style=style,
+                            transcript=transcript)
 
 def _slug(text: str) -> str:
     keep = "".join(c if c.isalnum() or c in " -_" else "" for c in text)
@@ -1744,11 +1868,23 @@ def generate_faceless_short(topic: str, out_dir: str, *, beats: int = 5,
 
     script = write_script(topic, beats, log)
     vo_wav, durations = synth_voice(script.beats, voice, out_dir, log)
+
+    log("   💬 timing captions (whisper ASR alignment)...")
+    transcript = None
+    try:
+        import transcribe_backends
+        asr_res = transcribe_backends.transcribe_media(vo_wav)
+        if asr_res and asr_res.get("segments") and any(s.get("words") for s in asr_res["segments"]):
+            transcript = asr_res
+            log("   ✅ whisper aligned exact word timestamps for voiceover")
+    except Exception as asr_err:
+        log(f"   ⚠️ Whisper alignment fallback ({asr_err})")
+
     broll, attribution = fetch_broll(
-        script.beats, durations, out_dir, log, return_provenance=True, shots=True)
+        script.beats, durations, out_dir, log, return_provenance=True, shots=True, transcript=transcript)
     attribution_json, attribution_text = stock_media.write_attributions(
         out_dir, attribution)
-    final = assemble(script, broll, durations, vo_wav, out_dir, log, music)
+    final = assemble(script, broll, durations, vo_wav, out_dir, log, music, transcript=transcript)
 
     return {
         "video_path": final,

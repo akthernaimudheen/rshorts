@@ -103,7 +103,8 @@ def test_02_legacy_behavior_preserved(monkeypatch, tmp_path):
     )
     assert result.source_type == SOURCE_PROCEDURAL
     assert result.status == "FAILED"
-    assert result.provenance["provenance_state"] == VERIFIED_PROCEDURAL
+    assert result.provenance["provenance_state"] == visual_fallback.PROCEDURAL_UNVERIFIED
+    assert result.provenance["needsReview"] is True
 
 
 # 3. AI Flag Disabled
@@ -267,7 +268,9 @@ def test_09_vision_verification_fail(monkeypatch, tmp_path):
         log=lambda s: None, generator=generator, stock_result=None
     )
     assert result.status == "FAILED"
-    assert result.provenance["provenance_state"] == VERIFIED_PROCEDURAL
+    assert result.provenance["provenance_state"] == visual_fallback.PROCEDURAL_UNVERIFIED
+    assert result.provenance["verified"] is False
+    assert result.provenance["needsReview"] is True
 
 
 # 10. Subject Mismatch Rejection
@@ -564,6 +567,7 @@ def test_20_renderer_rejects_unverified_ai():
     assert VERIFIED_STOCK in RENDERABLE_PROVENANCE_STATES
     assert VERIFIED_REAL_SOURCE in RENDERABLE_PROVENANCE_STATES
     assert VERIFIED_PROCEDURAL in RENDERABLE_PROVENANCE_STATES
+    assert visual_fallback.PROCEDURAL_UNVERIFIED in visual_fallback.PLACEHOLDER_PROVENANCE_STATES
 
 
 # 21. Verified AI Reaches Renderer
@@ -613,7 +617,9 @@ def test_22_procedural_fallback_after_ai_failure(monkeypatch, tmp_path):
         log=lambda s: None, generator=generator, stock_result=None
     )
     assert res.status == "FAILED"
-    assert res.provenance["provenance_state"] == VERIFIED_PROCEDURAL
+    assert res.provenance["provenance_state"] == visual_fallback.PROCEDURAL_UNVERIFIED
+    assert res.provenance["verified"] is False
+    assert res.provenance["needsReview"] is True
 
 
 # 23. Render Trace Instrumentation
