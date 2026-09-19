@@ -34,12 +34,15 @@ jobs:
       # the tests exercise the gated-off paths. numpy+opencv cover the layout
       # modules, fastapi/boto3/PyJWT/python-multipart cover importing app.py
       # for the MCP endpoint tests, google-genai covers gemini_worker, alembic
-      # runs the migration coverage tests.
+      # runs the migration coverage tests — pinned to the project's version
+      # (requirements.txt); the migration tests shell out to the alembic CLI,
+      # whose behavior changed after 1.19.x.
       - name: Install test dependencies
         run: >
           pip install pytest pytest-timeout pillow httpx pydantic sqlalchemy
           numpy opencv-python-headless python-dotenv google-genai fastapi
-          boto3 PyJWT email-validator python-multipart argon2-cffi alembic
+          boto3 PyJWT email-validator python-multipart argon2-cffi
+          alembic==1.19.1
       - name: Run tests
         # pytest -v prints Unicode stage emoji from the pipeline logs; the
         # default C shell mojibakes them and can crash the reporter.
