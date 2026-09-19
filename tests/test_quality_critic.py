@@ -7,7 +7,13 @@ import pytest
 
 import quality_critic as qc
 import worker
-from test_worker_processing import session, user, _job, _fake_render
+try:
+    from test_worker_processing import session, user, _job, _fake_render
+except pytest.skip.Exception:
+    # test_worker_processing skips whole-module when the heavy ML stack is
+    # absent (main.py); these fixtures are its importers, so skip too.
+    pytest.skip("requires the heavy ML stack via test_worker_processing",
+                allow_module_level=True)
 import db
 import jobqueue
 import entitlements

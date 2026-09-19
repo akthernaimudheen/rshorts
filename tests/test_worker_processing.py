@@ -18,7 +18,15 @@ from sqlalchemy.orm import sessionmaker
 import db as dbmod
 import entitlements as ent
 import jobqueue as q
-import main
+try:
+    import main
+except ModuleNotFoundError as _main_missing:
+    # main.py imports torch/scenedetect/mediapipe/yt_dlp unconditionally.
+    # CI deliberately installs no heavy ML stack (gated-off paths only);
+    # these tests still run in ML-equipped environments.
+    pytest.skip(
+        f"main.py requires the heavy ML stack ({_main_missing.name})",
+        allow_module_level=True)
 import source_urls
 import storage
 import worker
