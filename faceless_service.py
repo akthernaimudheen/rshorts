@@ -45,7 +45,10 @@ import story_draft
 import story_style
 import story_timeline
 import storage
-import narrative_planner_adapter
+try:
+    import narrative_planner_adapter
+except ImportError:  # optional Phase 3.9 scaffolding, absent in CI
+    narrative_planner_adapter = None
 from db import JobKind
 
 log = logging.getLogger("faceless")
@@ -275,7 +278,8 @@ def validate_request(*, topic: str, beats, voice: str, style: str = "",
     # Snapshot the planner mode/version with the job. The default remains
     # legacy, and queued jobs do not silently change when operators roll a new
     # planner version later.
-    extra.update(narrative_planner_adapter.snapshot_params())
+    if narrative_planner_adapter is not None:
+        extra.update(narrative_planner_adapter.snapshot_params())
 
     if narration_provider.configured():
         # Paid narration: the voice is a key from the server-side catalogue,
@@ -461,7 +465,8 @@ def run(db, job, workdir: str, *, on_stage=None, check_cancelled=None) -> list:
     # unverified, because failing a job over a ceiling would throw away
     # everything already paid for.
     budget = job_budget.JobBudget.from_env()
-    planner_config = narrative_planner_adapter.config_from_params(params)
+    planner_config = (narrative_planner_adapter.config_from_params(params)
+                      if narrative_planner_adapter is not None else None)
     
     # Transcription moved here from assemble to inform visual planning
     _relay(stage)("   💬 timing captions (whisper ASR alignment)...")

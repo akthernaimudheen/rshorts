@@ -39,8 +39,18 @@ import scene_vision
 import stock_media
 import visual_intelligence
 import visual_fallback
-import narrative_planner_adapter
-import visual_planner_provider
+# Phase 3.9 scaffolding was never committed; both modules are optional and
+# the pipeline runs the legacy query path whenever they are absent (they are
+# also hard-disabled in production). Tests import this module directly, so
+# the imports must not raise at collection time.
+try:
+    import narrative_planner_adapter
+except ImportError:
+    narrative_planner_adapter = None
+try:
+    import visual_planner_provider
+except ImportError:
+    visual_planner_provider = None
 import subtitles as _subs
 from ffmpeg_utils import (METADATA_SCRUB, QUALITY, QUALITY_FAST, audio_encode_args,
                           escape_filter_value, video_encode_args)
@@ -1237,7 +1247,7 @@ def _one_shot(beat, span, queries, used, out_dir, beat_index, shot_index,
 def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=print,
                 *, return_provenance: bool = False, shots: bool = False,
                 context: str = "", budget=None, on_progress=None,
-                planner_config: narrative_planner_adapter.PlannerConfig | None = None):
+                planner_config: "narrative_planner_adapter.PlannerConfig | None" = None):
     """Footage for every beat, under one job-wide ceiling.
 
     `budget` is a `job_budget.JobBudget`. Passing None keeps the old
@@ -1267,10 +1277,13 @@ def fetch_broll(beats: list[_Beat], durations: list[float], out_dir: str, log=pr
     pending = []
     
     visual_plans = []
-    planner_config = planner_config or narrative_planner_adapter.config_from_params()
+    if narrative_planner_adapter is None or visual_planner_provider is None:
+        planner_config = None  # optional planning stack absent: legacy queries
+    else:
+        planner_config = planner_config or narrative_planner_adapter.config_from_params()
     import perf_timer
     perf_timer.start("planning")
-    if planner_config.enabled or visual_intelligence.enabled():
+    if planner_config is not None and (planner_config.enabled or visual_intelligence.enabled()):
         beat_narrations = [getattr(b, "narration", "") for b in beats]
         log("   🧠 Generating Visual Scene Plan...")
         try:

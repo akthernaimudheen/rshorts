@@ -23,8 +23,14 @@ jobs:
         run: >
           pip install pytest pillow httpx pydantic sqlalchemy numpy
           opencv-python-headless python-dotenv google-genai fastapi boto3
-          PyJWT email-validator python-multipart
+          PyJWT email-validator python-multipart argon2-cffi
       - name: Run tests
+        # pytest -v prints Unicode stage emoji from the pipeline logs; the
+        # default C shell mojibakes them and can crash the reporter.
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
         run: pytest tests/ -v
 
   frontend-build:
