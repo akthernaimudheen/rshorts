@@ -14,20 +14,32 @@ jobs:
         with:
           python-version: "3.11"
       # The pipeline shells out to ffmpeg/ffprobe everywhere (probe, thumbs,
-      # render); provide them before running the suite.
-      - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      # render), and the pshots render verification is version-sensitive:
+      # production runs ffmpeg 8 (Ubuntu 26.04), so CI pins a static ffmpeg 8
+      # build instead of the runner's default 6.1. Validated against the full
+      # suite on the production tree.
+      - name: Install ffmpeg 8
+        run: |
+          curl -sL -o /tmp/ff8.tar.xz "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz"
+          mkdir -p /tmp/ff8 /home/runner/ffbin
+          tar -xf /tmp/ff8.tar.xz -C /tmp/ff8
+          find /tmp/ff8 -name ffmpeg -type f -exec cp {} /home/runner/ffbin/ \;
+          find /tmp/ff8 -name ffprobe -type f -exec cp {} /home/runner/ffbin/ \;
+          chmod +x /home/runner/ffbin/*
+          /home/runner/ffbin/ffmpeg -version | head -1
+          echo "/home/runner/ffbin" >> "$GITHUB_PATH"
       # Everything the collected tests import at module level, WITHOUT the
       # heavy ML stack (torch/ultralytics/mediapipe/faster-whisper) — the
       # pipeline modules import those lazily behind their feature gates, and
       # the tests exercise the gated-off paths. numpy+opencv cover the layout
       # modules, fastapi/boto3/PyJWT/python-multipart cover importing app.py
-      # for the MCP endpoint tests, google-genai covers gemini_worker.
+      # for the MCP endpoint tests, google-genai covers gemini_worker, alembic
+      # runs the migration coverage tests.
       - name: Install test dependencies
         run: >
-          pip install pytest pillow httpx pydantic sqlalchemy numpy
-          opencv-python-headless python-dotenv google-genai fastapi boto3
-          PyJWT email-validator python-multipart argon2-cffi
+          pip install pytest pytest-timeout pillow httpx pydantic sqlalchemy
+          numpy opencv-python-headless python-dotenv google-genai fastapi
+          boto3 PyJWT email-validator python-multipart argon2-cffi alembic
       - name: Run tests
         # pytest -v prints Unicode stage emoji from the pipeline logs; the
         # default C shell mojibakes them and can crash the reporter.
