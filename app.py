@@ -6626,7 +6626,7 @@ if os.path.isdir(_DASHBOARD_DIST):
             title = f"{page_meta['title']} · {product_config.PRODUCT_NAME}"
             desc = page_meta['desc']
             html = re.sub(r"<title>.*?</title>", lambda _: f"<title>{title}</title>", html, count=1)
-            html = re.sub(r'content="PromptToShort \| Premium AI Video Generator"', f'content="{title}"', html)
+            html = re.sub(r'content="PromptToShort \| (?:Premium AI Video Generator|AI Video Creation Platform)"', f'content="{title}"', html)
             # Must match dashboard/index.html exactly, or every page silently keeps
             # the home description (tests/test_seo_meta_contract.py holds the two together).
             html = re.sub(r'content="Turn Ideas and Prompts into Publish-Ready Shorts\."', f'content="{desc}"', html)
